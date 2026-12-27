@@ -1,0 +1,36 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0
+rootdir: /private/tmp/claude-501/s/523655832053/scratchpad/pt
+collected 2 items
+
+test_x.py FF                                                             [100%]
+
+=================================== FAILURES ===================================
+___________________________________ A.test_a ___________________________________
+
+self = <test_x.A testMethod=test_a>
+
+    def setUp(self):
+>       connect()
+
+test_x.py:8: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def connect():
+>       raise RuntimeError("db down")
+E       RuntimeError: db down
+
+test_x.py:4: RuntimeError
+___________________________________ B.test_b ___________________________________
+
+self = <test_x.B testMethod=test_b>
+
+    def test_b(self):
+>       self.assertEqual(1, 2)
+E       AssertionError: 1 != 2
+
+test_x.py:15: AssertionError
+=========================== short test summary info ============================
+FAILED test_x.py::A::test_a - RuntimeError: db down
+FAILED test_x.py::B::test_b - AssertionError: 1 != 2
+============================== 2 failed in 0.02s ===============================

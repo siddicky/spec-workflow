@@ -17,9 +17,20 @@ const PYTEST = "pytest tests/test_bug.py";
 const PHPUNIT = "vendor/bin/phpunit tests/BugTest.php";
 const JEST = "npx jest bug.test.js";
 
-const classify = (phase, cmd, exit, text) => classifyRun({ phase, cmd, exit, timedOut: false, killed: false, text });
-const check = (cmd, exit, text) => checkResult({ ac: "AC-1", cmd, check_kind: "behavioral_test" }, { exit }, { output: text });
 const lines = (...rows) => `${rows.join("\n")}\n`;
+const PYTEST_TEST = { file: "/app/tests/test_bug.py", source: lines("def test_bug():", "    assert 1 == 2") };
+const PHPUNIT_TEST = {
+  file: "/app/tests/BugTest.php",
+  source: lines("<?php", "final class BugTest extends PHPUnit\\Framework\\TestCase", "{", "    public function testBody(): void", "    {",
+    "        self::assertSame(1, 2);", "    }", "}"),
+};
+const PYTEST_BODY = lines("=================================== FAILURES ===================================",
+  "___________________________________ test_bug ___________________________________", "tests/test_bug.py:2: in test_bug", "    assert 1 == 2", "E   assert 1 == 2");
+const PHPUNIT_BODY = lines("There was 1 failure:", "", "1) BugTest::testBody", "Failed asserting that 2 is identical to 1.", "", "/app/tests/BugTest.php:6", "");
+
+const classify = (phase, cmd, exit, text) =>
+  classifyRun({ phase, cmd, exit, timedOut: false, killed: false, text, ...(cmd === PHPUNIT ? PHPUNIT_TEST : PYTEST_TEST) });
+const check = (cmd, exit, text) => checkResult({ ac: "AC-1", cmd, check_kind: "behavioral_test" }, { exit }, { output: text });
 
 const JEST_FAILURE = lines("FAIL ./bug.test.js", "  ● one", "", "    expect(received).toBe(expected) // Object.is equality", "",
   "      at Object.toBe (bug.test.js:1:31)", "", "Test Suites: 1 failed, 1 total", "Tests:       1 failed, 1 total", "Snapshots:   0 total");
@@ -28,9 +39,9 @@ const NOT_CREDITED = ["unresolved", 0];
 const creditOf = ({ class: outcome, executed }) => [outcome, executed];
 
 const singleFailures = [
-  ["pytest", PYTEST, "1 failed in 0.02s\n"],
-  ["pytest with the row of =", PYTEST, "=================== 1 failed in 0.02s ===================\n"],
-  ["PHPUnit", PHPUNIT, lines("FAILURES!", "Tests: 1, Assertions: 1, Failures: 1.")],
+  ["pytest", PYTEST, `${PYTEST_BODY}1 failed in 0.02s\n`],
+  ["pytest with the row of =", PYTEST, `${PYTEST_BODY}=================== 1 failed in 0.02s ===================\n`],
+  ["PHPUnit", PHPUNIT, PHPUNIT_BODY + lines("FAILURES!", "Tests: 1, Assertions: 1, Failures: 1.")],
 ];
 
 for (const [runner, cmd, text] of singleFailures) {
@@ -64,10 +75,10 @@ for (const [runner, cmd, text] of [
 }
 
 for (const [what, cmd, text, failed] of [
-  ["pytest with skipped tests", PYTEST, "1 failed, 2 skipped in 0.02s\n", 1],
-  ["pytest with an error", PYTEST, "2 failed, 1 error in 0.02s\n", 2],
-  ["pytest over a minute", PYTEST, "==== 1 failed in 65.32s (0:01:05) ====\n", 1],
-  ["PHPUnit with an error and a skipped test", PHPUNIT, "Tests: 4, Assertions: 2, Errors: 1, Failures: 2, Skipped: 1.\n", 2],
+  ["pytest with skipped tests", PYTEST, `${PYTEST_BODY}1 failed, 2 skipped in 0.02s\n`, 1],
+  ["pytest with an error", PYTEST, `${PYTEST_BODY}2 failed, 1 error in 0.02s\n`, 2],
+  ["pytest over a minute", PYTEST, `${PYTEST_BODY}==== 1 failed in 65.32s (0:01:05) ====\n`, 1],
+  ["PHPUnit with an error and a skipped test", PHPUNIT, `${PHPUNIT_BODY}Tests: 4, Assertions: 2, Errors: 1, Failures: 2, Skipped: 1.\n`, 2],
 ]) {
   test(`P-5.1 ${what}: only the failed tests are counted`, () => {
     assert.deepEqual(classify("validate", cmd, 1, text), { class: "confirmed", executed: failed });
@@ -153,8 +164,8 @@ for (const [what, cmd, exit, text] of [
 }
 
 const mixedRuns = [
-  ["pytest", PYTEST, "1 failed, 1 passed in 0.01s\n", "5 passed in 0.02s\n"],
-  ["PHPUnit", PHPUNIT, lines("FAILURES!", "Tests: 2, Assertions: 2, Failures: 1."), "OK (5 tests, 5 assertions)\n"],
+  ["pytest", PYTEST, `${PYTEST_BODY}1 failed, 1 passed in 0.01s\n`, "5 passed in 0.02s\n"],
+  ["PHPUnit", PHPUNIT, PHPUNIT_BODY + lines("FAILURES!", "Tests: 2, Assertions: 2, Failures: 1."), "OK (5 tests, 5 assertions)\n"],
 ];
 
 for (const [runner, cmd, mixed] of mixedRuns) {
@@ -252,16 +263,21 @@ for (const cmd of ["pytest tests/jest/test_bug.py", "pytest tests/test_jest.py",
   });
 }
 
+function assertNoVitestReport(result) {
+  assert.deepEqual(creditOf(result), NOT_CREDITED);
+  assert.match(result.reason, /Vitest report is missing/);
+}
+
 test("F-001 Vitest's JSON report through a script keeps the count that checkResult gives", () => {
   const text = JSON.stringify({ numTotalTests: 2, numPassedTests: 1, numFailedTests: 1, success: false, testResults: [] });
   const cmd = "npm --silent test -- bug.test.ts --reporter=json";
   assert.equal(check(cmd, 1, text).executed_count, 2);
-  assert.deepEqual(classify("validate", cmd, 1, text), { class: "confirmed", executed: 2 });
+  assertNoVitestReport(classify("validate", cmd, 1, text));
 });
 
-test("F-001 Vitest's JSON report keeps its count", () => {
+test("F-001 Vitest's JSON report alone confirms no test", () => {
   const text = JSON.stringify({ numTotalTests: 2, numPassedTests: 1, numFailedTests: 1, success: false, testResults: [] });
-  assert.deepEqual(classify("validate", "npx vitest run bug.test.ts --reporter=json", 1, text), { class: "confirmed", executed: 2 });
+  assertNoVitestReport(classify("validate", "npx vitest run bug.test.ts --reporter=json", 1, text));
 });
 
 for (const [runner, cmd, text] of [...singleFailures, ["Jest", JEST, JEST_FAILURE]]) {
@@ -300,6 +316,7 @@ const containerRun = async ({ stdout = "", stderr = "", status, phase, cmd }) =>
   write(path.join(dir, "source", oracle.path), source);
   docker.setControl({ model, exec: [
     { when: "web sha256sum", stdout: `${oracle.sha256}  ${oracle.path}\n` },
+    { when: `web readlink -f -- ${oracle.path}`, stdout: `/app/${oracle.path}\n` },
     { when: "web sh -c", status, stdout, stderr },
   ] });
   const { receipt } = await deploymentStore(env.stateDir).runRepro(run, {

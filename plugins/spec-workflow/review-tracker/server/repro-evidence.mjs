@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { bodyProof, closingLines, normalizedOutput, vitestTestsOf } from "./body-proof.mjs";
 import { checkResult, nonRunReason, infrastructureFailure, reportedTestFailure, nodeFailedEntries, isNodeRun, nodeReporterRefusal, runnerOrScriptMissingReason, nonRunCategories } from "../bin/check-delta.mjs";
 
 export const reproClaim = (task, id) => `repro:${task}/${id}`;
@@ -233,13 +234,14 @@ const shQuote = (v) => "'" + String(v).replaceAll("'", "'\\''") + "'";
 // absolute POSIX path in the container). Its exit status is the command's. The caller reads `report` afterwards with its own
 // exec, never from the command's output, and removes `dir`. The container's NODE_OPTIONS is not visible from the host, so
 // the script counts its reporters and destinations at run time and builds the same block reporterBlock does; the preload's
-// restore value is computed there too: "" when it is unset, "=<value>" when it is set. -> { script, report, dir }
-export function nodeReportContainerScript(cmd, dir) {
+// restore value is computed there too: "" when it is unset, "=<value>" when it is set. `files` are written into `dir` beside
+// the report's own. -> { script, report, dir }
+export function nodeReportContainerScript(cmd, dir, files = []) {
   const plan = nodeReportFlags(dir, cmd, (p) => "file://" + encodeURI(p), (a, b) => a.replace(/\/+$/, "") + "/" + b);
   const c = reporterFlags(cmd);
   const cmdFill = Array(Math.max(0, c.reporters - c.destinations)).fill(STDOUT).join(" ");
   const lines = ["umask 077", `mkdir -p -- ${shQuote(dir)} || exit 126`];
-  for (const file of plan.files) lines.push(`printf '%s' ${shQuote(file.source)} > ${shQuote(file.path)} || exit 126`);
+  for (const file of [...plan.files, ...files]) lines.push(`printf '%s' ${shQuote(file.source)} > ${shQuote(file.path)} || exit 126`);
   lines.push(
     "sr_r=0 sr_d=0",
     "set -f",
@@ -263,8 +265,6 @@ export function nodeReportContainerScript(cmd, dir) {
   return { script: lines.join("\n") + "\n", report: plan.report, dir };
 }
 
-const TERMINAL_CONTROL = /\x1b(?:\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])|\x9b[0-?]*[ -\/]*[@-~]|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
-const normalizedOutput = (text) => String(text ?? "").replace(/\r\n?/g, "\n").replace(TERMINAL_CONTROL, "");
 // A line that names one test in Node's spec reporter (pass, fail, skip, todo marks), TAP (points, subtests) or another
 // runner's mark: the test's title, which a test author controls. Runner diagnostics are read from every other line.
 const TEST_TITLE_LINE = /^\s*(?:(?:not )?ok \d+ - |# Subtest: |[✔✖✓✕×﹣⚠▶] |(?:PASS|FAIL): )/;
@@ -350,50 +350,21 @@ function unresolvedKind({ resultReason, exit, timedOut, killed, text: rawText, s
   return testShape ? "test_shape" : "infra";
 }
 
-const PYTEST_COUNT = String.raw`\d+ [a-z]+(?: [a-z]+)*`;
-const PYTEST_OUTCOME = String.raw`\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|warnings?|errors?|rerun)`;
-const CLOSING_LINE = new RegExp([
-  String.raw`(?:=+ )?(?:(?:no|\d+(?:/\d+)?) tests? (?:ran|collected)[^\n]*|(?=[^\n]*\b${PYTEST_OUTCOME}(?:,| in ))${PYTEST_COUNT}(?:, ${PYTEST_COUNT})*) in \d+(?:\.\d+)?s(?: \([\d:, a-z]+\))?(?: =+)?`,
-  String.raw`Tests: \d+, Assertions: \d+[^\n]*`,
-  String.raw`OK \(\d+ tests?[^\n]*`,
-  String.raw`No tests executed!`,
-].map((line) => `^${line}[ \\t]*$`).join("|"), "gm");
-
-const NAMES_JEST = /(?<![\w.@-])jest(?:-cli)?(?:\.js)?(?![\w./-])/;
-const JEST_SUMMARY_ROW = /(?:Test Suites|Tests|Snapshots):[ \t]+(?:\d+ [a-z]+, )*(?:\d+ of )?\d+ total\b/;
-const JEST_NO_TESTS = /No tests found(?:, exiting with code \d| related to files)|^\s*No (?:tests|failed test) found\b/m;
-
-// Jest reports a failed test also when a hook threw before the body started, and its output does not prove which file ran.
-// Vitest writes the same JSON report, but never `numRuntimeErrorTestSuites`.
-function isJestRun(cmd, output) {
-  const text = normalizedOutput(output);
-  return NAMES_JEST.test(String(cmd ?? "")) || JEST_SUMMARY_ROW.test(text) || JEST_NO_TESTS.test(text)
-    || (text.includes("numTotalTests") && text.includes("numRuntimeErrorTestSuites"));
-}
-
-const labelledCount = (line, label) => Number(line.match(new RegExp(String.raw`(\d+) ${label}(?=,| in )`))?.[1] ?? 0);
-
-function phpunitCounts(line) {
-  const { Tests, Assertions, Failures = 0, ...others } = Object.fromEntries(
-    [...line.matchAll(/([A-Z][A-Za-z ]*): (\d+)/g)].map(([, label, count]) => [label, Number(count)]));
-  const notPassed = Object.entries(others).reduce((sum, [label, count]) => sum + (/(?:Deprecations|Notices)$/.test(label) ? 0 : count), Failures);
-  return { passed: Math.max(0, Tests - notPassed), failed: Failures, red: Failures > 0 || others.Errors > 0 };
-}
-
-function closingLineCounts(line) {
-  if (/^Tests: \d+, Assertions: /.test(line)) return phpunitCounts(line);
-  if (line.startsWith("OK (")) return { passed: Number(line.match(/\d+/)[0]), failed: 0, red: false };
-  const failed = labelledCount(line, "failed");
-  return { passed: labelledCount(line, "passed"), failed, red: failed + labelledCount(line, "errors?") > 0 };
-}
-
 // What a pytest or PHPUnit output says of its run: the tests that passed, the ones that failed, and whether it reports any
-// failure or error. Each closing line is judged alone, and all must say the same; else no test is counted.
-// Null when the output has no such line.
+// failure or error. All closing lines, with or without a prefix, must state the same count of every outcome; else no test is
+// counted. Null when they agree and none stands without a prefix, or when there is no such line.
 function reportedCounts(output) {
-  const runs = [...normalizedOutput(output).matchAll(CLOSING_LINE)].map(([line]) => closingLineCounts(line));
-  if (!runs.length) return null;
-  return runs.every((run) => isDeepStrictEqual(run, runs[0])) ? runs[0] : { passed: 0, failed: 0, red: true };
+  const closings = closingLines(output);
+  if (closings && !closings.agree) return { passed: 0, failed: 0, red: true };
+  if (!closings || closings.prefixed) return null;
+  const { passed = 0, failed = 0, errors = 0 } = closings.outcomes;
+  return { passed: Math.max(0, passed), failed, red: failed + errors > 0 };
+}
+
+function vitestCounts(file, vitestReport) {
+  const states = (vitestTestsOf(file, vitestReport) ?? []).filter(({ fails }) => fails === false).map(({ state }) => state);
+  const failed = states.filter((state) => state === "fail").length;
+  return { passed: states.filter((state) => state === "pass").length, failed, red: failed > 0 };
 }
 
 // `report` is the machine-readable TAP the harness asked Node for (nodeReportFlags). A Node run is classified from it
@@ -402,20 +373,23 @@ function reportedCounts(output) {
 // With `monotonicGate`, every unresolved result also carries `unresolved_kind`: "infra" | "test_shape" (infra first, fail closed).
 // `stderr` is the run's stderr alone (`text` stays the combined output): with `monotonicGate`, any stderr line other than a
 // Node process warning or Node's own reporter refusal makes the kind "infra". Without `stderr`, error lines in `text` do.
-// A run of Jest (isJestRun) is always unresolved with no executed test, whatever else its output or a Node report says.
-// A pytest or PHPUnit output is counted by reportedCounts alone; checkResult counts the other runners.
-export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, report, reportReadError = false, monotonicGate = false }) {
+// A run that does not prove that the test's body ran (bodyProof) is always unresolved with no executed test, whatever else its
+// output or a Node report says. `source` is the test file's text, `file` its absolute path where the command ran, links resolved,
+// and `vitestReport` the text of the tracker's own Vitest report. A test that exits 0 cannot be confirmed, so it is asked only
+// for the proof of a test that passed.
+// A Vitest run is counted by its report, a pytest or PHPUnit output by reportedCounts alone; checkResult counts the other runners.
+export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, report, reportReadError = false, monotonicGate = false, source, file, vitestReport }) {
   text = String(text ?? "");
   // Node-or-not from the harness's evidence only (the report, else the recorded command), never from the console text
   const node = Boolean(report) || isNodeRun(cmd);
   const entries = node ? nodeFailedEntries(report) : null;
-  const jest = isJestRun(cmd, text);
+  const unproven = bodyProof({ cmd, text, source, file, report, vitestReport, phase: exit === 0 ? "fix" : phase });
   let executed = 0, failed = false;
-  if (node && !jest) {
+  if (node && !unproven) {
     executed = entries?.executed ?? 0;
     failed = (entries?.bodies ?? 0) > 0;
-  } else if (!jest) {
-    const run = reportedCounts(text);
+  } else if (!unproven) {
+    const run = vitestReport ? vitestCounts(file, vitestReport) : reportedCounts(text);
     executed = run ? run.passed + run.failed
       : checkResult({ cmd, check_kind: "behavioral_test", require_ran: true }, { exit }, { output: text }).executed_count;
     failed = run && exit !== 0 ? run.failed > 0 : Boolean(run?.red) || reportedTestFailure(text);
@@ -427,7 +401,7 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, 
   const reason = timedOut || killed ? "execution timed out or was terminated"
     : !Number.isInteger(exit) || exit === 126 || exit === 127 || exit > 128 ? "test command did not execute normally"
     : refusal ? refusal
-    : jest ? "a test that runs with Jest is not credited: its output does not prove that the test's body ran"
+    : unproven ? unproven
     : node && !entries ? "no machine-readable Node test report"
     : nonRunReason(text) || (infrastructureFailure(text) || missingModule ? "infrastructure failure" : null) || (!(executed > 0) ? "no executed tests reported" : null);
   if (reason) return unresolved(reason, executed ?? 0);

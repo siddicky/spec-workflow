@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27T23:17:10.316Z",
+  "go": "After each build (Recommended). On the build's last commit, before it is merged. That test then passes at every merge. About three Codex calls in total.",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "c3dc08bd01eb8d5c161585d148afd521b43676be8b612abc8ad7bbb2310cc9de",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE this setting makes the demotion condition true regardless of the changed comparison, and Broken.cfg still finds an unanswered FIXED closure when reviewRule is false.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE this setting makes the demotion condition true regardless of the changed connective, and Broken.cfg still finds an unanswered FIXED closure when reviewRule is false.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}

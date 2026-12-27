@@ -1,0 +1,22 @@
+== v2 exit 1
+{"via":"onFinished"}
+{"name":"fixture","type":"test","state":"fail","mode":"run","hooks":{"beforeEach":"pass","afterEach":"pass"},"err":[["Error",["c.test.mjs:3:48)","index.js:187:25)","index.js:173:52)"]]]}
+{"name":"body","type":"test","state":"fail","mode":"run","hooks":{"beforeEach":"pass","afterEach":"pass"},"err":[["AssertionError",["c.test.mjs:5:27","index.js:146:14","index.js:533:11"]]]}
+{"name":"retry","type":"test","state":"fail","mode":"run","hooks":{"beforeEach":"pass","afterEach":"pass"},"err":[["AssertionError",["c.test.mjs:6:38","index.js:146:14","index.js:533:11"]],["AssertionError",["c.test.mjs:6:38","index.js:146:14","index.js:533:11"]]]}
+== v3 exit 1
+{"via":"onTestRunEnd"}
+{"name":"fixture","type":"test","state":"fail","mode":"run","err":[["Error",["c.test.mjs:3:48)","chunk-hooks.js:243:24)","chunk-hooks.js:209:10)"]]]}
+{"name":"body","type":"test","state":"fail","mode":"run","err":[["AssertionError",["c.test.mjs:5:27","chunk-hooks.js:155:11","chunk-hooks.js:752:26"]]]}
+{"name":"retry","type":"test","state":"fail","mode":"run","err":[["AssertionError",["c.test.mjs:6:38","chunk-hooks.js:155:11","chunk-hooks.js:752:26"]],["AssertionError",["c.test.mjs:6:38","chunk-hooks.js:155:11","chunk-hooks.js:752:26"]]]}
+== v4 exit 1
+{"via":"onTestRunEnd"}
+{"name":"fixture","type":"test","state":"fail","mode":"run","err":[["Error",["c.test.mjs:3:48)","chunk-artifact.js:421:24)","chunk-artifact.js:384:9)"]]]}
+{"name":"body","type":"test","state":"fail","mode":"run","err":[["AssertionError",["c.test.mjs:5:27","chunk-artifact.js:302:11","chunk-artifact.js:1903:26"]]]}
+{"name":"retry","type":"test","state":"fail","mode":"run","err":[["AssertionError",["c.test.mjs:6:38","chunk-artifact.js:302:11","chunk-artifact.js:1903:26"]],["AssertionError",["c.test.mjs:6:38","chunk-artifact.js:302:11","chunk-artifact.js:1903:26"]]]}
+{"name":"around","type":"test","state":"fail","mode":"run","err":[["Error",["c.test.mjs:7:69","chunk-artifact.js:871:28)","chunk-artifact.js:302:11"]]]}
+== v5 exit 1
+{"via":"onTestRunEnd"}
+{"name":"fixture","type":"test","state":"fail","mode":"run","err":[["Error",["c.test.mjs:3:48)","run.zBhXlcZQ.js:1787:24)","run.zBhXlcZQ.js:1755:9)"]]]}
+{"name":"body","type":"test","state":"fail","mode":"run","err":[["AssertionError",["c.test.mjs:5:27","run.zBhXlcZQ.js:1695:35","run.zBhXlcZQ.js:2864:26"]]]}
+{"name":"retry","type":"test","state":"fail","mode":"run","err":[["AssertionError",["c.test.mjs:6:38","run.zBhXlcZQ.js:1695:35","run.zBhXlcZQ.js:2864:26"]],["AssertionError",["c.test.mjs:6:38","run.zBhXlcZQ.js:1695:35","run.zBhXlcZQ.js:2864:26"]]]}
+{"name":"around","type":"test","state":"fail","mode":"run","err":[["Error",["c.test.mjs:7:69","run.zBhXlcZQ.js:2203:28)","run.zBhXlcZQ.js:1695:35"]]]}

@@ -30,8 +30,8 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import {
-  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
-  placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
+  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, holdsTest, mergeInProgress,
+  otherFileResult, placeSecretFiles, readJson, readTestFile, refuseUnproven, REPRO_REPORTS, required, runCheck, runCheckRow, runMain, seconds, sourceThatRan, unprovenBody, writeChangedFiles,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
@@ -43,6 +43,8 @@ const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 // The failure-signature matcher and the delta verdict live in check-delta.mjs (lane-iter shares them).
 export { failureSignatures };
 
+const withoutSources = ({ repros, ...row }) => (repros ? { ...row, repros: repros.map(({ source, ...entry }) => entry) } : row);
+
 // The merge list without its container_only rows (a reproduction a container-judged run decides in the approved service), run
 // on the host, then put back in manifest order: each container_only row unrun, as `host_skipped`, for the tracker to credit
 // from its container receipt. The host may not have the recipe's runtime at all.
@@ -51,7 +53,7 @@ export async function runMergeList(list, run) {
   const done = await run(host);
   let i = 0;
   return (list ?? []).map((c) => c.container_only
-    ? { ...c, exit: 0, timed_out: false, log: null, host_skipped: "judged in the container", execution_status: "did_not_run" }
+    ? { ...withoutSources(c), exit: 0, timed_out: false, log: null, host_skipped: "judged in the container", execution_status: "did_not_run" }
     : done[i++]);
 }
 
@@ -120,15 +122,45 @@ export const encoreAppKey = (dir, cmd, cache = null) => {
 // One check list: each entry's command runs once however many entries name it (`ran`: key -> the run's promise, shared by
 // every list of the merge), and `settle` turns its row into the entry's result. The promise goes into `ran` before anything
 // is awaited, so an entry that names a command already running waits for that run instead of starting a second one. The
-// run's log is the first entry's: <prefix>-<its position>.log.
-const runChecks = (list, prefix, limit, ran, outDir, { launch, settle, keyOf }) => runPooled(list, limit, async (c, k) => {
+// run's log is the first entry's: <prefix>-<its position>.log. An entry that `refuse` answers with a result neither starts a run
+// nor takes one.
+const runChecks = (list, prefix, limit, ran, outDir, { launch, settle, keyOf, refuse = () => null }) => runPooled(list, limit, async (c, k) => {
   const key = runKey(c);
+  const refused = c.repros && refuse(c, await ran.get(key));
+  if (refused) return refused;
   if (!ran.has(key)) ran.set(key, launch(c, path.join(outDir, `${prefix}-${k + 1}.log`)));
   return settle(c, await ran.get(key));
 }, keyOf);
 
 // A shared launch snapshots the reference files when any entry of its command carries `oracle`, whichever entry launches it.
 const withCommandOracle = (manifest, c) => (c.oracle || !manifest.oracleByCommand.has(c.cmd) ? c : { ...c, oracle: manifest.oracleByCommand.get(c.cmd) });
+
+const readTestFiles = (tests, cwd) => new Map(tests.map(({ file }) => [file, readTestFile(path.join(cwd, String(file)))]));
+
+// A run on the merged head. When any entry of its command names reviewers' tests, their files are read before it starts
+// (`testFiles`), and the reports that prove such a test are asked for (REPRO_REPORTS).
+async function runMerged(manifest, c, options) {
+  const tests = manifest.reproTests.get(c.cmd) ?? [];
+  const testFiles = readTestFiles(tests, options.cwd);
+  return { ...await runCheckRow(withCommandOracle(manifest, c), { ...options, ...(tests.length ? REPRO_REPORTS : {}) }), testFiles };
+}
+
+// The result of an entry when the file of one of its reviewers' tests is not that test, also when another entry ran the command.
+function refuseOtherFile(c, run, cwd) {
+  const files = run?.testFiles ?? readTestFiles(c.repros, cwd);
+  const other = c.repros.find((test) => !holdsTest(test, files.get(test.file)?.digest));
+  return other ? { ...withoutSources(c), ...otherFileResult(other) } : null;
+}
+
+// The result of an entry on the merged head. One that names reviewers' tests (`repros`) is accepted only when its run proves
+// the body of each of them.
+function settleMerged(c, { report, vitestReport, testFiles, ...row }, { cwd, revision, environment }) {
+  const result = applyDelta(c, checkResult(c, row, { revision, cwd, environment, oracle_start: row.oracle_start, oracle_end: row.oracle_end }));
+  if (!c.repros) return result;
+  const reasons = c.repros.map((test) => [test.id, unprovenBody({ ...row, report, vitestReport }, { cmd: c.cmd, root: cwd, test: { ...test, source: sourceThatRan(test, testFiles.get(test.file)) }, phase: "merge" })]);
+  const [id, reason] = reasons.find(([, unproven]) => unproven) ?? [];
+  return withoutSources(refuseUnproven(result, reason && `${id}: ${reason}`));
+}
 
 function referenceFileList(value, what) {
   if (value === undefined) return null;
@@ -179,6 +211,12 @@ function changedSinceOf(m, file) {
   return since;
 }
 
+function testsByCommand(rows) {
+  const tests = new Map();
+  for (const { cmd, repros } of rows) tests.set(cmd, [...(tests.get(cmd) ?? []), ...repros]);
+  return tests;
+}
+
 function readManifest(file) {
   const m = readJson(file, "manifest");
   if (!m || !Array.isArray(m.lanes) || !m.lanes.every((l) => l && typeof l.id === "string" && typeof l.branch === "string" && l.branch))
@@ -209,6 +247,7 @@ function readManifest(file) {
     local,
     assumptionChecks,
     oracleByCommand: new Map([...verification, ...activated, ...merge, ...local, ...assumptionChecks].filter((c) => c.oracle).map((c) => [c.cmd, c.oracle])),
+    reproTests: testsByCommand(merge.filter((c) => c.repros && !c.container_only)),
     referenceFiles: referenceFileList(m.reference_files, `manifest ${file} reference_files`),
     changedSince: changedSinceOf(m, file),
     baseline: m.baseline === true,
@@ -529,11 +568,15 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
     // a property check (bound model files to compare first) is its own entry: the same command without them is not it
-    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
-    settle: (c, row) => {
+    launch: (c, log) => runMerged(manifest, c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log }),
+    refuse: (c, run) => {
+      const refused = refuseOtherFile(c, run, cwdOf(c.cmd));
+      return refused && { ...refused, repo: aliasOf(c.cmd) };
+    },
+    settle: (c, run) => {
       const cwd = cwdOf(c.cmd);
       const alias = aliasOf(c.cmd);
-      return { ...applyDelta(c, checkResult(c, row, { revision: heads, cwd, environment: postEnvOf(cwd, alias), oracle_start: row.oracle_start, oracle_end: row.oracle_end })), repo: alias };
+      return { ...settleMerged(c, run, { cwd, revision: heads, environment: postEnvOf(cwd, alias) }), repo: alias };
     },
     keyOf: (c) => encoreAppKey(cwdOf(c.cmd), c.cmd, postEncoreCache),
   });
@@ -719,8 +762,9 @@ async function waveMerge(flags, outDir, partial) {
   const postEncoreCache = new Map();
   // Only the Verification list runs `concurrency` at a time; merge, local and activated checks keep their order, one at a time.
   const runAll = (list, prefix, limit = 1) => runChecks(list, prefix, limit, ran, outDir, {
-    launch: (c, log) => runCheckRow(withCommandOracle(manifest, c), { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
-    settle: (c, row) => applyDelta(c, checkResult(c, row, { revision: head_sha, cwd: wt, environment: postEnvOf(wt), oracle_start: row.oracle_start, oracle_end: row.oracle_end })),
+    launch: (c, log) => runMerged(manifest, c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log }),
+    refuse: (c, run) => refuseOtherFile(c, run, wt),
+    settle: (c, run) => settleMerged(c, run, { cwd: wt, revision: head_sha, environment: postEnvOf(wt) }),
     keyOf: (c) => encoreAppKey(wt, c.cmd, postEncoreCache),
   });
   const verification = (await runAll(manifest.verification, "vcheck", concurrency))

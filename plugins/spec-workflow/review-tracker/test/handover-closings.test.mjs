@@ -13,7 +13,16 @@ const D = drivers(tools);
 const docker = installFakeDocker(T.root);
 
 const PASSES = { status: 0, stdout: "1 passed in 0.01s\n" };
-const FAILS = { status: 1, stdout: "FAILED test_it - AssertionError\n1 failed, 1 passed in 0.01s\n" };
+const failureOf = (file, title = path.basename(file, ".py")) => `=================================== FAILURES ===================================
+_________________________________ ${title} _________________________________
+${file}:2: in ${title}
+    assert ${title.slice("test_".length)}
+E   AssertionError
+=========================== short test summary info ============================
+FAILED ${file}::${title} - AssertionError
+1 failed, 1 passed in 0.01s
+`;
+const FAILS = { status: 1, stdoutOf: failureOf };
 const FAILS_CLOSED = "DEVIATES FAILS-CLOSED — it uses a helper file";
 const FINDINGS = ["F-001", "F-002", "F-003", "F-004"];
 
@@ -45,7 +54,8 @@ function answerInContainer(answer) {
       ...FINDINGS.map((id) => ({ when: showsDefect(id).argv.join(" "), stdout: `${showsDefect(id).expected}\n` })),
       ...containerTests.flatMap(({ file, text }) => [
         { when: `sha256sum -- ${file}`, stdout: `${createHash("sha256").update(text).digest("hex")}  ${file}\n` },
-        { when: `pytest ${file}`, ...answer },
+        { when: `readlink -f -- ${file}`, stdout: `/app/${file}\n` },
+        { when: `pytest ${file}`, ...answer, ...(answer.stdoutOf && { stdout: answer.stdoutOf(file) }) },
       ]),
     ],
   });

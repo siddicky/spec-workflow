@@ -1,0 +1,24 @@
+Receipt R-1 of lane-start-fixes, 2026-12-27. Claude Code 2.1.358 under `clauth start iwc2` in a Rex pane, in an empty new repository. No message was sent.
+
+The screen, as captured:
+
+ Trust this folder?
+
+ /Users/siddicky/Projects/trust-probe-r1
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+
+Keys: "No, exit" is preselected, so Enter alone ends the session. Down, then Enter, chooses Yes. Tried: the session opened.
+A second start in the same folder showed no prompt.
+
+Writers (watched by name, size and inode, about every millisecond):
+- Claude Code saves <CLAUDE_CONFIG_DIR>/.claude.json, the session's own copy. While it does, it holds the folder <that file>.lock, writes .claude.json.tmp.<pid>.<random> and renames it.
+- clauth replaces ~/.claude.json by a rename, often some 20 ms after a session's own file changed. No ~/.claude.json.lock was seen. The clauth program names a lock of its own for this: ~/.clauth/.claude-json-sync.lock ("acquiring the .claude.json sync lock; another clauth process or thread holds ..."). Read in the program, not tried.
+- The flag was in ~/.claude.json within seconds after the answer.
+
+Not seen: a Claude Code session without clauth, which would be expected to save ~/.claude.json itself with ~/.claude.json.lock; and the variant of the prompt that covers the home folder.

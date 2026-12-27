@@ -20,7 +20,15 @@ const reproductionFile = (name) => `test/test_${name}.py`;
 const reproductionText = (name) => `def test_${name}():\n    assert ${name}\n`;
 
 const PASS = { status: 0, stdout: "1 passed in 0.01s\n" };
-const FAIL = { status: 1, stdout: "FAILED test_it - AssertionError\n1 failed, 1 passed in 0.01s\n" };
+const FAIL = { status: 1, stdoutOf: (name) => `=================================== FAILURES ===================================
+_________________________________ test_${name} _________________________________
+${reproductionFile(name)}:2: in test_${name}
+    assert ${name}
+E   AssertionError
+=========================== short test summary info ============================
+FAILED ${reproductionFile(name)}::test_${name} - AssertionError
+1 failed, 1 passed in 0.01s
+` };
 const ERROR = { status: 137, stderr: "Killed\n" };
 
 /** How a review's reproduction block is written, what the container answers when it is run, and what the model calls that. */
@@ -90,7 +98,8 @@ function answerReproductions({ docker, helpers }, answer) {
       ...helpers.execRules(Object.values(CRITERION)),
       ...REPRODUCTIONS.flatMap((name) => [
         { when: `sha256sum -- ${reproductionFile(name)}`, stdout: `${sha256(reproductionText(name))}  ${reproductionFile(name)}\n` },
-        { when: `pytest ${reproductionFile(name)}`, ...answer },
+        { when: `readlink -f -- ${reproductionFile(name)}`, stdout: `/app/${reproductionFile(name)}\n` },
+        { when: `pytest ${reproductionFile(name)}`, ...answer, ...(answer.stdoutOf && { stdout: answer.stdoutOf(name) }) },
       ]),
     ],
   });
