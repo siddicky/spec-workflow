@@ -168,12 +168,12 @@ const PLUGIN_CACHE = process.env.REVIEW_TRACKER_COMPANION_ROOT
   ? path.resolve(process.env.REVIEW_TRACKER_COMPANION_ROOT)
   : path.join(HERE, "..", "companions");
 
-class ToolError extends Error {
-  constructor(message, nextAction) {
-    super(message);
-    if (nextAction) this.nextAction = nextAction;
-  }
-}
+// ToolError (message, nextAction) is defined with the guard registry, so a refusal carries its guard id and there is one
+// class for every module that throws or tests it. It is re-exported below and handed to registerImplTools and orbstack
+// under the same name.
+//
+// A tool refuses with `refuse("tool.slug", message, nextAction?)`.
+import { ToolError } from "../machine/guards.mjs";
 
 const nowIso = () => new Date().toISOString();
 const logErr = (...a) => process.stderr.write(a.map(String).join(" ") + "\n");

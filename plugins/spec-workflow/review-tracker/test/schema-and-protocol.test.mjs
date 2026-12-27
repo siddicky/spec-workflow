@@ -236,7 +236,7 @@ describe("release and safety invariants", () => {
   });
 
   test("server and runners never run git push or gh pr create", () => {
-    for (const rel of ["server/impl.mjs", "bin/lane-iter.mjs", "bin/wave-merge.mjs"]) {
+    for (const rel of ["server/impl.mjs", ...fs.readdirSync(path.join(TRACKER_ROOT, "server/build")).map((f) => `server/build/${f}`), "bin/lane-iter.mjs", "bin/wave-merge.mjs"]) {
       const src = fs.readFileSync(path.join(TRACKER_ROOT, rel), "utf8");
       const code = src
         .split("\n")
