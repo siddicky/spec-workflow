@@ -78,6 +78,14 @@ function readReview(call, calls) {
   return { v, b, others, before, after, answer: call.answer };
 }
 
+/** Whether this review leaves the task open although only the pass of an earlier confirmed reproduction is missing. */
+function isHeldForCredit({ v, others, before, after }) {
+  const { attest, contradiction, repros: { filed = [], stored = [] } = {} } = after.lane.history.findLast((entry) => entry.attest !== undefined);
+  const hasOnlyNotes = [v, attest].every((verdict) => verdict === "PARTIAL") && !contradiction && filed.length > 0 && stored.length === 0;
+  const lacksOnlyCredit = others && !before.view.unsettled && before.verified.length > 0 && before.view.credit !== "pass";
+  return hasOnlyNotes && lacksOnlyCredit && after.view.taskStatus === "open";
+}
+
 function isAboutOtherTask({ tool, args, after: textAfter }, stateFile) {
   if (tool === "resolve_task" || OF_THE_BUILD.includes(tool)) return false;
   if (args.task_id !== undefined) return args.task_id === OTHER_TASK;
@@ -88,20 +96,31 @@ const ownCalls = (calls) => calls.filter((call) => !isAboutOtherTask(call, state
 
 function readSteps(calls) {
   const stateFile = stateFileOf(calls);
-  const steps = [{ action: "Init", inputs: {}, state: readState(creationIn(calls).after(stateFile)).view, refused: false }];
+  let notesHeld = false;
+  const viewOf = (text) => ({ ...readState(text).view, notesHeld });
+  const readAttestation = (call) => {
+    const { answer, error } = call;
+    const before = viewOf(call.before(stateFile));
+    if (error) return { review: { error, before } };
+    const review = readReview(call, calls);
+    notesHeld ||= isHeldForCredit(review);
+    const { v, b, others } = review;
+    return { review: { answer, before, state: viewOf(call.after(stateFile)), inputs: { v, b, others } } };
+  };
+  const steps = [{ action: "Init", inputs: {}, state: viewOf(creationIn(calls).after(stateFile)), refused: false }];
   const own = ownCalls(calls);
   for (const [n, call] of own.entries()) {
     const { tool, args, error } = call;
     if (error) assert.equal(error.name, "ToolError", error.message);
     if (OF_THE_BUILD.includes(tool) || tool === "assign_lane_attest") continue;
     if (tool === "assign_lane_iteration" && !error && own[n + 1]?.tool === "record_lane_iteration") continue;
+    if (tool === "record_lane_attest") {
+      steps.push(readAttestation(call));
+      continue;
+    }
     const read = {
       assign_lane_iteration: () => ({ action: "Iterate", inputs: {} }),
       record_lane_iteration: () => ({ action: "Iterate", inputs: {} }),
-      record_lane_attest: () => {
-        const { v, b, others } = readReview(call, calls);
-        return { action: "Record", inputs: { v, b, others } };
-      },
       resolve_task: () => {
         assert.deepEqual([args.task_id, args.resolution, args.by_task], [OTHER_TASK, "superseded_by", TASK]);
         if (error) assert.ok(error.message.startsWith(`${OTHER_TASK} cannot be superseded_by ${TASK} now: ${OTHER_TASK}/R-1 `), error.message);
@@ -109,7 +128,7 @@ function readSteps(calls) {
       },
     }[tool];
     assert.ok(read, `${tool} is no step of the model`);
-    steps.push({ ...read(), state: readState(call.after(stateFile)).view, refused: error !== undefined });
+    steps.push({ ...read(), state: viewOf(call.after(stateFile)), refused: error !== undefined });
   }
   return steps;
 }
@@ -224,5 +243,5 @@ test("P-8.2 most runs have one or two iterations and a few have three", () => {
 test("P-8.5 every line the driver logs is a call of the tracker with that outcome and those values", () => {
   assert.equal(replayed.recordings.length, 3, replayed.lastLine);
   assert.ok(replayed.recordings[0].runs.length >= 105, replayed.lastLine);
-  for (const recording of replayed.recordings) assertLinesAreCalls(recording, readSteps);
+  for (const recording of replayed.recordings) assertLinesAreCalls(recording, readSteps, ID);
 });

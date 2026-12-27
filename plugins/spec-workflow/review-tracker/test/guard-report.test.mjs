@@ -20,7 +20,7 @@ const FIRST_ATTEMPT = "20261225T100000Z-001";
 const TITLE = "### Checked within bounded models";
 const LABEL = "Label: Checked within bounds";
 const UNKNOWN_COMMIT = "d".repeat(40);
-const NOT_COMPARED = "; the model was not compared with the code at this commit";
+const NOT_COMPARED = "; the model was not compared with the code at this commit; mutation: not run";
 
 const PINNED = { mode: "local", jar_sha256: PINNED_JAR_SHA256, pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" };
 const CUSTOM = { mode: "custom", jar_sha256: null, pinned: false, tla2tools: null, runtime: null };

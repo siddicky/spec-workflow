@@ -162,14 +162,24 @@ function otherHoldsConfirmed({ helpers }, build) {
   return repros.some(({ status }) => status === "verified");
 }
 
-/** `earlier` is what the driver did to the build before: the lane it works in, its iterations, its reviews since the last FIXED and the last answer. */
-function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, findings: [], lastReview: null }) {
-  let { lane, iterations, findings, lastReview } = earlier;
+function lastRecordedReview({ helpers }, build, laneId) {
+  return helpers.read(build.state_file).lanes.find(({ id }) => id === laneId).history.findLast(({ attest }) => attest !== undefined);
+}
+
+/** Whether a PARTIAL with only notes, which nothing else kept open, left the task open for want of a confirmed reproduction's pass. */
+function isHeldForCredit({ v, others, before, after, recorded: { attest, repros } }) {
+  const isOnlyNotes = v === "PARTIAL" && attest === "PARTIAL" && repros?.filed?.length > 0 && repros.stored.length === 0;
+  return isOnlyNotes && others && !before.unsettled && before.verified && before.credit !== "pass" && after.taskStatus === "open";
+}
+
+/** `earlier` is what the driver did to the build before: the lane it works in, its iterations, its reviews since the last FIXED, the last answer and `notesHeld`. */
+function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, findings: [], lastReview: null, notesHeld: false }) {
+  let { lane, iterations, findings, lastReview, notesHeld } = earlier;
   const { drive, helpers, ToolError } = tracker;
-  const view = () => readView(tracker, build);
+  const view = () => ({ ...readView(tracker, build), notesHeld });
   const onBuild = { run_id: build.run_id };
 
-  const step = async (action, inputs, call) => {
+  const step = async (action, inputs, call, onAnswer = () => {}) => {
     let refused = false;
     let answer = null;
     try {
@@ -178,6 +188,7 @@ function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, fi
       if (!(err instanceof ToolError)) throw err;
       refused = true;
     }
+    if (!refused) onAnswer();
     emit({ action, inputs, state: view(), ...(refused ? { refused } : {}) });
     return answer;
   };
@@ -186,7 +197,12 @@ function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, fi
   const recordInputs = ({ v, block, answered }) => ({ v, b: BLOCKS[block].b, others: findings.every((finding) => answered.includes(finding)) });
   const record = () => {
     answerReproductions(tracker, BLOCKS[lastReview.block].container ?? PASS);
-    return step("Record", recordInputs(lastReview), () => drive.call("record_lane_attest", { ...onBuild, lane_id: lane }));
+    const inputs = recordInputs(lastReview);
+    const before = view();
+    const noteNotesHeld = () => {
+      notesHeld ||= isHeldForCredit({ ...inputs, before, after: view(), recorded: lastRecordedReview(tracker, build, lane) });
+    };
+    return step("Record", inputs, () => drive.call("record_lane_attest", { ...onBuild, lane_id: lane }), noteNotesHeld);
   };
 
   const taken = {
@@ -234,7 +250,7 @@ function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, fi
     }
   };
 
-  return { view, takeAll, askTooEarlyOrTooLate, soFar: () => ({ lane, iterations, findings, lastReview }) };
+  return { view, takeAll, askTooEarlyOrTooLate, soFar: () => ({ lane, iterations, findings, lastReview, notesHeld }) };
 }
 
 /** Leaves the other task without a lane at work and with a reproduction that the container confirmed on its own head. */

@@ -118,6 +118,7 @@ function readView({ helpers }, build) {
     misses: lane?.attest?.flag_misses ?? 0,
     lastUnanswered: Boolean(recorded?.unanswered_flags?.length),
     reviewRule: Boolean(task.review_rule),
+    repeatMiss: (lane?.history ?? []).some(({ attest, unanswered_flags: unanswered }) => attest && unanswered?.length > 0),
   };
 }
 
@@ -128,7 +129,7 @@ function stepsOf(tracker, build, emit, earlier = { iterations: 0, findings: [] }
   const view = () => readView(tracker, build);
   const onBuild = { run_id: build.run_id };
 
-  const step = async (action, inputs, call) => {
+  const step = async (action, inputs, call, onAnswer = () => {}) => {
     let refused = false;
     let answer = null;
     try {
@@ -137,6 +138,7 @@ function stepsOf(tracker, build, emit, earlier = { iterations: 0, findings: [] }
       if (!(err instanceof ToolError)) throw err;
       refused = true;
     }
+    if (!refused) onAnswer(answer);
     emit({ action, inputs, state: view(), ...(refused ? { refused } : {}) });
     return answer;
   };
@@ -146,12 +148,23 @@ function stepsOf(tracker, build, emit, earlier = { iterations: 0, findings: [] }
     if (await step("Iterate", {}, () => drive.iterate(build, TASK, executor))) iterations += 1;
   };
 
+  const recordAttest = () => drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE });
+
+  /** The tracker refuses an unassigned review before it reads an answer, so its refusal holds for both actions. */
+  const recordUnassigned = async (record, firstMiss) => {
+    if (await step("Record", record, recordAttest)) throw new Error("the tracker took a review that was not assigned");
+    emit({ action: "FirstMiss", inputs: firstMiss, state: view(), refused: true });
+  };
+
   const attest = async ({ v, a, note, priorFixed, assignments }) => {
+    const answeredFixed = priorFixed ? findings : [];
+    const converges = findings.every((finding) => answeredFixed.includes(finding)) && (note || findings.length > 0);
+    const inputsOf = { Record: { v, a, converges }, FirstMiss: { v } };
+    await recordUnassigned(inputsOf.Record, inputsOf.FirstMiss);
     let assigned;
     for (let n = 0; n < assignments; n++) assigned = await assignAttest();
     if (!assigned) return;
     const before = view();
-    const answeredFixed = priorFixed ? findings : [];
     const answer = [
       ...(note ? [REPRODUCTION_FOR_A_NOTE] : []),
       ...answeredFixed.map((finding) => `PRIOR ${finding}: FIXED — looked at the change`),
@@ -161,9 +174,12 @@ function stepsOf(tracker, build, emit, earlier = { iterations: 0, findings: [] }
     ];
     helpers.write(assigned.output_file, `${answer.join("\n")}\n`);
     const isFirstMiss = before.flagged && a === "NONE" && before.misses === 0;
-    const converges = findings.every((finding) => answeredFixed.includes(finding)) && (note || findings.length > 0);
-    const [action, inputs] = isFirstMiss ? ["FirstMiss", { v }] : ["Record", { v, a, converges }];
-    const recorded = await step(action, inputs, () => drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE }));
+    const action = isFirstMiss ? "FirstMiss" : "Record";
+    const logActionNotTaken = ({ needs_reattest: isAskedAgain }) => {
+      const other = isAskedAgain ? "Record" : "FirstMiss";
+      if (isAskedAgain || a === "NONE") emit({ action: other, inputs: inputsOf[other], state: before, refused: true });
+    };
+    const recorded = await step(action, inputsOf[action], recordAttest, logActionNotTaken);
     if (recorded && action === "Record") findings = [...findings, `${FIRST_LANE}#${iterations}`];
   };
 

@@ -1,0 +1,12 @@
+visible notesHeld credit verified taskStatus iter laneStatus unsettled earlierFinding
+base {"N":"holds","logs":"accepted"} Broken.cfg: 481 states 1911 edges, self true; Normal.cfg: 665 states 2568 edges, self true
+one action removed: 4 of 4 are different
+changes 142 tlc runs 301 seconds 44
+  50 caught: logs
+   3 caught: own check, violated
+   3 equivalent
+  38 not judged: eval error
+  48 not judged: unreadable
+  equivalent | logs accepted | Converge.tla:rel@46:19 | /\ iter < MaxIter
+  equivalent | logs accepted | Converge.tla:drop@46:11 | /\ iter < MaxIter
+  equivalent | logs accepted | Converge.tla:drop@85:5 | /\ v \in Verdicts

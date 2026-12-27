@@ -68,7 +68,7 @@ async function startBuild(name, plan) {
   const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files: { "src/value.mjs": VALUES(0, 0) } });
   const file = path.join(T.root, `${name}.plan.md`);
   write(file, planText(plan));
-  return { ...(await createNewRulesBuild(tools, T.root, { name, repo, plan: file, runtime: runtimeFor(CLAIMS) })), repo };
+  return { ...(await createNewRulesBuild(tools, T.root, { name, repo, plan: file, runtime: runtimeFor(CLAIMS), params: { mutation: false } })), repo };
 }
 
 async function closeWith(run, outcome) {

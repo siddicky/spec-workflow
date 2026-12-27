@@ -18,8 +18,8 @@ const BEFORE_HEAD = /(?:^|-{4}|[\w)\]}"']|>>)\s*$/;
 const OPERATOR_WORD = /\\[a-z]+\s*$/;
 const MODULE_START = /-{4,}[ \t]*MODULE\s+(\w+)\s*-{4,}/;
 const MODULE_END = /^[ \t]*={4,}/m;
-const UNIT = "^(?:(?:LOCAL\\s+)?(?:EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|ASSUMPTION|AXIOM|THEOREM|LEMMA|PROPOSITION|COROLLARY|INSTANCE|RECURSIVE)\\b|-{4,})";
-const STRUCTURE = new RegExp(`${UNIT}|\\bLET\\b|\\bIN\\b|(?<!=)==(?!=)`, "gm");
+const STATEMENT = "\\b(?:EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|ASSUMPTION|AXIOM|THEOREM|LEMMA|PROPOSITION|COROLLARY|INSTANCE|RECURSIVE)\\b|-{4,}";
+const STRUCTURE = new RegExp(`^LOCAL\\s+(?:${STATEMENT})|${STATEMENT}|\\bLET\\b|\\bIN\\b|(?<!=)==(?!=)`, "gm");
 const VARIABLE_LIST = /\bVARIABLES?\s+(\w+(?:\s*,\s*\w+)*)/g;
 const CONSTANT_LIST = /\bCONSTANTS?\s+(\w+(?:\([\s_,]*\))?(?:\s*,\s*\w+(?:\([\s_,]*\))?)*)/g;
 
@@ -36,6 +36,8 @@ const CONFIG_KEYWORDS = new Set([
   "SPECIFICATION", "INIT", "NEXT", "INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES", "CONSTANT", "CONSTANTS", "CONSTRAINT", "CONSTRAINTS",
   "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "SYMMETRY", "VIEW", "TYPE", "TYPE_CONSTRAINT", "ALIAS", "POSTCONDITION", "CHECK_DEADLOCK",
 ]);
+const CONFIG_KEYWORD = new RegExp(String.raw`(?<!\w)(${[...CONFIG_KEYWORDS].join("|")})(?!\w)`);
+const CONFIG_REPLACEMENT = /<-\s*(?:\[\s*\w+\s*\]\s*)?(\w+)/g;
 const CONFIG_GAP = /[ \t\n]*/y;
 const CONFIG_NAME = String.raw`(?![WS]F_)[A-Za-z_]\w*`;
 const CONFIG_STRING = String.raw`"[^"\\{}\n\uFFFD]*"`;
@@ -48,8 +50,49 @@ const CONFIG_BINDING = new RegExp(String.raw`(${CONFIG_NAME})[ \t]*=[ \t]*(${CON
 const LINE_KEYS = new Set(["run", "action", "inputs", "state", "refused"]);
 const STATES_LEFT = /^[\d,]+ states generated, [\d,]+ distinct states found, ([\d,]+) states left on queue\.$/gm;
 
+/** What the model prints comes in quotes, on one line; it is not a report of the checker. */
+const PRINTED_STRING = /"(?:\\.|[^"\\\n])*"/g;
+const TOOL_FAILURE = new RegExp([
+  String.raw`(?<!\bproduced the following )\bError:`,
+  String.raw`\w\.[\w$]*(?:Exception|Error|Throwable)\b`,
+  String.raw`\w(?:Exception|Error):`,
+  String.raw`\bException in thread\b`,
+  String.raw`^Caused by:`,
+  String.raw`^at [\w.$/@]+\(`,
+  String.raw`\bJava StackOverflowError\b`,
+  String.raw`\bout of memory\b`,
+  String.raw`\bA fatal error has been detected\b`,
+  String.raw`\bCannot find source file\b`,
+  String.raw`\bDisk I/O error\b`,
+  String.raw`\bwhen (?:reading|writing) the disk\b`,
+  String.raw`\bTLC bug\b`,
+  String.raw`\bTLC encountered the following error\b`,
+  String.raw`\bTLC could not make a directory\b`,
+  String.raw`\bTLC writes its files to a directory\b`,
+  String.raw`\bTLC could not read in the trace\b`,
+  String.raw`\bTLC failed in checking traces\b`,
+  String.raw`\bWrong invocation of TLC error printer\b`,
+  String.raw`\berror while (?:parsing|formating)\b`,
+  String.raw`\bAssertion error in\b`,
+  String.raw`\bRegistry initialization error\b`,
+  String.raw`\bFound a Java class for module .* but unable to read\b`,
+  String.raw`\bFailed to recover the (?:initial|next) state from its fingerprint\b`,
+  String.raw`\bThe fingerprint is not in set\b`,
+  String.raw`\bis already on disk\b`,
+  String.raw`\bFailed to construct a path\b`,
+  String.raw`\ban obsolete disk file\b`,
+  String.raw`\bUnable not rename file\b`,
+  String.raw`^(?:\w+: )?Unable to open `,
+  String.raw`\bThe provided input stream was null\b`,
+  String.raw`\bFile must be not null\b`,
+  String.raw`\bIndex error\.`,
+  String.raw`\bProgress report thread died\b`,
+  String.raw`\bThread has been interrupted\b`,
+].join("|"), "i");
+
 const wordsOf = (code) => new Set(code.match(WORD) ?? []);
-const namesOf = (code) => new Set(code.match(NAME) ?? []);
+/** The names in the `code` of a definition, without the words after a backslash and the fields that are read from a record. */
+export const namesOf = (code) => new Set(code.match(NAME) ?? []);
 
 /**
  * The source in two versions with every character in its old column: `text` without comments, `code` also without what is
@@ -98,13 +141,15 @@ const paramsOf = (list) => (list ?? "").replace(/\([^()]*\)/g, "").split(",").ma
 const lineOf = (code, index) => code.slice(0, index).split("\n").length;
 
 function readModule(file, source) {
-  const start = MODULE_START.exec(source.replace(/\r\n?/g, "\n"));
-  if (!start) return { problems: [`${file} has no module`], top: [], inner: [], constants: [], variables: [], words: new Set() };
-  const whole = withoutComments(source.replace(/\r\n?/g, "\n").slice(start.index + start[0].length));
+  const input = source.replace(/\r\n?/g, "\n");
+  const start = MODULE_START.exec(input);
+  if (!start) return { problems: [`${file} has no module`], top: [], inner: [], parts: [], constants: [], variables: [], words: new Set() };
+  const startsAt = start.index + start[0].length;
+  const whole = withoutComments(input.slice(startsAt));
   const end = MODULE_END.exec(whole.code)?.index ?? whole.code.length;
   const code = whole.code.slice(0, end);
   const text = whole.text.slice(0, end);
-  const firstLine = lineOf(source.replace(/\r\n?/g, "\n"), start.index + start[0].length);
+  const firstLine = lineOf(input, startsAt);
 
   const problems = [];
   for (const [word] of code.matchAll(/\b(?:INSTANCE|LOCAL)\b/g)) problems.push(`${file} uses ${word}`);
@@ -112,13 +157,16 @@ function readModule(file, source) {
 
   const heads = [];
   const cuts = [code.length];
+  const partStarts = [{ name: null, from: 0 }];
   let letDepth = 0;
   let after = 0;
   for (const token of code.matchAll(STRUCTURE)) {
     if (token[0] === "LET") letDepth += 1;
     else if (token[0] === "IN") letDepth = Math.max(0, letDepth - 1);
     else if (token[0] !== "==") {
-      if (letDepth === 0) cuts.push(token.index);
+      if (letDepth > 0) continue;
+      partStarts.push({ name: null, from: token.index });
+      if (token.index === 0 || code[token.index - 1] === "\n") cuts.push(token.index);
     } else {
       const before = code.slice(after, token.index);
       const head = HEAD.exec(before);
@@ -132,6 +180,7 @@ function readModule(file, source) {
       const lineStart = code.lastIndexOf("\n", nameAt - 1) + 1;
       const top = letDepth === 0 && /^(?:LOCAL\s+)?$/.test(code.slice(lineStart, nameAt));
       if (top) cuts.push(lineStart);
+      if (letDepth === 0) partStarts.push({ name: head[1], from: nameAt });
       heads.push({ name: head[1], params: paramsOf(head[2]), plain: head[0].trim() === head[1], top, from: top ? lineStart : nameAt, body: after });
     }
   }
@@ -140,10 +189,15 @@ function readModule(file, source) {
     const to = cuts.find((cut) => cut > from);
     return { name, params, plain, top, code: code.slice(from, to), text: text.slice(from, to), bodyAt: body - from };
   });
+  const parts = partStarts.map(({ name, from }, n) => {
+    const at = startsAt + from;
+    return { name, file, line: lineOf(input, at), column: at - input.lastIndexOf("\n", at - 1), code: code.slice(from, partStarts[n + 1]?.from) };
+  });
   return {
     problems,
     top: definitions.filter((d) => d.top),
     inner: definitions.filter((d) => !d.top),
+    parts,
     constants: [...code.matchAll(CONSTANT_LIST)].flatMap((m) => paramsOf(m[1])),
     variables: [...code.matchAll(VARIABLE_LIST)].flatMap((m) => m[1].split(",").map((v) => v.trim())),
     words: new Set([start[1], ...wordsOf(code)]),
@@ -152,13 +206,16 @@ function readModule(file, source) {
 
 /**
  * Reads the `.tla` files of a model folder. `defs` holds the definitions that start a line, `inner` those inside or indented
- * under another one (a list per name), and `problems` what this reader cannot follow.
+ * under another one (a list per name), and `problems` what this reader cannot follow. `parts` is every module cut at each
+ * definition and statement that is not inside a LET, wherever on its line it starts: the `name` it defines, null for a
+ * statement, its `code`, and the `file`, `line` and `column` where it starts, both counted from 1.
  */
 export function readModel(dir) {
-  const model = { defs: new Map(), inner: new Map(), constants: [], variables: [], words: new Set(), problems: [] };
+  const model = { defs: new Map(), inner: new Map(), parts: [], constants: [], variables: [], words: new Set(), problems: [] };
   for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".tla")).sort()) {
     const module = readModule(file, fs.readFileSync(path.join(dir, file), "utf8"));
     model.problems.push(...module.problems);
+    model.parts.push(...module.parts);
     model.constants.push(...module.constants);
     model.variables.push(...module.variables);
     for (const word of module.words) model.words.add(word);
@@ -264,6 +321,18 @@ function readConfig(cfg) {
     config.problems.push(`the configuration cannot be read: ${err.message}`);
   }
   return config;
+}
+
+/**
+ * The names whose definitions a configuration makes the checker read: those that a directive lists and those that replace a
+ * constant (`Name <- Definition`). A value that a constant gets is none, also when it is a model value with such a name.
+ */
+export function namesReadByConfig(cfg) {
+  const [, ...sections] = withoutComments(cfg).code.split(CONFIG_KEYWORD);
+  return sections.flatMap((text, n) => {
+    if (n % 2 === 0) return [];
+    return /^CONSTANTS?$/.test(sections[n - 1]) ? [...text.matchAll(CONFIG_REPLACEMENT)].map(([, name]) => name) : text.match(WORD) ?? [];
+  });
 }
 
 function initAndNext(model, config) {
@@ -596,6 +665,15 @@ export function pinnedChecker() {
   return { jar, sha256, java: version[0].trim() };
 }
 
+/**
+ * The line of the checker's `output` that says that the checker failed or met an error, or undefined when none does. Of several
+ * it is the first that starts with `Error:`, else the first.
+ */
+export function signOfFailure(output) {
+  const signs = output.split("\n").map((line) => line.trim()).filter((line) => TOOL_FAILURE.test(line.replace(PRINTED_STRING, '""')));
+  return signs.find((line) => line.startsWith("Error:")) ?? signs[0];
+}
+
 function runChecker({ checker, dir, module, config, limitMs }) {
   const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-")));
   try {
@@ -606,12 +684,13 @@ function runChecker({ checker, dir, module, config, limitMs }) {
       "-workers", "1", "-deadlock", "-config", `${TRACE_MODULE}.cfg`, TRACE_MODULE],
     { cwd: work, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: limitMs, killSignal: "SIGKILL" });
     const log = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+    const sign = signOfFailure(`${run.stdout ?? ""}\n${run.stderr ?? ""}`);
+    if (sign !== undefined) return { reason: sign };
     if (run.error?.code === "ETIMEDOUT") return { reason: `the checker did not end within ${limitMs / 1000} s` };
     if (run.error) return { reason: `the checker did not run: ${run.error.message}` };
     const complete = run.status === 0 && /No error has been found/.test(log) && [...log.matchAll(STATES_LEFT)].at(-1)?.[1] === "0";
     if (complete) return { log };
-    const lines = log.split("\n").map((line) => line.trim());
-    return { reason: lines.find((line) => /^Error:/.test(line)) ?? `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
+    return { reason: `the checker ended with exit ${run.status ?? run.signal} and no completed check` };
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

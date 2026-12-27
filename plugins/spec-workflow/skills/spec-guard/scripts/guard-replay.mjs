@@ -28,15 +28,15 @@ const EXIT_CODES = { agrees: 0, disagrees: 1, "not established": 2 };
 const EXIT_REFUSED = 3;
 const VIEW_KEYS = ["schema_version", "driver", "timeout_sec", "runs", "control_runs", "view"];
 
-class Refusal extends Error {}
-const refuse = (why) => { throw new Refusal(why); };
+export class Refusal extends Error {}
+export const refuse = (why) => { throw new Refusal(why); };
 
-const oneLine = (text) => String(text).replace(/[\s\p{Cc}]+/gu, " ").trim();
+export const oneLine = (text) => String(text).replace(/[\s\p{Cc}]+/gu, " ").trim();
 const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 const notEstablished = (reason) => ({ verdict: "not established", reason });
 
 /** The recorder's functions throw a refusal of their own, which is one of this command too. */
-function orRefuse(work) {
+export function orRefuse(work) {
   try {
     return work();
   } catch (err) {
@@ -44,15 +44,15 @@ function orRefuse(work) {
   }
 }
 
-function parseArguments(argv) {
+function parseArguments(argv, usage) {
   const positional = argv.slice(0, 4);
   const options = {};
   for (let at = 4; at < argv.length; at += 2) {
     const [name, value] = argv.slice(at, at + 2);
-    if (!["--commit", "--repo"].includes(name) || !value || Object.hasOwn(options, name)) refuse(USAGE);
+    if (!["--commit", "--repo"].includes(name) || !value || Object.hasOwn(options, name)) refuse(usage);
     options[name] = value;
   }
-  if (positional.length < 4 || positional.some((word) => !word || word.startsWith("--"))) refuse(USAGE);
+  if (positional.length < 4 || positional.some((word) => !word || word.startsWith("--"))) refuse(usage);
   const [specsDir, slug, id, modelDir] = positional;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   if (!/^KI-\d+$/.test(id)) refuse(`not a known-issue id: ${id}`);
@@ -73,8 +73,9 @@ function checkCoverage(modelDir) {
   if (Object.keys(coverage.repos).length !== 1) refuse("Coverage.json names more than one repo");
 }
 
-function readRequest(argv) {
-  const { specsDir, slug, id, modelDir, commit: given, repo: place } = parseArguments(argv);
+/** What the arguments of a replay stand for. Refuses with `usage` when they cannot be read, and what no replay can be made of. */
+export function readRequest(argv, usage = USAGE) {
+  const { specsDir, slug, id, modelDir, commit: given, repo: place } = parseArguments(argv, usage);
   const folder = conformanceFolder(specsDir, slug, id);
   for (const name of ["replay.json", "edit.json"]) if (!isFile(path.join(folder, name))) refuse(`there is no ${name} in ${folder}`);
   orRefuse(() => findRow(fs.readFileSync(path.join(specsDir, `${slug}.known-issues.md`), "utf8").split("\n"), id));
@@ -113,7 +114,7 @@ function leadsToDriver(word, { folder, names }) {
     .some((file) => files.has(realPathOf(file)));
 }
 
-function readConfig(folder) {
+export function readConfig(folder) {
   const config = orRefuse(() => JSON.parse(fs.readFileSync(path.join(folder, "replay.json"), "utf8")));
   if (config === null || typeof config !== "object" || Array.isArray(config)) refuse("replay.json is not an object");
   const missing = VIEW_KEYS.filter((key) => !Object.hasOwn(config, key));
@@ -127,7 +128,7 @@ function readConfig(folder) {
   return config;
 }
 
-function takeDigests({ folder, modelDir, repo, commit }) {
+export function takeDigests({ folder, modelDir, repo, commit }) {
   const { entries, special } = walkModel(modelDir);
   const isWhole = special.length === 0 && entries.every((entry) => entry.sha256 !== null);
   return digestsOf({ model: isWhole ? modelDigest(entries) : null, modelDir, folder, repo, commit });
@@ -253,5 +254,7 @@ async function main(argv) {
   }
 }
 
-process.on("uncaughtException", (err) => process.exit(failed(err)));
-process.exitCode = await main(process.argv.slice(2));
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  process.on("uncaughtException", (err) => process.exit(failed(err)));
+  process.exitCode = await main(process.argv.slice(2));
+}

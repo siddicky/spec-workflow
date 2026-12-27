@@ -66,7 +66,8 @@
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
 //     the checker read a recorder-owned copy of the snapshot (guard-model-* under TMPDIR, removed when the recording ends), and
-//     the runner's output names <model-dir> in place of the copy.
+//     the runner's output names <model-dir> in place of the copy. Only the line on the changes of the model (guard-mutate.mjs)
+//     is about <model-dir> as it is when the section is written: its digest and its list of changes are read from there.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
@@ -96,6 +97,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 import { driftReport, readCoverage } from "./guard-maintain.mjs";
+import { mutationState } from "./mutation-results.mjs";
 import { conformanceFolder, digestsOf, modelAndCode, modelDigest } from "./replay-results.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -408,7 +410,8 @@ function dispositionOf(id, last, fixSlug) {
   return "none";
 }
 
-// The evidence classes of an attempt, four lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
+// The evidence classes of an attempt, four lines under `- Evidence classes:`, and a fifth in the attempts that recorded how the changes
+// of the model went (guard-mutate.mjs). The model checker's class follows the outcome: only a
 // pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
 // (written by a later step); no implementation verifier exists, so that class is always unavailable. An attempt that did not record
 // what the replays of its model say was not compared with the code.
@@ -441,12 +444,14 @@ function replayClass(replay) {
 const NOT_COMPARED = "model not compared with the code";
 function evidenceClassLines(attempt) {
   const { text } = obj(attempt.model_and_code);
+  const { text: mutation } = obj(attempt.mutation);
   return [
     "- Evidence classes:",
     `  - model checker: ${checkerClass(attempt)}`,
     `  - counterexample replay: ${replayClass(attempt.replay)}`,
     "  - implementation verifier: unavailable (no implementation verifier configured)",
     `  - model and code: ${typeof text === "string" && text ? inline(text) : NOT_COMPARED}`,
+    ...(typeof mutation === "string" && mutation ? [`  - mutation: ${inline(mutation)}`] : []),
   ];
 }
 
@@ -881,7 +886,8 @@ const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
 
 // The model snapshot (F-010): the one read of the model dir a recording makes, before the lock. Everything the recording says about
 // the model (the content check, the token, the words, the digest, the config hashes) and everything it later reads of it (the
-// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again.
+// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again;
+// only the line on the changes of the model (askMutation) is about the live dir.
 // `entries` is the digestDir listing, `bytes` the readable entries' contents, `special` the entries that are not regular.
 function snapshotModel(dir) {
   // whether the model dir is a directory is decided here, once: "found", "missing", or the read error that is not absence
@@ -1884,8 +1890,10 @@ function record(argv, own) {
       report: coverage.lines ?? [],
       new_writers: coverage.writers ?? [],
     };
-    const askReplays = replayReader({ specsDir, slug, id, snap, copyDir, revision });
+    const takeDigests = digestReader({ specsDir, slug, id, snap, copyDir, revision });
+    const askReplays = () => askModelAndCode({ specsDir, slug, id, takeDigests });
     let replays = askReplays();
+    let mutation = null;
     const property = model.property ?? null;
     const changes = approvable ? changesSince(history, current) : null;
     const approvalReason = unreadConstants ?? (approvable ? approvalProblem(changes, current, options.approveProperty) : null);
@@ -1957,6 +1965,7 @@ function record(argv, own) {
         configs: configs ?? {},
         coverage: coverageRecord,
         model_and_code: replays.modelAndCode,
+        mutation,
         checker,
         property,
         ...(approval ? { property_approval: approval } : {}),
@@ -1976,6 +1985,7 @@ function record(argv, own) {
     const readReplaysAgain = () => {
       const isInReason = replays.problem !== null && (reason ?? "").includes(replays.problem);
       if (!isInReason) replays = askReplays();
+      mutation = askMutation({ specsDir, slug, id, modelDir, takeDigests });
     };
     const resultText = () => `${JSON.stringify(buildResult(), null, 2)}\n`;
 
@@ -2166,17 +2176,28 @@ function askModelAndCode({ specsDir, slug, id, takeDigests }) {
   }
 }
 
-function replayReader({ specsDir, slug, id, snap, copyDir, revision }) {
+function askMutation({ specsDir, slug, id, modelDir, takeDigests }) {
+  try {
+    const digests = { ...takeDigests(), model: digestOfModel(walkModel(modelDir)) };
+    const { state, text } = mutationState({ specsDir, slug, id, modelDir, digests });
+    return { state, text };
+  } catch (err) {
+    return { state: "not run", text: `not run: what the result was made from cannot be read: ${errText(err)}` };
+  }
+}
+
+const digestOfModel = ({ entries, special }) => (special.length ? null : modelDigest(entries));
+
+function digestReader({ specsDir, slug, id, snap, copyDir, revision }) {
   const aliases = Object.keys(readCoverage(copyDir).coverage?.repos ?? {});
   const { path: repo, head: commit } = revision.repos.find((r) => (r.alias ?? "repo") === aliases[0]) ?? {};
-  const model = snap.special.length ? null : modelDigest(snap.entries);
+  const model = digestOfModel(snap);
   let code = null;
-  const takeDigests = () => {
+  return () => {
     const digests = digestsOf({ model, modelDir: copyDir, folder: conformanceFolder(specsDir, slug, id), repo, commit });
     code ??= digests.code;
     return { ...digests, code };
   };
-  return () => askModelAndCode({ specsDir, slug, id, takeDigests });
 }
 
 // the reason for attempt records that are there but cannot be read (readAttempts' faults), or null when there are none; it carries
@@ -2527,6 +2548,7 @@ function publishWithdrawal({ specsDir, slug, id, reason }) {
     reason,
     fix_slug: fix,
     model_and_code: replays.problem ? replays.modelAndCode : null,
+    mutation: null,
   };
   publishAttempts({ specsDir, slug, id, fix, attempts: [...history, withdrawn], guardsText, guardsFault: problem !== null, kiLines });
   return problem;
