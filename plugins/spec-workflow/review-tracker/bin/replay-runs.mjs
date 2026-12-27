@@ -150,7 +150,7 @@ async function worker(jobFile) {
   const build = (raw?.run_id ?? job.run_id).startsWith("i-");
   if (build && calls) await attempt("build_calls", () => { const r = R.judgeBuildCalls(calls.calls, { tools, validateArgs, saved: raw, walk, table: index }); add(r.items); coverage.build_calls = r.coverage; });
   if (!build) {
-    const ctx = (name) => { const d = path.join(dir, name); fs.mkdirSync(d, { recursive: true }); return { tools, ToolError, validateArgs, dir: d, stateDir }; };
+    const ctx = (name) => { const d = path.join(dir, name); fs.mkdirSync(d, { recursive: true }); return { tools, ToolError, validateArgs, unlistedChanges: reviewTable?.unlistedChanges, dir: d, stateDir }; };
     const known = companions.map((c) => c.run_id);
     if (calls) await attempt("replay_from_transcript", async () => { const r = await R.replayReview({ calls: R.withBuildCalls(calls.calls, raw), writes: calls.writes, saved: raw ?? null, source: "transcript", companions: known }, ctx("transcript")); add(r.items); coverage.replay_from_transcript = r.coverage; notes.push(...r.notes); });
     if (raw) await attempt("replay_from_state", async () => { const c = R.reconstructCalls(raw, { spill }); const r = await R.replayReview({ ...c, writes: calls?.writes ?? [], saved: raw, source: "state", companions: known }, ctx("state-replay")); add(r.items); coverage.replay_from_state = r.coverage; notes.push(...r.notes); });
@@ -383,7 +383,8 @@ async function main(argv) {
       }
       fs.writeFileSync(path.join(dir, "job.json"), JSON.stringify(job));
       const r = await runWorker(job, barrier);
-      const items = r.failed ? [{ check: "checker", verdict: "undecidable", code: "checker_failed", detail: r.failed }] : r.items;
+      const plain = (x) => (x.detail ? { ...x, detail: x.detail.split(`${dir}${path.sep}`).join("<copy>/") } : x);
+      const items = r.failed ? [{ check: "checker", verdict: "undecidable", code: "checker_failed", detail: r.failed }] : r.items.map(plain);
       if (!e.tracker && !e.snapshots.length) items.push({ check: "evidence", verdict: "undecidable", code: "state_file_gone", detail: "the index or a session names this run, and its saved state is not there" });
       if (!r.failed) checkout = { table: r.table, review_table: r.review_table, model: r.model };
       results[i] = { run_id: e.run_id, path: e.tracker, ...(r.facts ?? { kind: e.run_id.startsWith("i-") ? "implement" : "review" }), verdict: R.verdictOf(items), checker_failed: items.some((x) => x.code === "checker_failed"), items, coverage: r.coverage ?? {}, notes: r.notes ?? [] };

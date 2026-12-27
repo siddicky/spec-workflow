@@ -10,3 +10,6 @@ Each line: what changed, why, and the test that failed before it.
 - On a runtime run, a "fix it" step of `next_action` carries `record` (the `gate_status` call for the edited plan) and `needs`. The `then` adjudication was refused as written: a pin is read off the gated plan, and an edited plan has none until it is recorded. "runtime run: the fix step".
 - A cycle that switches to the propose strategy no longer counts a failed-over discover lane as the reviewer it keeps. It used to sit out every live discover lane, so a roster without a verify lane had no voting review and stayed HELD. "propose cycle: a failed-over discover lane".
 - `attest` with `force` replaces the lane's last verdict of the cycle. A third verdict used to retire the first one again, so the second still counted against the finding. "attest twice with force".
+## Builds (server/impl.mjs)
+
+- `record_wave_merge` records a container check that ran on the merged head and failed as a failing merge check (`kind: "container"`, `merge.container_failures`): the two verification retries, then a "Fix failing container check" task whose lane proves the claim again. It used to refuse the record on every call, so abort was the only way on. A claim that is merely unproven refuses as before. `test/machine-merge-container.test.mjs`.

@@ -15,7 +15,10 @@ export const GUARD_CLASSES = ["input", "protocol", "evidence", "environment", "o
 
 // {"tool.short-slug": {tool, class, why}}
 export const GUARDS = {};
+const registered = new Set();
 export function registerGuards(map) {
+  if (registered.has(map)) return map;
+  registered.add(map);
   for (const [id, g] of Object.entries(map)) {
     if (Object.hasOwn(GUARDS, id)) throw new Error(`guard ${id} is registered twice`);
     if (!GUARD_CLASSES.includes(g?.class) || !g.tool || !g.why) throw new Error(`guard ${id} needs a tool, a class (${GUARD_CLASSES.join("|")}) and a why`);
@@ -42,3 +45,5 @@ export function guardError(id, message, nextAction) {
 export function refuse(id, message, nextAction) {
   throw guardError(id, message, nextAction);
 }
+// The refusal for code that is handed an error class and throws it itself (`new Err(message)`).
+export const guardClass = (id) => function (message, nextAction) { return guardError(id, message, nextAction); };

@@ -127,10 +127,16 @@ const REVIEW_RULES = [
   [/^lane (\S+) abandoned in-session/, (m) => [["review_lane", m[1], "dead"]], "abandon_lane"],
   [/^lane (\S+) failed twice in cycle \d+: failed over to backup (\S+)/, (m) => [["review_lane", m[1], "dead"], ["review_lane", m[2], "unassigned"]], "record_result"],
   [/^lane (\S+) added \(cycle/, (m) => [["review_lane", m[1], "unassigned"]], "add_lane"],
-  [/^advanced to cycle (\d+)/, () => [["review_lane", "*", "unassigned"]], null],
+  [/^advanced to cycle (\d+)/, () => [["review_lane", "*", "unassigned"], ["review_gate", "", "unevaluated"]], null],
   [/sitting out:? (.*)$/, (m) => m[1].split(/,\s*/).map((l) => ["review_lane", l, "dead"]), null],
-  [/^run closed/, () => [["run", "", "closed"]], "close_run"],
-  [/^(lane \S+ (attest|propose) |lane \S+ (re-assigned|attested)|cycle |ledger |adjudicate |gate evaluated|gated revision|apply_consensus|link_duplicate|jev_|review \S+ reconciled|accept_fix|carried |reopened |close_run forced|closed \d+ Rex|not converging|wave \d+: light gate|variant |ship_variant|turn \d+|falsifier |GRADED_BREAK|outcome )/, () => [], null],
+  [/^variant \S+ registered/, () => [["review_lane", "*", "unassigned"]], "register_variant"],
+  [/^ledger (F-\d+) (?:CRITICAL|MAJOR|MINOR|NOTE) \(/, (m) => [["finding", m[1], "open"]], "ledger_add"],
+  [/^adjudicate (F-\d+) -> (\S+)/, (m) => [["finding", m[1], m[2]]], "adjudicate"],
+  [/^apply_consensus: ADOPTED (.*); INVALID (.*)$/, (m) => [["ADOPTED", m[1]], ["ADJUDICATED-INVALID", m[2]]].flatMap(([to, ids]) => (ids === "-" ? [] : ids.split(",").map((id) => ["finding", id, to]))), "apply_consensus"],
+  [/^link_duplicate (F-\d+) -> F-\d+/, (m) => [["finding", m[1], "merged"]], "link_duplicate"],
+  [/^gate evaluated: (\S+) /, (m) => [["review_gate", "", m[1]]], null],
+  [/^run closed/, () => [["run", "", "closed"]], null],
+  [/^(lane \S+ (attest|propose) |lane \S+ (re-assigned|attested)|cycle |ledger |gated revision|jev_|review \S+ reconciled|accept_fix|carried |reopened |close_run forced|closed \d+ Rex|not converging|wave \d+: light gate|variant |ship_variant|turn \d+|falsifier |GRADED_BREAK|outcome )/, () => [], null],
 ];
 const BUILD_MORE = [
   [/^lane (L-\d+) plan hold answered (\S+) by (.*) -> (\w+)$/, (m) => [["lane", m[1], m[4]], ...(["done", "returned"].includes(m[4]) ? [["task", `@${m[1]}`, m[4]]] : [])], null],
@@ -225,7 +231,7 @@ export function walkEvents(s, { spill = [], table = null } = {}) {
   const now = new Map(); // "entity id" -> state
   const taskOf = new Map(laneRows(s).filter((l) => l.task_id).map((l) => [l.id, l.task_id]));
   if (!build) for (const [n, l] of Object.entries(s.lanes)) if ((l.added_cycle ?? 1) === 1 && !l.backup_for) now.set(`review_lane ${n}`, "unassigned");
-  const noTable = new Set();
+  const noTable = new Set(), carried = new Set();
   const move = (e, entity, id, to) => {
     const k = `${entity} ${id}`;
     let from = now.get(k) ?? null;
@@ -235,8 +241,11 @@ export function walkEvents(s, { spill = [], table = null } = {}) {
     cov.transitions++;
     now.set(k, to);
     const where = { event: e.i, entity, id, from, to, ...(e.tool ? { tool: e.tool } : {}) };
+    if (entity === "review_gate" && to === "unevaluated") return; // follows from the new cycle, no edge of its own
     const t = edgesOf(table, entity, build);
     if (!t) { noTable.add(entity); return; }
+    if (entity === "review_gate" && from === null) from = t.def.initial;
+    if (entity === "finding" && from === null && to !== "open") { carried.add(id); if (s.carried_from) return; } // it came with the run it continues
     if (from === null && !complete) { out.push(item(check, "undecidable", "start_state_unknown", `${k} -> ${to}`, where)); return; }
     if (from === null && entity === "task") from = t.def.initial; // a task's creation has no line
     if (t.def.values && !t.def.values.includes(to)) { out.push(item(check, "mismatch", "status_not_in_table", `${k} -> ${to}`, where)); return; }
@@ -263,7 +272,7 @@ export function walkEvents(s, { spill = [], table = null } = {}) {
   }
   out.push(...finalStates(s, now, { complete, build, table }));
   if (noTable.size) out.push(item(check, "undecidable", "no_table", `this checkout has no transition table for ${[...noTable].join(", ")}: only closed-is-final and the final states were compared for it`));
-  if (cov.transitions && !out.some((x) => x.verdict === "mismatch") && table && noTable.size < (build ? 1 : 2)) out.push(item(check, "pass", "log_follows_table", `${cov.transitions} transition(s)`));
+  if (cov.transitions && !out.some((x) => x.verdict === "mismatch") && table && !noTable.size) out.push(item(check, "pass", "log_follows_table", `${cov.transitions} transition(s)`));
   return { items: out, moves, coverage: cov };
 }
 
@@ -273,7 +282,14 @@ function finalStates(s, now, { complete, build, table }) {
   const differ = (entity, id, logged, saved) => out.push(item("events", complete ? "mismatch" : "undecidable", "saved_state_not_in_log", `${entity} ${id}: the log ends at ${logged ?? "nothing"}, the saved state says ${saved}`, { entity, id, from: logged ?? null, to: saved }));
   const run = now.get("run ") ?? null;
   if (run !== s.status) differ("run", "", run, s.status);
-  if (!build) return out; // a review lane's status is also set by rows the log does not name; the replay compares those
+  if (!build) { // a review lane's status is also set by rows the log does not name; the replay compares those
+    const derive = table?.states.finding?.derive;
+    if (derive) for (const f of list(s.findings)) {
+      const logged = now.get(`finding ${f.id}`) ?? null, saved = derive(f);
+      if (logged !== saved && !(logged === null && s.carried_from)) differ("finding", f.id, logged, saved);
+    }
+    return out;
+  }
   for (const l of laneRows(s)) {
     const logged = now.get(`lane ${l.id}`) ?? null;
     if (logged === l.status) continue;
@@ -801,6 +817,11 @@ export async function replayReview(job, ctx) {
     return null;
   };
 
+  const changes = (before, tool, i) => { // what the call changed, against the table
+    if (!ctx.unlistedChanges) return;
+    for (const x of ctx.unlistedChanges(before, live(), tool)) out.push(item(check, "mismatch", "change_not_in_table", `${x.entity} ${x.id}: ${x.from ?? "new"} -> ${x.to} by ${tool}`, { call: i, tool }));
+    cov.changes_checked_with_table = (cov.changes_checked_with_table ?? 0) + 1;
+  };
   for (const [i, c0] of job.calls.entries()) {
     const c = { ...c0 };
     const say = (verdict, code, detail, extra = {}) => { if (verdict === "undecidable") cov.undecidable++; out.push(item(check, verdict, code, detail, { call: i, tool: c.tool, ...extra })); };
@@ -812,6 +833,7 @@ export async function replayReview(job, ctx) {
     const args = prepare(c);
     if (c.tool === "record_result") writeOutput(c, args);
     const kept = c.result.ok ? null : watched.map(read);
+    const was = ctx.unlistedChanges ? live() : null;
     let r = await run(c.tool, args);
     cov.run++;
     if (c.standIn) { cov.stand_in_inputs++; note(c.standIn); }
@@ -831,10 +853,11 @@ export async function replayReview(job, ctx) {
       for (let k = 0; k < 4 && !r.ok && (next = repair(c.tool, next, r.message)); k++) r = await run(c.tool, next);
       if (r.ok) cov.went_on_with_a_repaired_call++;
       say("refused", "refused_now_accepted_then", first, r.ok ? { repaired: true } : {});
-      if (r.ok) settle(c, r.value); else diverged = i;
+      if (r.ok) { settle(c, r.value); changes(was, c.tool, i); } else diverged = i;
       continue;
     }
     settle(c, r.value);
+    changes(was, c.tool, i);
     const d = compare(c, r.value);
     if (d) say(diverged !== null || (c.standIn && d[1] === "other_lane_status") ? "undecidable" : d[0], d[1], d[2]);
     else cov.accepted++;
