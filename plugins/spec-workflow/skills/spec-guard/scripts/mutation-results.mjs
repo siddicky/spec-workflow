@@ -25,14 +25,17 @@ const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 const MARKDOWN = /[*_`\\]/g;
 /** What stands before the dash behind the first verdict of a line, and what stands behind that dash. */
 const AROUND_DASH = /^(.*?(?:HARMLESS|AFFECTS|NOT SURE)[*_`\s]*)[—–-](?:[*_`]+(?=\s))?(.*)$/;
-/** The part before the dash in one of the forms that the reviewer is asked for, also as an entry of a list. */
-const VERDICT_HEAD = /^\s*(?:(?:[-+]|\d+[.)])\s+)?CHANGE\s+([^\s:]+:[a-z]+@\d+:\d+(?:\.\d+)?):\s*(HARMLESS|AFFECTS|NOT SURE)\s*$/;
+/** What may stand before `CHANGE`. Deeper indentation, a tab or a backtick can make the line code in Markdown. */
+const VERDICT_START = /^ {0,3}(?:(?:[-+*]|\d+[.)]) {1,3})?[*_]*(?=CHANGE)/;
+/** The part before the dash in one of the forms that the reviewer is asked for. */
+const VERDICT_HEAD = /^CHANGE\s+([^\s:]+:[a-z]+@\d+:\d+(?:\.\d+)?):\s*(HARMLESS|AFFECTS|NOT SURE)\s*$/;
 /** The id of a change anywhere in a text in small letters, with the file before it. */
 const NAMED_CHANGE = /(?:([\w./-]+):)?([a-z]+@\d+:\d+(?:\.\d+)*)/g;
 const CITATION = /^(.+?:[1-9]\d*):(.*)$/;
 const BEFORE_REASON = " BECAUSE ";
 const OTHER_ANSWER = /AFFECTS|NOT\s+SURE/;
-const COMMENT_START = "<!--";
+/** A code fence, an image, an HTML tag or a comment. */
+const HIDING_MARKDOWN = /```|~~~|!\[|<[A-Za-z/!?]/;
 const MOST_LINE_CHARACTERS = 80;
 export const LEAST_CHARACTERS_OF_PART = 20;
 export const LEAST_WORDS_OF_REASON = 4;
@@ -117,7 +120,9 @@ const nameOf = ({ file, id }) => withoutMarkdown(`${file}:${id}`);
 
 /** A line that begins in one of the asked forms as `{name, verdict, evidence}`, else null. */
 function readVerdict(line) {
-  const [, head = "", evidence] = AROUND_DASH.exec(line) ?? [];
+  const [start] = VERDICT_START.exec(line) ?? [];
+  if (start === undefined) return null;
+  const [, head = "", evidence] = AROUND_DASH.exec(line.slice(start.length)) ?? [];
   const [, name, verdict] = VERDICT_HEAD.exec(withoutMarkdown(head)) ?? [];
   return name === undefined ? null : { name, verdict, evidence: evidence.trim() };
 }
@@ -158,11 +163,11 @@ function isEvidence(evidence, cited) {
   return reason.split(/\s+/).length >= LEAST_WORDS_OF_REASON && !OTHER_ANSWER.test(reason);
 }
 
-/** Whether the line begins an HTML comment outside the text that it copies from the cited line. */
-function beginsComment(line, { evidence }, cited) {
+/** Whether the line has Markdown that can hide it or make it an example, outside the text that it copies from the cited line. */
+function canBeHidden(line, { evidence }, cited) {
   const copy = readEvidence(evidence, cited)?.copy;
   const ownWords = copy === undefined ? line : line.replace(`${copy}${BEFORE_REASON}`, BEFORE_REASON);
-  return ownWords.includes(COMMENT_START);
+  return HIDING_MARKDOWN.test(ownWords);
 }
 
 /**
@@ -172,7 +177,7 @@ function beginsComment(line, { evidence }, cited) {
 export function readAnswer(answer, cited) {
   const lines = answer.split(LINE_END).filter((line) => line.trim() !== "").map((line) => {
     const verdict = readVerdict(line);
-    return { line, verdict: verdict === null || beginsComment(line, verdict, cited) ? null : verdict };
+    return { line, verdict: verdict === null || canBeHidden(line, verdict, cited) ? null : verdict };
   });
   const other = lines.find(({ verdict }) => verdict === null);
   return {

@@ -283,6 +283,24 @@ test("P-9.4 an answer with a line that is no verdict settles nothing, and the me
   }
 });
 
+test("P-9.4 a verdict line that Markdown can make an example or hide settles nothing, and the copied text of the line may have the same signs", () => {
+  const open = [{ file: "Budget.tla", id: "number@9:12.1", outcome: "open" }];
+  const outcomeOf = (answer, copied = "Amounts == 1..3") =>
+    withReview(open, { answer, cited: { "Budget.tla:9": copied } })[0].outcome;
+  const verdict = (copied = "Amounts == 1..3", reason = REASON) =>
+    `CHANGE ${keyOf(open[0])}: HARMLESS — Budget.tla:9: ${copied} BECAUSE ${reason}`;
+
+  for (const start of ["", "   ", "- ", "+   ", "1) ", "  12.  **"])
+    assert.equal(outcomeOf(`${start}${verdict()}`), "harmless, reviewed", JSON.stringify(start));
+  for (const start of ["-\t", "-     ", "`", "- `"])
+    assert.equal(outcomeOf(`${start}${verdict()}`), "open", JSON.stringify(start));
+  for (const sign of ["```", "~~~", "<br>", "</p>", "<!x", "<?x", "![x](y)"]) {
+    assert.equal(outcomeOf(verdict(undefined, `${REASON} ${sign}`)), "open", sign);
+    const copied = `Note == "the text ${sign} stays"`;
+    assert.equal(outcomeOf(verdict(copied), copied), "harmless, reviewed", sign);
+  }
+});
+
 test("the family of a model follows from its name, and an unknown name has none", () => {
   for (const [model, family] of [
     ["claude-sonnet-5-6", "claude"], ["anthropic/claude-opus-5-6", "claude"], ["us.anthropic.claude-opus-5-6", "claude"],
