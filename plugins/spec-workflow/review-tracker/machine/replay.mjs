@@ -781,6 +781,8 @@ export async function replayReview(job, ctx) {
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, swap(text));
+    const after = new Date(Date.now() + 50); // a file's own clock can lag a few ms behind the assignment
+    fs.utimesSync(dest, after, after);
   };
   const run = async (tool, args) => {
     if (!tools[tool]) return { ok: false, refusal: true, message: `unknown tool "${tool}"` };
