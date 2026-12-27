@@ -3,7 +3,7 @@
  *
  *   const copy = createConnectedRepo(dir);
  *   const { exit, lastLine, result, recordings } = await replayGuard(copy, "KI-20", { record: true });
- *   assertLinesAreCalls(recordings[0], readSteps);
+ *   assertLinesAreCalls(recordings[0], readSteps, "KI-20");
  *
  * With `record`, `replay.json` of the copy starts the unchanged driver as `node --import recorder.mjs driver.mjs`, so the module
  * is loaded before the driver, and also in each process that the driver starts with `fork`. The module does not import the
@@ -19,6 +19,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { CHECKER_JAR } from "./replay-guard.mjs";
 import { cleanChildEnv, initGitRepo, PLUGIN_ROOT } from "./env.mjs";
 
@@ -209,13 +210,104 @@ export async function replayGuard(repo, id, { runs, record = false } = {}) {
   };
 }
 
+const VERDICTS = ["FIXED", "PARTIAL", "NOT-FIXED"];
+const FLAG_ANSWERS = ["OK", "PROBLEM", "NONE"];
+const BLOCKS = ["none", "filed", "stored_confirmed", "stored_unconfirmed", "stored_unsettled"];
+const EITHER = [true, false];
+
+const NONE_IN_FLIGHT = /^lane \S+ has no attestation in flight \(status \S+\)$/;
+const FLAG_LEFT_OPEN = /^lane \S+: the last attestation left flag\(s\) J-\d+(?:, J-\d+)* unanswered and was not recorded /;
+const STALE = /^stale attestation: assigned on (\S+), lane head is /;
+
 /**
- * Checks every printed line of every run against the calls of the run. `readSteps(calls)` gives the lines that the calls stand
- * for, `{action, inputs, state, refused}` with `Init` first, as the test reads them from the calls and the files.
+ * What a guard's driver may log for a `record_lane_attest` call besides the action that the call took: `inputs`, all that the model
+ * knows for each action, `isRefusedUnread`, whether the tracker refused the call before it read an answer, and `actionNotTaken`,
+ * the other action of a call that was answered, or null.
  */
-export function assertLinesAreCalls({ runs, callsOfRun }, readSteps) {
+const REVIEWS = {
+  "KI-14": {
+    inputs: { Record: { v: VERDICTS, b: BLOCKS, others: EITHER } },
+    isRefusedUnread: ({ error, before }) => NONE_IN_FLIGHT.test(error.message) && before.laneStatus !== "attesting",
+    actionNotTaken: () => null,
+  },
+  "KI-20": {
+    inputs: { Record: { v: VERDICTS, a: FLAG_ANSWERS, converges: EITHER }, FirstMiss: { v: VERDICTS } },
+    isRefusedUnread({ error: { message }, head }) {
+      const [, assigned] = STALE.exec(message) ?? [];
+      return assigned === undefined ? [NONE_IN_FLIGHT, FLAG_LEFT_OPEN].some((known) => known.test(message)) : assigned !== head;
+    },
+    actionNotTaken({ answer, inputs }) {
+      if (answer.needs_reattest === true) return { action: "Record", inputs };
+      return inputs.a === "NONE" ? { action: "FirstMiss", inputs: { v: inputs.v } } : null;
+    },
+  },
+};
+
+function isKnownTo(model, { action, inputs }) {
+  const known = Object.hasOwn(model, action) ? model[action] : null;
+  return known !== null && isDeepStrictEqual(Object.keys(inputs).sort(), Object.keys(known).sort())
+    && Object.entries(inputs).every(([name, value]) => known[name].includes(value));
+}
+
+/** How many of the lines, from the first one on, stand for one call that the tracker refused before it read an answer. */
+function countUnread(lines, { before }, model) {
+  const end = lines.findIndex((line, n) => {
+    const isRepeated = lines.slice(0, n).some(({ action, inputs }) => isDeepStrictEqual({ action, inputs }, { action: line.action, inputs: line.inputs }));
+    return !line.refused || isRepeated || !isKnownTo(model, line) || !isDeepStrictEqual(line.state, before);
+  });
+  return end === -1 ? lines.length : end;
+}
+
+/** The lines of an answered review as they have to be, given the first one that is there. */
+function linesOfAnswered(first, review, { actionNotTaken }) {
+  const { answer, inputs, before, state } = review;
+  const taken = { ...(answer.needs_reattest === true ? { action: "FirstMiss", inputs: { v: inputs.v } } : { action: "Record", inputs }), state, refused: false };
+  const other = actionNotTaken(review);
+  const extra = other && { ...other, state: before, refused: true };
+  return extra && isDeepStrictEqual(first, extra) ? [extra, taken] : [taken];
+}
+
+/**
+ * Compares the lines of one run with the steps that its calls stand for, and returns what is wrong, or null. A step is a line that
+ * has to be there, `{action, inputs, state, refused}`, or `{review}`, a recorded `record_lane_attest` call of the guard `id` with
+ * what the test read: `before` and `state`, the view before and after it, `head`, the lane's head before it, `answer` or `error` of
+ * the call, and for an answered one `inputs`, those of `Record`.
+ *
+ * - Before the line of an answered review the driver may log the action that the answer says it was not, for KI-20 only: refused,
+ *   with the same inputs and the state from before the call.
+ * - A review that the tracker refused before it read an answer has one or more refused lines, with the state from before the call
+ *   and any inputs that the model knows, each action with the same inputs once. A line goes to the first call that it fits.
+ * - A review that was refused for another reason is no step of the model, whatever is logged for it.
+ */
+export function findWrongLine(lines, steps, id) {
+  const logged = lines.map(({ action, inputs, state, refused = false }) => ({ action, inputs, state, refused }));
+  let at = 0;
+  const describe = (expected) => `line ${at + 1} is ${JSON.stringify(logged[at] ?? null)}, not ${expected}`;
+  for (const { review, ...step } of steps) {
+    if (review?.error) {
+      const { inputs, isRefusedUnread } = REVIEWS[id];
+      if (!isRefusedUnread(review)) return describe(`one of a call that the model has no step for: ${review.error.message}`);
+      const count = countUnread(logged.slice(at), review, inputs);
+      if (count === 0) return describe(`a refusal of the call that ended with: ${review.error.message}`);
+      at += count;
+      continue;
+    }
+    for (const expected of review ? linesOfAnswered(logged[at], review, REVIEWS[id]) : [step]) {
+      if (!isDeepStrictEqual(logged[at], expected)) return describe(JSON.stringify(expected));
+      at += 1;
+    }
+  }
+  return at === logged.length ? null : describe("there: no call is left");
+}
+
+/**
+ * Checks every printed line of every run against the calls of the run. `readSteps(calls)` gives the steps that the calls stand
+ * for, with `Init` first, as the test reads them from the calls and the files; `findWrongLine` says what a step is. A guard with
+ * reviews hands in its `id`.
+ */
+export function assertLinesAreCalls({ runs, callsOfRun }, readSteps, id) {
   for (const [n, lines] of runs.entries()) {
-    const logged = lines.map(({ action, inputs, state, refused = false }) => ({ action, inputs, state, refused }));
-    assert.deepEqual(logged, readSteps(callsOfRun(n + 1)), `run ${n + 1} logs other steps than the calls it made`);
+    const wrong = findWrongLine(lines, readSteps(callsOfRun(n + 1)), id);
+    assert.equal(wrong, null, `run ${n + 1} logs other steps than the calls it made: ${wrong}`);
   }
 }
