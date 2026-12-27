@@ -369,6 +369,7 @@ test("P-6.3 a guard with no conformance folder is recorded as before, but for th
   - counterexample replay: not run
   - implementation verifier: unavailable (no implementation verifier configured)
   - model and code: model not compared with the code
+  - mutation: not run
 - Date: ${date}
 - Binding:
   - build head ${head}

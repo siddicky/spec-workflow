@@ -1,11 +1,13 @@
 /**
- * The results of changing a guard's model: which changes belong to it, what their outcomes say together, and how a result is
- * stored beside the guard's conformance folder.
+ * The results of changing a guard's model: which changes belong to it, what their outcomes say together, how a result is stored
+ * beside the guard's conformance folder, and what the latest one says about the guard as it is now. The recorder imports this
+ * module, so nothing here may lead to an import of `guard-record.mjs`.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { languageOf, mutationsOf } from "../../../review-tracker/server/mutation-rules.mjs";
+import { conformanceFolder, differingParts } from "./replay-results.mjs";
 import { namesOf, namesReadByConfig, readModel } from "./replay-trace.mjs";
 
 const WITNESS = "Witness";
@@ -14,7 +16,10 @@ const RECORD_FIELD = /(?<=[[,]\s*)\w+(?=\s*(?:\|->|:(?![>:=])))|(?<=(?<!\.)\.\s+
 /** `RECURSIVE Sum(_)` says that a definition follows; it does not read it. */
 const ANNOUNCEMENT = /^RECURSIVE\b/;
 const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
+const STORED_RESULT = /^((\d{8}T\d{6}Z)-(\d{3,}))\.json$/;
 const RESULT_ID = /^\d{8}T\d{6}Z-\d{3,}$/;
+const FULL_COMMIT = /^[0-9a-f]{40}$/;
+const PARTS_OF_GUARD = ["the model", "the driver", "the view", "the edit"];
 
 const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
 const MARKDOWN = /[*_`\\]/g;
@@ -265,5 +270,93 @@ export function answerReview(folder, id, review) {
     fs.renameSync(temporary, file);
   } finally {
     fs.rmSync(temporary, { force: true });
+  }
+}
+
+function readJson(file, what) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    throw new Error(`${what} cannot be read: ${err.code ?? "it is not JSON"}`, { cause: err });
+  }
+}
+
+function listFolder(folder) {
+  try {
+    return fs.readdirSync(folder);
+  } catch (err) {
+    if (err.code === "ENOENT") return [];
+    throw new Error(`the results cannot be listed: ${err.code}`, { cause: err });
+  }
+}
+
+/** The id of the last stored result among the names of a mutation folder. A run that has not stored one does not count. */
+function latestId(names) {
+  const stored = names.map((name) => STORED_RESULT.exec(name)).filter(Boolean).map(([, id, time, count]) => ({ id, time, count: Number(count) }));
+  const isAfter = (one, other) => (one.time === other.time ? one.count > other.count : one.time > other.time);
+  return stored.reduce((latest, one) => (latest === null || isAfter(one, latest) ? one : latest), null)?.id ?? null;
+}
+
+function readLatest(folder, id) {
+  const result = readJson(path.join(folder, `${id}.json`), `the result ${id}`);
+  if (!Array.isArray(result?.changes)) throw new Error(`the result ${id} has no list of changes`);
+  if (!FULL_COMMIT.test(result.commit)) throw new Error(`the result ${id} names no commit`);
+  return result;
+}
+
+function checkLogs(folder, id, recorded) {
+  let logs;
+  try {
+    logs = fs.readFileSync(path.join(folder, `${id}.runs.jsonl`));
+  } catch (err) {
+    throw new Error(`the logs of the result ${id} cannot be read: ${err.code}`, { cause: err });
+  }
+  if (crypto.createHash("sha256").update(logs).digest("hex") !== recorded) throw new Error(`the logs of the result ${id} are not the recorded ones`);
+}
+
+function checkChanges(id, changes, modelDir, view) {
+  const listOf = (all) => JSON.stringify(all.map(({ file, id: change, line, before, after }) => [file, change, line, before, after]));
+  if (listOf(changes) !== listOf(changesOf(modelDir, view))) throw new Error(`the result ${id} does not have the changes that the rules give for the model`);
+}
+
+function readReview(folder, id) {
+  const review = readJson(reviewFile(folder, id), `the review of the result ${id}`);
+  const { answer, cited = {} } = review ?? {};
+  if (!(answer === null || typeof answer === "string") || cited === null || typeof cited !== "object") {
+    throw new Error(`the review of the result ${id} cannot be read: it has no answer in the known form`);
+  }
+  return review;
+}
+
+function describeState({ isComplete, counts }) {
+  const settled = `${counts.caught} caught, ${counts.equivalent} equivalent, ${counts["harmless, reviewed"]} harmless by review; ${counts["not judged"]} not readable by the checker`;
+  return isComplete ? `complete (${settled})` : `open (${counts.open} nothing noticed, ${counts["timed out"]} timed out; ${settled})`;
+}
+
+/**
+ * What the latest mutation result of a guard and its review say about the guard and the code that `digests`, a result of
+ * `digestsOf`, stands for. Returns `{state, text, commit}`: the state is `complete`, `open`, `changed` when a digest differs from the
+ * one the result names, or `not run`; the text says it in one line; `commit` is that of the run for the first two, else null. A result
+ * that cannot be relied on is `not run` with the reason, so this never throws. `modelDir` is the model that `digests` were taken of.
+ */
+export function mutationState({ specsDir, slug, id, digests, modelDir = path.join(specsDir, `${slug}.guards`, id) }) {
+  const folder = mutationFolder(specsDir, slug, id);
+  try {
+    const names = listFolder(folder);
+    const latest = latestId(names);
+    if (latest === null) return { state: "not run", text: "not run", commit: null };
+
+    const result = readLatest(folder, latest);
+    const changed = new Set(differingParts(result.digests, digests).map((part) => (PARTS_OF_GUARD.includes(part) ? part : "the code")));
+    if (changed.size > 0) return { state: "changed", text: `not run on this version: ${[...changed].join(", ")} changed since ${latest}`, commit: null };
+
+    checkLogs(folder, latest, result.logs?.sha256);
+    const { view } = readJson(path.join(conformanceFolder(specsDir, slug, id), "replay.json"), "the view");
+    checkChanges(latest, result.changes, modelDir, view);
+    const isReviewed = names.includes(path.basename(reviewFile(folder, latest)));
+    const decision = decideMutation(isReviewed ? withReview(result.changes, readReview(folder, latest)) : result.changes);
+    return { state: decision.isComplete ? "complete" : "open", text: describeState(decision), commit: result.commit };
+  } catch (err) {
+    return { state: "not run", text: `not run: ${err.message}`, commit: null };
   }
 }

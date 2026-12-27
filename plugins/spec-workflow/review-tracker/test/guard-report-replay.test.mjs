@@ -18,9 +18,9 @@ const RECORDER_MODEL = path.resolve(PLUGIN_ROOT, "../../.claude/specs/guard-inte
 const RUN_ID = "i-00000001-aaaa-4bbb-8ccc-000000000001";
 const FIRST_REPLAY = "20261225T120000Z-001";
 const SECOND_REPLAY = "20261225T120000Z-002";
-const AGREES = "; the model agrees with the code (120 runs)";
-const NOT_COMPARED = "; the model was not compared with the code at this commit";
-const disagreesIn = (id, replay) => `- ${id}: not checked: the model disagrees with the code; the model disagrees with the code (replay ${replay})`;
+const AGREES = "; the model agrees with the code (120 runs); mutation: not run";
+const NOT_COMPARED = "; the model was not compared with the code at this commit; mutation: not run";
+const disagreesIn = (id, replay) => `- ${id}: not checked: the model disagrees with the code; the model disagrees with the code (replay ${replay}); mutation: not run`;
 
 const read = (file) => fs.readFileSync(file, "utf8");
 const readJson = (file) => JSON.parse(read(file));
@@ -341,7 +341,7 @@ test("P-7.3 the section and the report say that the recorder's own model agrees 
     assert.ok(lines.report.startsWith("- KI-69: checked: NoMasquerade; bounds "), lines.report);
     assert.ok(lines.report.endsWith(`; at ${short(own.head())}${ending}`), lines.report);
   };
-  const ownAgrees = "; the model agrees with the code (322 runs)";
+  const ownAgrees = "; the model agrees with the code (322 runs); mutation: not run";
 
   assertLines(recordedLines(), "agreed with the code at ", ownAgrees);
 
