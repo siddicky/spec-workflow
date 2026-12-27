@@ -4956,6 +4956,21 @@ export function registerImplTools(tools, H) {
     return tests.length ? { ...refusal, tests } : null;
   }
 
+  function testsSharingAPathAfterHandOver(s, handOver, receiversTests = handOver.by?.repros ?? []) {
+    const { by } = handOver;
+    if (!by) return [];
+    const { after } = handOverOnCopy(s, handOver);
+    const own = new Set(receiversTests.map(({ id }) => id));
+    const tests = (taskOf(after, by.id).repros ?? []).filter(isActiveRepro)
+      .map(({ id, moved_from, file, content_sha256 }) => ({ name: own.has(id) ? `${by.id}/${id}` : moved_from, file, content_sha256 }));
+    return tests.flatMap((one, i) => tests.slice(i + 1)
+      .filter((other) => other.file === one.file && other.content_sha256 !== one.content_sha256)
+      .map((other) => ({ file: one.file, names: [one.name, other.name] })));
+  }
+
+  const differentTestsAtOnePath = (shared, call) =>
+    `${shared.map(({ file, names }) => `${names.join(" and ")} are different tests at the same path ${file}`).join("; ")}, and one run would settle both. Instead: retire one of them with disposition_repro, then ${call}`;
+
   // A tracker written before the hand-over model keeps a closed task's obligations on the closed task and expects
   // readers to follow resolution.by_task. It is brought to the model once, here, with closeTask: each closed task
   // is handed to the end of its old chain (the one place such a chain is still followed, on records that have no
@@ -6955,7 +6970,10 @@ export function registerImplTools(tools, H) {
         // an open gate-finding task the bundle fully covers is closed in its favour: its findings, their checks (the
         // bundle runs them and, once FIXED, keeps them as regression checks) and its dependents are handed over
         for (const old of p.supersedes) {
-          closeTask(s, old, { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1 });
+          const how = { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1 };
+          const shared = testsSharingAPathAfterHandOver(s, { task: old, ...how }, []);
+          if (shared.length) throw new ToolError(`"${n.title}" cannot cover ${n.covers_findings.join(", ")} now: ${differentTestsAtOnePath(shared, "route_wave")}`);
+          closeTask(s, old, how);
           note(old, s.wave + 1, `superseded by ${t.id}, which covers its finding(s)`);
         }
         // every finding it names is the proposal's from here on: taken from a done owner, picked up unowned, or
@@ -7489,6 +7507,69 @@ export function registerImplTools(tools, H) {
     return withBlocked({ stored, notes, filed, malformed });
   }
 
+  // The outcome that the result of an edit's try holds for the test, or null when that result is gone or is not the recorded one.
+  // The test is found by its file and content: a hand-over can have given it another id since.
+  function outcomeOfEdit(s, rep, edit) {
+    const rows = s.lanes.find((lane) => lane.id === edit.lane)?.history ?? [];
+    const row = rows.findLast((entry) => entry.iter === edit.iter && entry.result_path);
+    try {
+      const result = JSON.parse(fs.readFileSync(row.result_path, "utf8"));
+      if (sha256(JSON.stringify(result)) !== row.result_sha256) return null;
+      return result.repros.find((x) => x.file === rep.file && x.content_sha256 === rep.content_sha256) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  // `digests`: the stored content of a test and what its recorded edits made of it. An edit from before edits kept their digest
+  // is read from its try's outcome; `unread_edit` when that is gone.
+  function recordedDigests(s, rep, others = []) {
+    const digests = [rep.content_sha256];
+    let unread_edit = false;
+    for (const edit of rep.edits ?? []) {
+      if (edit.kind !== "repro_edited") continue;
+      let digest = edit.final_sha256;
+      if (digest === undefined) {
+        const outcome = outcomeOfEdit(s, rep, edit);
+        if (!outcome) unread_edit = true;
+        digest = digests.includes(outcome?.start_sha256) ? outcome.final_sha256 : null;
+      }
+      if (digest && !others.includes(digest)) digests.push(digest);
+    }
+    return { digests: uniq(digests), unread_edit };
+  }
+
+  // What lane-iter and wave-merge compare the file of a reviewer's test with before they run it (holdsTest): `file_sha256`, the
+  // bytes that are this test, and `other_sha256`, those of the other reviewers' tests that the run holds for the same path.
+  function testFileDigests(s, rep) {
+    const isOther = (test) => test.file === rep.file && (test.repo ?? null) === (rep.repo ?? null) && test.content_sha256 !== rep.content_sha256;
+    const others = uniq(s.tasks.flatMap((task) => task.repros ?? []).filter(isOther).flatMap((test) => recordedDigests(s, test).digests));
+    const { digests, unread_edit } = recordedDigests(s, rep, others);
+    return { content_sha256: rep.content_sha256, file_sha256: digests, other_sha256: others, ...(unread_edit ? { unread_edit } : {}) };
+  }
+
+  // What the file that a try left at a test's path is to the test, by the digests known now.
+  function fileAfterTry(s, rep, { start_sha256, final_sha256 }) {
+    const { file_sha256, other_sha256 } = testFileDigests(s, rep);
+    const isEditOfTest = file_sha256.includes(start_sha256) && !other_sha256.includes(final_sha256);
+    return { isEditOfTest, isTest: isEditOfTest || file_sha256.includes(final_sha256) };
+  }
+
+  // The runner compared each file with the digests known at assignment, and a review can have stored another test at the path
+  // since. A green row whose file is not the test (fileAfterTry) is refused here, before any row is judged.
+  function withoutRunsOfOtherTests(s, task, r) {
+    const ranOtherTest = (row) => {
+      const rep = (task.repros ?? []).find(({ id }) => id === row.repro);
+      const outcome = (r.repros ?? []).find(({ id }) => id === row.repro);
+      return rep && isActiveRepro(rep) && outcome?.final_sha256 && checkOk(row) && !fileAfterTry(s, rep, outcome).isTest ? rep : null;
+    };
+    const checks = r.checks.map((row) => {
+      const rep = row.repro && ranOtherTest(row);
+      return rep ? { ...row, acceptance_valid: false, acceptance_reason: `${rep.file} does not hold the test ${task.id}/${rep.id}` } : row;
+    });
+    return checks.every((row, i) => row === r.checks[i]) ? r : { ...r, all_passed: false, checks };
+  }
+
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
   // there, verified ones put back and run, rejected ones shown in prose. A workspace run's command carries its repo like a plan check.
   function writeReprosFile(s, task, lane, outDir) {
@@ -7497,8 +7578,8 @@ export function registerImplTools(tools, H) {
     if (!reps.length) return null;
     const lr = laneRepo(s, lane);
     const rows = reps.map((r) => ({
-      id: r.id, file: r.file, cmd: withRepo(multi(s) ? (r.repo ?? lr) : null, r.cmd), behaviour: r.behaviour, status: r.status,
-      reviewed_sha: r.reviewed_sha, from_lane: r.from_lane, content_file: r.content_file, content_sha256: r.content_sha256,
+      id: r.id, name: `${task.id}/${r.id}`, file: r.file, cmd: withRepo(multi(s) ? (r.repo ?? lr) : null, r.cmd), behaviour: r.behaviour, status: r.status,
+      reviewed_sha: r.reviewed_sha, from_lane: r.from_lane, content_file: r.content_file, ...testFileDigests(s, r),
       last_run: r.last_run ?? null, reject_reason: r.reject_reason ?? null,
     }));
     const file = path.join(outDir, "repros.json");
@@ -7556,7 +7637,8 @@ export function registerImplTools(tools, H) {
       }
       if (x.deleted || x.changed) {
         const kind = x.deleted ? "repro_deleted" : "repro_edited";
-        (rep.edits ??= []).push({ lane: lane.id, iter: r.iter, kind, key: `${lane.id}:${r.iter}:${kind}`, answered: false });
+        (rep.edits ??= []).push({ lane: lane.id, iter: r.iter, kind, key: `${lane.id}:${r.iter}:${kind}`, answered: false,
+          ...(x.changed ? { final_sha256: fileAfterTry(s, rep, x).isEditOfTest ? x.final_sha256 : null } : {}) });
         (x.deleted ? out.deleted : out.edited).push(rep.id);
         H.pushEvent(s, `repro ${tag} ${x.deleted ? "deleted" : "edited"} in ${lane.id} iteration ${r.iter} after it was verified: the next attester is asked`);
       }
@@ -7597,7 +7679,7 @@ export function registerImplTools(tools, H) {
         if (!lane) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
         const have = [...existing, ...rows].filter((m) => m.cmd === cmd);
-        const test = { id: `${t.id}/${rep.id}`, lane: lane.id, file: rep.file, source: storedSource(rep) };
+        const test = { id: `${t.id}/${rep.id}`, lane: lane.id, file: rep.file, source: storedSource(rep), ...testFileDigests(s, rep) };
         if (have.length) {
           // the command is already a merge check: every row that runs it decides the reproduction too, so each becomes strict
           // (a run that executed no test fails it) and names the reproduction; its `ac` and its other fields stay as they are
@@ -8557,13 +8639,14 @@ export function registerImplTools(tools, H) {
       const preLane = laneOf(pre, params.lane_id);
       if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
       if (preLane.checks_rerun?.pending) foldChecksRerun(pre, preLane);
-      const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
-      const receipt = validateIterationReceipt(pre, preLane, r);
+      const result = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
+      const receipt = validateIterationReceipt(pre, preLane, result);
       if (!receipt.ok) throw new ToolError(receipt.recordReason ?? receipt.reason);
       if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
       const preTask = taskOf(pre, preLane.task_id);
+      let r = withoutRunsOfOtherTests(pre, preTask, result);
       const preLr = laneRepo(pre, preLane);
       const preRepo = repoPath(pre, preLr);
       const anc = receipt.anc;
@@ -8620,6 +8703,7 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
+      r = withoutRunsOfOtherTests(s, task, result);
       // The task may have retired a reproduction while deployment or review was in flight.
       const claims = s.runtime && pendingClaims.length ? laneRuntimeClaims(s, task, r.checks) : [];
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
@@ -8639,7 +8723,7 @@ export function registerImplTools(tools, H) {
         ...(assignedAttempt?.execution ? { execution: assignedAttempt.execution } : {}),
         ...(assignedAttempt?.verification ? { verification: assignedAttempt.verification } : {}),
         result_path: path.join(lane.out_dir, "result.json"),
-        result_sha256: sha256(JSON.stringify(r)),
+        result_sha256: sha256(JSON.stringify(result)),
         executor_timeout_sec: lane.executor_timeout_sec ?? s.executor_timeout_sec ?? 1800,
         executor_timeout_reason: lane.executor_timeout_reason ?? null,
         // when the runner wrote result.json: what follows until this record is the orchestrator's time (ready-time.mjs)
@@ -12936,7 +13020,7 @@ export function registerImplTools(tools, H) {
 
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead. Also refuses landed_by / superseded_by when two proposed or verified reproductions that by_task would hold after the call have the same file and different contents: the refusal names both, and disposition_repro retires one of them. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -12981,6 +13065,9 @@ export function registerImplTools(tools, H) {
       if (lane && lane.status !== "interrupted")
         throw new ToolError(`${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
+      const shared = testsSharingAPathAfterHandOver(s, { task, by, lane, kind, reason });
+      if (shared.length)
+        throw new ToolError(`${task.id} cannot be ${kind} ${by.id} now: ${differentTestsAtOnePath(shared, "resolve_task")}`);
       const unjudged = twinsUnjudgedAfterHandOver(s, { task, by, lane, kind, reason });
       const lost = testsLostByHandOver(s, { task, by, lane, kind, reason });
       const refusals = [

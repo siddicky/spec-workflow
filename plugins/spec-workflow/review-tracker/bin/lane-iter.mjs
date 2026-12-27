@@ -798,12 +798,15 @@ function baselineSection(baseChecks) {
 
 // ---- reproductions (the finding-to-test handoff)
 // The server hands over every reproduction of the task in --repros-file: {"repros": [{id, file, cmd, behaviour, status
-// ("proposed" | "verified" | "rejected"), reviewed_sha, content_file, content_sha256, last_run, reject_reason}]}.
+// ("proposed" | "verified" | "rejected"), reviewed_sha, content_file, content_sha256, last_run, reject_reason, name ("T-n/R-n"),
+// file_sha256 (the digests of the test's own bytes and of its recorded edits), other_sha256 (those of other reviewers' tests
+// at the same path), unread_edit (an edit whose digest is not known any more)}]}.
 //   proposed  written into the worktree and run on the lane's current commit. Kept only when the run exits non-zero because
 //             a test failed (reproVerdict); anything else removes the file again and the reason goes back in result.json.
+//             A file that is there already with the test's own bytes is run as it is and never removed; other bytes reject it.
 //   verified  (an earlier iteration, maybe another lane) put back from content_file when the worktree lacks it, never
-//             overwritten when it is there (the executor may have fixed an import), and run now unless it is known to pass on
-//             this exact commit, so the prompt can say what it does today.
+//             overwritten when it is there (the executor may have fixed an import), and run now, so the prompt can say what
+//             it does today. A file that is neither the test nor a recorded edit of it (holdsTest) is left alone and not run.
 //   rejected  shown to the executor as a finding in prose, nothing more.
 // After the executor each kept file is a check of the iteration (a row with `repro`), and the file's sha256 at the end is
 // compared with the one at the start: an edit or a deletion is reported for the server to put to the attester.
@@ -880,6 +883,11 @@ function removeNew(abs, created) {
   }
 }
 
+function headHasOtherBytes(wt, rel) {
+  const head = git(wt, ["rev-parse", "-q", "--verify", `HEAD:${rel}`], null);
+  return head.status === 0 && head.out !== git(wt, ["hash-object", "--no-filters", "--", rel]).out;
+}
+
 const readContent = (r) => {
   try {
     const buf = fs.readFileSync(r.content_file);
@@ -889,6 +897,28 @@ const readContent = (r) => {
     return { problem: `the saved content of ${r.id} is unreadable (${e.code ?? e.message})` };
   }
 };
+
+/** Whether bytes with this digest are the reviewer's test: its stored content or what a recorded edit made of it. */
+export const holdsTest = (test, digest) => typeof digest === "string" && (test.file_sha256 ?? [test.content_sha256]).includes(digest);
+
+/** The source to judge a run of the test by: the stored one, or for a recorded edit the bytes that ran. */
+export const sourceThatRan = (test, { digest, text }) => (digest === test.content_sha256 ? test.source : text);
+
+/** The result fields of a check whose reviewer's test was not run, because its path holds other bytes. */
+export function otherFileResult({ id, name = id, file, unread_edit }) {
+  const lostEdit = unread_edit ? ": the bytes of a recorded edit of it are not known any more, so only the reviewer's own are accepted; disposition_repro retires the test" : "";
+  return { exit: 1, timed_out: false, log: null, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `${file} does not hold the test ${name}${lostEdit}` };
+}
+
+/** The digest and the text of a file, or null when it cannot be read. */
+export function readTestFile(file) {
+  try {
+    const bytes = fs.readFileSync(file);
+    return { digest: sha256(bytes), text: bytes.toString("utf8") };
+  } catch {
+    return null;
+  }
+}
 
 const realPath = (file) => {
   try {
@@ -983,7 +1013,9 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     }
     const exists = () => fs.existsSync(target.abs);
     if (r.status === "proposed") {
-      if (exists() || gitOk(wt, ["cat-file", "-e", `HEAD:${r.file}`])) {
+      const there = readTestFile(target.abs);
+      const ownFileIsThere = there !== null && there.digest === r.content_sha256 && !headHasOtherBytes(wt, r.file);
+      if (!ownFileIsThere && (exists() || gitOk(wt, ["cat-file", "-e", `HEAD:${r.file}`]))) {
         reject(`${r.file} already exists on ${baseSha.slice(0, 10)}: a reproduction must be a new file`);
         continue;
       }
@@ -992,9 +1024,9 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
         reject(content.problem);
         continue;
       }
-      let created;
+      let created = null;
       try {
-        created = writeNew(wt, target.abs, content.buf);
+        if (!ownFileIsThere) created = writeNew(wt, target.abs, content.buf);
       } catch (e) {
         reject(`the file could not be written: ${e.code ?? e.message}`);
         continue;
@@ -1004,14 +1036,14 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       const source = content.buf.toString("utf8");
       const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs, { id: r.id, file: r.file, source });
       if (!verdict.ok) {
-        removeNew(target.abs, created);
+        if (created) removeNew(target.abs, created);
         reject(verdict.reason);
         continue;
       }
       const start = sha256(content.buf);
       const out = { ...base, outcome: "verified", base_sha: baseSha, same_commit: r.reviewed_sha === baseSha, exit: run.exit, start_sha256: start };
       outcomes.push(out);
-      kept.push({ ...base, now: { state: "fails", exit: run.exit, tail: outputTail(log) }, verified: out, start_sha256: start, abs: target.abs, source });
+      kept.push({ ...r, ...base, now: { state: "fails", exit: run.exit, tail: outputTail(log) }, verified: out, start_sha256: start, abs: target.abs, source });
       continue;
     }
     // verified earlier: put it back when this worktree lacks it (a fresh lane that did not start from the lane that wrote it)
@@ -1030,12 +1062,15 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       }
       restored = true;
     }
-    const start = sha256(fs.readFileSync(target.abs));
+    const file = readTestFile(target.abs);
+    if (!file) throw new InfraError(`cannot read the reproduction file ${r.file}`);
+    const start = file.digest;
     const source = content.buf?.toString("utf8");
     let now;
     if (judge === "container") now = { state: "container", note: "the tracker runs it in the approved environment's container after you finish" };
+    else if (!holdsTest(r, start)) now = { state: "not run", reason: otherFileResult(r).acceptance_reason };
     else {
-      const test = { id: r.id, file: r.file, source };
+      const test = { id: r.id, file: r.file, source: sourceThatRan({ ...r, source }, file) };
       const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
       await haltIfStopping();
       if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) {
@@ -1047,7 +1082,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       }
     }
     outcomes.push({ ...base, outcome: "carried", base_sha: baseSha, restored, start_sha256: start, now: now.state });
-    kept.push({ ...base, now, restored, start_sha256: start, abs: target.abs, source });
+    kept.push({ ...r, ...base, now, restored, start_sha256: start, abs: target.abs, source });
   }
   return { kept, outcomes, rejected };
 }
@@ -1232,10 +1267,8 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
   const rows = [];
   for (const k of kept) {
     const o = outcomes.find((x) => x.id === k.id && x.outcome !== "rejected");
-    let final = null;
-    try {
-      final = sha256(fs.readFileSync(k.abs));
-    } catch {}
+    const file = readTestFile(k.abs);
+    const final = file?.digest ?? null;
     Object.assign(o, { final_sha256: final, changed: final !== null && final !== k.start_sha256, deleted: final === null });
     const check = { ac: `repro ${k.id}`, cmd: k.cmd, repro: k.id, check_kind: "static_assertion" };
     if (final === null) {
@@ -1245,6 +1278,11 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
       continue;
     }
     if (judge === "container") continue;
+    const editedNow = holdsTest(k, k.start_sha256) && !(k.other_sha256 ?? []).includes(final);
+    if (!holdsTest(k, final) && !editedNow) {
+      rows.push({ ...check, ...otherFileResult(k) });
+      continue;
+    }
     const log = path.join(outDir, `repro-check-${k.id}.log`);
     const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
     let row = applyDelta(check, checkResult(check, run, { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
@@ -1257,7 +1295,7 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
     // no test is still caught here, by what the runner printed
     const nonRun = row.exit === 0 && !row.timed_out ? nonRunReason(logText(log).replace(ANSI_STRIP, "")) : null;
     if (nonRun) row = { ...row, non_run: nonRun, acceptance_valid: false, acceptance_reason: `exits without running a test: ${nonRun}` };
-    rows.push(refuseUnproven(row, unprovenBody({ ...run, report, vitestReport }, { cmd: k.cmd, root: wt, test: k, phase: "fix" })));
+    rows.push(refuseUnproven(row, unprovenBody({ ...run, report, vitestReport }, { cmd: k.cmd, root: wt, test: { ...k, source: sourceThatRan(k, file) }, phase: "fix" })));
   }
   return rows;
 }
