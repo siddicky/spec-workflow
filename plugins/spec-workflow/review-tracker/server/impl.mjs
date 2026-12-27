@@ -2725,6 +2725,8 @@ export function registerImplTools(tools, H) {
   const laneRuntimeClaims = (s, task, checks = []) => {
     const kept = checks.filter((row) => !reproRetired(task, row));
     const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept.filter((row) => !s.repro_container?.on || !row.repro)]);
+    // the repair of a container check that failed on the merged head proves that claim again on its own head
+    if (task.container_claim && !ids.includes(task.container_claim)) ids.push(task.container_claim);
     return ids.length || kept.length < checks.length ? ids : [task.id];
   };
   // The claims of a lane's latest recorded iteration (D3): those of the row's own result checks, plus the receipts the row
@@ -6542,7 +6544,7 @@ export function registerImplTools(tools, H) {
     if (matches.length !== 1)
       refuse("route_wave.proposal_check_unknown", `${label}: ${failed.claim} must identify one failed approved check in this repo on that revision`);
     const check = matches[0];
-    const owner = openTasks(s).find((task) => (task.local_checks ?? []).some(({ cmd }) => cmd === check.cmd));
+    const owner = openTasks(s).find((task) => task.container_claim === failed.claim || (task.local_checks ?? []).some(({ cmd }) => cmd === check.cmd));
     if (owner) refuse("route_wave.proposal_check_has_repair", `${label}: route existing repair ${owner.id} for ${failed.claim}`);
     return { key: `check:${failed.revision}:${check.cmd}`, check };
   }
@@ -6712,8 +6714,9 @@ export function registerImplTools(tools, H) {
           return a?.check && (!multi(s) || checkRepo(a.check.cmd) === n.repo) ? [{ ac: r, cmd: a.check.cmd }] : [];
         });
         if (p.evidence.check) {
-          const { claim, ...check } = p.evidence.check;
-          if (!checks.some(({ cmd }) => cmd === check.cmd)) checks.push(check);
+          const { claim, container_only, ...check } = p.evidence.check;
+          // a claim without a host check has no command a lane could run
+          if (!container_only && !checks.some(({ cmd }) => cmd === check.cmd)) checks.push(check);
         }
         const t = addTask(s, {
           title: n.title,
@@ -9454,6 +9457,22 @@ export function registerImplTools(tools, H) {
     return { claims, passing };
   }
 
+  // A claim whose container check failed on the merged head, as a failing merge row: with the host check that stands for the
+  // claim (of the result, or of the AC), so its repair lane runs both; host is false when the claim has none.
+  function containerMergeRows(s, result, failures) {
+    const acs = liveAcs(s);
+    const rows = [...(result.merge_checks ?? []), ...(result.local_checks ?? []), ...(result.verification ?? []).map((c) => ({ cmd: c.cmd })), ...(result.activated_verification ?? []).map((c) => ({ cmd: c.cmd })), ...acs.map((a) => ({ ac: a.ac, cmd: a.check?.cmd }))]
+      .filter((row) => row.cmd && !row.repro);
+    return failures.map((f) => {
+      const row = rows.find((x) => x.ac === f.claim) ?? rows.find((x) => Orb.runtimeClaims(acs, [{ ac: x.ac, cmd: x.cmd }]).includes(f.claim));
+      return {
+        kind: "container", claim: f.claim, ac: row?.ac ?? (acs.some((a) => a.ac === f.claim) ? f.claim : null),
+        cmd: row?.cmd ?? JSON.stringify(f.argv), host: Boolean(row), exit: f.exit_code, acceptance_valid: false, execution_status: "failed",
+        acceptance_reason: `its container check (${f.service ?? "service"}: ${JSON.stringify(f.argv)}) failed on the merged head: ${f.reason}`, evidence_id: f.evidence_id,
+      };
+    });
+  }
+
   function freezeLandedReferences(s, wave, r) {
     const landedLanes = [...(r.merged ?? []), ...(r.already ?? [])].map((m) => s.lanes.find((l) => l.id === m.lane || l.branch === m.branch)).filter(Boolean);
     const landed = new Set(landedLanes.map((l) => l.task_id));
@@ -9751,6 +9770,11 @@ export function registerImplTools(tools, H) {
         if (!lateDeferred.some((d) => d.cmd === c.cmd && d.ac === c.ac)) lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
         return false;
       });
+      // The claims of a merge whose host checks passed are judged as a lane's are: a container check that ran on the merged
+      // head and failed is a failing merge check; a claim that is merely unproven refuses the record.
+      const containerVerdict = failing.length === 0 && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, null, expected), claims) : { evidence: {} };
+      const containerRows = containerMergeRows(s, r, containerVerdict.failures ?? []);
+      failing.push(...containerRows);
       // A deterministic failure needs no second retry: when a retry reran the same head and every failing check failed
       // again with the same exit and the same recognised failure lines, a further rerun cannot change the outcome, so
       // the repair task opens now. A timeout or a log with no recognised failure line has no signature: it retries as before.
@@ -9760,7 +9784,7 @@ export function registerImplTools(tools, H) {
       const deterministic = Boolean(failureSignature && priorMerge?.failure_signature === failureSignature && priorMerge.head_sha === mergedHead);
       if (deterministic) H.pushEvent(s, `wave ${wave.n} verification failed again on ${String(mergedHead).slice(0, 12)} with the same failure lines: repair task now, no further retry`);
       wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2 && !deterministic;
-      const unownedFailures = failing.filter(({ cmd }) => !s.tasks.some((t) =>
+      const unownedFailures = failing.filter(({ kind, cmd }) => kind !== "container" && !s.tasks.some((t) =>
         t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks.some((check) => check.cmd === cmd)));
       for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas, wave.merge_assigned.out_dir)) {
         const repairs = group.map(([cmd, rows]) => {
@@ -9790,9 +9814,25 @@ export function registerImplTools(tools, H) {
         note(t, wave.n, `check failed on the merged head in wave ${wave.n}`);
         newTasks.push(t.id);
       }
+      for (const c of wave.verification_retry ? [] : containerRows) {
+        if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.container_claim === c.claim)) continue;
+        const t = addTask(s, {
+          title: `Fix failing container check (${c.claim}): ${c.cmd.slice(0, 80)}`,
+          plan_step: null,
+          step_text: `The merged integration branch (wave ${wave.n}) does not satisfy ${c.claim}: ${c.acceptance_reason}. The host checks passed there. Fix the code so the container check passes on the merged code; it runs again on this task's own head.`,
+          ac_refs: c.ac ? [c.ac] : [],
+          local_checks: c.host ? [{ ac: c.ac, cmd: c.cmd }] : [],
+          attest_only: !c.host,
+          container_claim: c.claim,
+          source: "verification",
+          ...(multi(s) ? { repo: c.host ? checkRepo(c.cmd) : null } : {}),
+        });
+        note(t, wave.n, `container check of ${c.claim} failed on the merged head in wave ${wave.n}`);
+        newTasks.push(t.id);
+      }
       observeRemoteRefs(s);
       const allPassed = failing.length === 0;
-      const runtimeEvidence = allPassed && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, null, expected), claims) : {};
+      const runtimeEvidence = containerVerdict.evidence ?? {};
       const merge = {
         ...(s.runtime ? { runtime_evidence: runtimeEvidence } : {}),
         check_contract_version: r.check_contract_version ?? 0,
@@ -9824,7 +9864,9 @@ export function registerImplTools(tools, H) {
         ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
         ...(referenceNotes.length ? { notes: referenceNotes } : {}),
-        ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
+        ...(containerRows.length ? { container_failures: containerVerdict.failures } : {}),
+        ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ kind, claim, host, ac, cmd }) => {
+          if (kind === "container") return [{ claim, ac, cmd, ...(host ? {} : { container_only: true }) }];
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
           const checks = [];
           if (verificationIndex !== -1)
