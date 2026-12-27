@@ -45,6 +45,8 @@ import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evide
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
 import { twinRunner } from "./test-reports.mjs";
 import * as TW from "./twins.mjs";
+import * as MU from "./mutation.mjs";
+import { familyOf } from "./model-family.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
@@ -5066,6 +5068,7 @@ export function registerImplTools(tools, H) {
     ...(s.reachability_rules === true ? { reachability_rules: true } : {}),
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
     ...(s.twins === true ? { twins: true } : {}),
+    ...(typeof s.mutation === "boolean" ? { mutation: s.mutation } : {}),
     plan_adherence: s.plan_adherence === true,
     ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
     ...extra,
@@ -5680,6 +5683,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     cheat_list: true,
+    mutation: cfg.mutation,
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
     ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
@@ -5994,6 +5998,7 @@ export function registerImplTools(tools, H) {
         hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem and no reproduction without a pass on the lane's head -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
+        mutation: { type: "boolean", description: "default true; fixed at creation (a resume ignores it and reports the stored value). After an iteration's checks and twins passed, the harness makes small wrong changes on the lines the step changed, one at a time and in a copy, and an iteration with one that no check notices fails. The next executor adds a test that notices it or claims it as equivalent with a reason. false: none are made" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -6079,6 +6084,7 @@ export function registerImplTools(tools, H) {
       if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
       if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
       if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
+      if (params.mutation !== undefined && typeof params.mutation !== "boolean") throw new ToolError("mutation must be a boolean");
       const holdError = holdPolicyError(params);
       if (holdError) throw new ToolError(holdError);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
@@ -6169,6 +6175,7 @@ export function registerImplTools(tools, H) {
       cfg.modelDefaults = rules2 ? modelDefaults() : null;
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
+      cfg.mutation = params.mutation !== false;
       cfg.preflight = preflight;
       Object.assign(cfg, preflightPolicy(params));
       cfg.generations = generations ?? {};
@@ -6318,6 +6325,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
           cheat_list: true,
+          mutation: cfg.mutation,
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
@@ -7076,6 +7084,8 @@ export function registerImplTools(tools, H) {
   const twinsDir = (s, lane) => od(s, "lanes", lane.id, "twins");
   const twinsUnconfirmed = (s, lane, task, answers = []) => TW.unconfirmedTwins({ lane, owed: TW.owedTwins(s, task), head: lane.last_head_sha, answers });
 
+  const mutationDir = (s, lane) => od(s, "lanes", lane.id, "mutation");
+
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
     const out = [];
     out.push(`# spec-ralph task ${task.id}: ${task.title}`);
@@ -7221,6 +7231,7 @@ export function registerImplTools(tools, H) {
         for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
       }
     }
+    if (s.mutation === true) out.push(...MU.mutationSections({ lane, dir: mutationDir(s, lane) }));
     out.push(...counterexampleSection(s, task));
     if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
       out.push("");
@@ -8304,6 +8315,13 @@ export function registerImplTools(tools, H) {
       const setupFile = path.join(laneDir, "setup.json");
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
+      const mutationFile = s.mutation === true ? path.join(outDir, "mutation.json") : null;
+      if (mutationFile) {
+        fs.mkdirSync(mutationDir(s, lane), { recursive: true });
+        const laneHead = lane.last_head_sha ?? git(repoPath(s, lr), ["rev-parse", "-q", "--verify", `${lane.start_from}^{commit}`], { allowFail: true }) ?? lane.start_from;
+        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, laneHead), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: [] };
+        fs.writeFileSync(mutationFile, JSON.stringify(mutationPlan, null, 2) + "\n");
+      }
       fs.writeFileSync(setupFile, JSON.stringify(repoOf(s, lr).setup_cmds ?? [], null, 2) + "\n");
       // PD-10: the recipe's secret files go into the lane worktree before its setup commands run (the place file is applied after setup)
       const laneSecrets = secretFilesOf(s, lr);
@@ -8403,6 +8421,7 @@ export function registerImplTools(tools, H) {
         ...(counterexamplesFile ? ["--counterexamples-file", counterexamplesFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         ...(twinsFile ? ["--twins-file", twinsFile] : []),
+        ...(mutationFile ? ["--mutation-file", mutationFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -8502,7 +8521,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration, and so does an iteration with no new commit (committed false and head_sha == base_sha) on a non-conflict lane that already has a diff (failing entry ac 'executor'), except one that corrected a twin file after an iteration that failed on twins alone; the executor's exit code alone never fails it. In a build with twins: true, an iteration whose own checks passed gets a failing entry ac 'twin <pin>' for each owed twin that the check did not reject or that has no row to believe, and its container checks and container reproductions do not run. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
+      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration, and so does an iteration with no new commit (committed false and head_sha == base_sha) on a non-conflict lane that already has a diff (failing entry ac 'executor'), except one that corrected a twin file after an iteration that failed on twins alone, or that added a claim for a survivor after one that failed on mutation alone; the executor's exit code alone never fails it. In a build with twins: true, an iteration whose own checks passed gets a failing entry ac 'twin <pin>' for each owed twin that the check did not reject or that has no row to believe, and its container checks and container reproductions do not run. In a build with mutation: true, an iteration whose own checks and twins passed gets failing entries ac 'mutation' in the same way: one per small wrong change that no check noticed and no claim with a reason covers, one when too many changes timed out twice, one when the claims are refused, one when the checks did not pass again on the unchanged code, and one when the result has no mutation. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -8543,13 +8562,17 @@ export function registerImplTools(tools, H) {
       const ownChecksPassed = allPassed && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c));
       const judgedTwins = ownChecksPassed ? TW.judgeTwins({ owed: owedTwins, rows: r.twins, headSha: r.head_sha, dir: twinsDir(pre, preLane) }) : [];
       const twinFailures = TW.twinFailures(judgedTwins);
+      const mutation = pre.mutation === true && ownChecksPassed && !twinFailures.length
+        ? MU.judgeMutation({ raw: r.mutation, headSha: r.head_sha, models: () => modelsOfLane(pre, preTask, preLane) }) : null;
+      const mutationFailures = MU.mutationFailures(mutation, preTask.local_checks.map(({ cmd }) => cmd).join(" && "));
+      const wrongCodeFailures = [...twinFailures, ...mutationFailures];
       // reproductions judged in the container run first: one that does not pass there holds the lane's other container
       // checks back, as a failing host reproduction row does in a run judged on the host
       const attempt = fixAttempt(preLane, r.iter);
-      const fixTarget = pre.repro_container?.on && !conflictFailure && !twinFailures.length ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
+      const fixTarget = pre.repro_container?.on && !conflictFailure && !wrongCodeFailures.length ? implRuntimeTarget(pre, preLane.id, r.head_sha) : null;
       const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];
       const reprosPass = !fixTarget || verifiedRepros(preTask).every((rep) => reproRuns.find((run) => run.id === rep.id)?.class === "passed");
-      const pendingClaims = pre.runtime && ownChecksPassed && reprosPass && !twinFailures.length
+      const pendingClaims = pre.runtime && ownChecksPassed && reprosPass && !wrongCodeFailures.length
         ? laneRuntimeClaims(pre, preTask, r.checks) : [];
       if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), pendingClaims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
@@ -8676,7 +8699,7 @@ export function registerImplTools(tools, H) {
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
         // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array
         ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),
-        ...twinFailures,
+        ...wrongCodeFailures,
         ...(conflictFailure ? [{
           ac: "merge conflict", cmd: `git merge ${lane.conflict_branch}`, exit: null, reason: conflictFailure.failure,
           ...(Array.isArray(conflictFailure.unresolved) && conflictFailure.unresolved.length ? { files: conflictFailure.unresolved.filter((f) => typeof f === "string") } : {}),
@@ -8710,6 +8733,7 @@ export function registerImplTools(tools, H) {
         failing,
         ...(containerFailures.length ? { container_failures: containerFailures } : {}),
         ...(judgedTwins.length ? { twins: judgedTwins } : {}),
+        ...(mutation ? { mutation } : {}),
         ...(reproFailures.length ? { repro_failures: reproFailures } : {}),
         ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}),
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
@@ -8817,9 +8841,26 @@ export function registerImplTools(tools, H) {
   const executorRunFailure = (s, r, lane) => {
     const noCommit = r.committed === false && typeof r.head_sha === "string" && r.head_sha === r.base_sha && !lane.conflict_branch;
     if (!noCommit || TW.twinsAloneWereCorrected({ lane, owed: TW.owedTwins(s, taskOf(s, lane.task_id)), dir: twinsDir(s, lane) })) return null;
+    if (s.mutation === true && MU.claimWasAdded({ lane, dir: mutationDir(s, lane) })) return null;
     const exit = Number.isInteger(r.executor_exit) ? `, executor exit ${r.executor_exit}` : "";
     return { reason: `the executor made no new commit (head ${String(r.head_sha).slice(0, 12)} unchanged${exit})` };
   };
+
+  // The model assign_lane_attest starts with for the lane when no attester is named, before routing.
+  const defaultAttesterModel = (s, task, lane) => {
+    const isOther = (vendor) => H.laneBase(vendor) !== H.laneBase(lane.executor);
+    const visual = !lane.reference_oracle && Boolean(s.visual_provider) && isOther(s.visual_provider) && needsVisualAttest(s, task, lane);
+    const fallback = () => resolveStageRoleDefaults().ralph.cross_vendor_fallback_order.find((v) => ATTESTERS.includes(v) && isOther(v)) ?? s.attester;
+    const attester = lane.reference_oracle ? s.executor : visual ? s.visual_provider : isOther(s.attester) ? s.attester : fallback();
+    const named = visual ? s.visual_model : attester === s.attester ? s.attester_model : null;
+    return named ?? companionModel(s, H.laneBase(attester));
+  };
+  const companionModel = (s, vendor) => s.model_defaults?.[vendor] ?? modelDefaults()[vendor] ?? null;
+  const withFamily = (model) => ({ model, family: familyOf(model) });
+  const modelsOfLane = (s, task, lane) => ({
+    executors: (lane.attempts ?? []).filter(({ execution }) => execution).map(({ execution }) => withFamily(execution.model ?? companionModel(s, execution.vendor))),
+    attester: withFamily(defaultAttesterModel(s, task, lane)),
+  });
 
   // The baseline lists of a record_lane_iteration answer: checks that passed on the base (they prove nothing by
   // themselves) and, apart from them, [new] test checks that exited 0 only because the test files they name were absent
@@ -11806,10 +11847,11 @@ export function registerImplTools(tools, H) {
     const checks = [...re.checks, ...reproRows];
     const unspoiled = { ...r };
     delete unspoiled.twins;
+    delete unspoiled.mutation;
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
     const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
     const folded = {
-      ...unspoiled, ...(re.twins !== undefined ? { twins: re.twins } : {}), checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
+      ...unspoiled, ...(re.twins !== undefined ? { twins: re.twins } : {}), ...(re.mutation !== undefined ? { mutation: re.mutation } : {}), checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
       ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
     };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));

@@ -48,7 +48,7 @@ async function startBuild(name, first, second) {
   const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files: { "src/value.mjs": VALUE(0) } });
   const plan = path.join(T.root, `${name}.plan.md`);
   write(plan, planText(first, second));
-  const run = await createNewRulesBuild(tools, T.root, { name, repo, plan, runtime: runtimeFor(CLAIMS) });
+  const run = await createNewRulesBuild(tools, T.root, { name, repo, plan, runtime: runtimeFor(CLAIMS), params: { mutation: false } });
   await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
   return { ...run, repo, plan };
 }
