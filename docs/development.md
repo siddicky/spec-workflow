@@ -98,6 +98,133 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `flagged-directory-option.test.mjs` | A flagged file reached through a directory option (`pnpm -C`, `make -C`) |
 | `flagged-quoted-expansion.test.mjs` | A flagged file reached through a quoted path with a space and an expansion |
 | `flagged-workspace-parent-option.test.mjs` | A flagged file reached through a directory option that leads through the workspace root's parent |
+| `guard-instructions.test.mjs` | The rules and refused constructs in both guard texts, the report command in "Record it", every gate placeholder in the spec-ralph skill |
+| `guard-runner-refusals.test.mjs` | `tlc-check.sh`: refused directives and model words, states left on the queue, the documented example |
+| `guard-bounds-approval.test.mjs` | `guard-record.mjs`: changed constants are blocked until their token is given, older attempts as the baseline |
+| `guard-conformance-current.test.mjs` | The committed KI-69 conformance report is bound to the recorder that ships |
+| `guard-report.test.mjs` | `guard-report.mjs`: which attempts read as checked, the refusals, and that the rest of the report stays as it was |
+| `guard-rule-baseline.test.mjs` | `guard-record.mjs`: a changed rule or description is blocked until its token is given, on every guard, also after a failed first attempt |
+| `guard-changes.test.mjs` | `guard-changes.mjs`: which pairs of attempts are listed as changed without an approval, which attempts cannot be compared, and that nothing is written |
+| `guard-changes-approval-scope.test.mjs` | An approval of older text does not cover a recorded full definition |
+| `guard-changes-malformed.test.mjs` | A malformed attempt record is listed, and the attempts around it are compared |
+| `guard-changes-null-record-fields.test.mjs` | The same for a pass whose record has null fields |
+| `guard-changes-record-shape.test.mjs` | The same for records of a shape the recorder does not write |
+| `replay-trace.test.mjs` | `replay-trace.mjs`: which logged runs the pinned checker accepts, refused lines, definitions in the view, models and configurations that cannot be compared |
+| `replay-trace-next-semantics.test.mjs` | A condition beside a step in `Next` counts for taken and for refused lines |
+| `replay-trace-invalid-config.test.mjs` | A malformed configuration gives no verdict |
+| `replay-driver.test.mjs` | `replay-driver.mjs`: the driver's copy, folders and environment, the edit, the output it reads, and that the repo stays as it was however the driver ends |
+| `replay-driver-absolute-argv.test.mjs` | An absolute path to a file of the driver means the copied file |
+| `replay-verdict.test.mjs` | `replay-verdict.mjs`: when a replay agrees, disagrees or is not established, and both controls |
+| `replay-results.test.mjs` | `replay-results.mjs`: what the stored results say together, what changed since a replay, and replays that did not finish |
+| `guard-replay.test.mjs` | `guard-replay.mjs`: exit codes, refusals, the stored result, and changes during a replay |
+| `guard-record-replay.test.mjs` | `guard-record.mjs` after a replay: blocked recordings, a pass that is taken back, the `model and code` line |
+| `guard-report-replay.test.mjs` | `guard-report.mjs`: when a line says that the model agrees with the code |
+| `guard-conformance-relative-imports.test.mjs` | A mutant of the recorder with a relative import that is not listed is refused, however the import is written |
+| `connected-guards-current.test.mjs` | The guards KI-2, KI-14 and KI-20: no drift, the rule holds and is violated without its guard, rules and constants as last decided |
+| `replay-ki20.test.mjs` | The replay of KI-20 on this tree and without its guard, and that each logged line is a real call of the tracker |
+| `replay-ki14.test.mjs` | The same for KI-14 |
+| `replay-ki14-first-prior.test.mjs` | A first PARTIAL of KI-14's driver logs the same `others` with and without a note |
+| `replay-ki2.test.mjs` | The same as for KI-20, for KI-2, with links in both directions in the second cycle |
+| `replay-instructions.test.mjs` | Both guard texts on the replay: the three rules, the formats, the commands and the texts of the `model and code` line |
+| `replay-instructions-refresh-visible-evidence.test.mjs` | The procedure after a replay in `SKILL.md` names the command that writes the build's report |
+| `replay-instructions-blocked-recovery.test.mjs` | Neither guard text tells the reader to change the model for every `blocked` recording |
+| `evidence-labels.test.mjs` | The title and label of each "Evidence by class" section, the bounded-models section |
+| `pin-wrong-answers.test.mjs` | `Wrong answer:` and `no twin:` lines in `parsePlan` and `pinLines`, `twin_problems` and the exit code of `contract-check.mjs`, old plans |
+| `pin-twin-bare-pin-boundary.test.mjs` | A pin written on its own line needs its own declaration |
+| `pin-twin-block-boundaries.test.mjs` | Markdown structure does not fill an empty declaration |
+| `pin-twin-borrowed-value.test.mjs` | A second declaration or a table does not fill an empty one |
+| `pin-twin-command-span.test.mjs` | `contract-check.mjs` judges the command written for the criterion, not an example beside it |
+| `pin-twin-duplicate-id.test.mjs` | Each written pin needs its own line, also when an id is reused |
+| `pin-twin-emphasis.test.mjs` | Emphasis and continuation lines together |
+| `pin-twin-explicit-command.test.mjs` | A later runner example does not replace the written check |
+| `pin-twin-inline-code-literals.test.mjs` | Inline code in a wrong answer keeps its literal text |
+| `pin-twin-kind-tag.test.mjs` | A kind tag inside a test selector does not replace the declared one |
+| `pin-twin-repeated-section.test.mjs` | Pins under repeated `## Pins` headings |
+| `pin-twin-scoping.test.mjs` | A declaration belongs to its own pin only |
+| `pin-twin-trivial-path.test.mjs` | An explicit path or a negated command is not replaced by a later example |
+| `pin-twin-value-emphasis.test.mjs` | Markdown emphasis is removed from the value |
+| `pin-twin-wrapped-code-padding.test.mjs` | Spaces inside inline code that wraps over two lines |
+| `pin-twin-wrapped-duplicate.test.mjs` | A reused id whose behaviour wraps needs its own declaration |
+| `pin-twin-wrapper-path-selection.test.mjs` | The written check decides when the cell also has paths and examples |
+| `plan-review-wrong-answers.test.mjs` | The plan review's question about every pin's wrong answer, and which prompts do not have it |
+| `cheat-list.test.mjs` | Each command of the list finds a planted case; the list in the attester's and the gate prompts |
+| `twin-refusals.test.mjs` | `runTwins` and `lane-iter`: `refused` and `unchecked` twins, `twinRunner`, `readJUnit` |
+| `twin-isolation.test.mjs` | The lane's worktree, branch and receipts stay as they were, whatever ends a twin run |
+| `twin-iteration.test.mjs` | A build asks for twins and judges them: prompts, outcomes, reruns, iterations without a commit |
+| `twin-compat.test.mjs` | Builds without wrong answers, builds open before the update, plans whose pins all say `no twin` |
+| `twin-attest.test.mjs` | The attester's twins section, `TWIN` lines, and every route that must not close a task |
+| `twin-reply-fences.test.mjs` | Quoted `TWIN` lines do not count as answers |
+| `twin-report.test.mjs` | `## Must-fail twins` in the report, and the gate's line for a criterion several steps deliver |
+| `twin-report-all-pins.test.mjs` | Pins of every `## Pins` section in the report and the gate |
+| `twin-report-provenance.test.mjs` | Which lane's twin counts after a hand-over or a retried merge check |
+| `twin-report-resumed-pins.test.mjs` | Pins that an older build did not store |
+| `twin-junit-invalid-characters.test.mjs` | `readJUnit` refuses characters that XML forbids |
+| `twin-junit-wellformed.test.mjs` | `readJUnit` refuses text that is not well-formed |
+| `twin-node22-entry-attribution.test.mjs` | Which test file ran a test in a Node 22 report |
+| `twin-wrapped-junit-routing.test.mjs` | `twinRunner` for package-runner commands and for commands that run no test |
+| `failed-test-counts.test.mjs` | `classifyRun` and `checkResult` on the closing lines of pytest, PHPUnit, Jest and the other runners: a single failing test, runs without a test, mixed runs, Jest never credited |
+| `reviewer-jest-bound-fixture.test.mjs` | A Jest hook that throws before the test's body is not a failing test |
+| `reviewer-jest-oracle-suite.test.mjs` | Jest output about another file with the same name credits no test |
+| `reviewer-jest-relative-root.test.mjs` | The same when Jest runs from a package folder and prints relative paths |
+| `reviewer-no-body-credit.test.mjs` | pytest, PHPUnit and Jest output with an earlier run or a hook failure credits no test |
+| `review-rule.test.mjs` | A build with an agreed review rule: the failing line before the first try, the passing line after every try, new lanes, reruns |
+| `handover-refused.test.mjs` | `resolve_task` refuses a hand-over that would lose an open test: which receivers, the message, nothing written |
+| `handover-allowed.test.mjs` | The hand-overs that stay allowed, and that the receiver's next try or the next merge runs the test |
+| `handover-twin-refusal.test.mjs` | One refusal names the open tests and the must-fail twin that is owed |
+| `handover-closings.test.mjs` | Rule 2 of `auto_policy` and the wave gate close no task that holds an open test; `complete` waits for a merge that ran a confirmed one |
+| `handover-guards.test.mjs` | The guards KI-2, KI-14 and KI-20 after the refusal: KI-14's driver logs it, the coverage lists match the code, the rules are unchanged |
+| `handover-instructions.test.mjs` | The guard texts, the spec-ralph skill and the release notes on hand-overs, the known-issues rows, version agreement |
+| `handover-guide-conditions-repro.test.mjs` | The spec-ralph skill on lanes superseded by the same call, a twin under review, and an interrupted try with a usable result |
+| `handover-instructions-conditions-regression.test.mjs` | The skill and the release notes on passes from a superseded lane and on a twin with no row on the reviewed head |
+| `handover-jest-upgrade-repro.test.mjs` | The release notes on retiring an old Jest test before a finished try is recorded |
+| `handover-jest-retirement-guidance.test.mjs` | The release notes on the fields `disposition_repro` needs and on the lane status it accepts |
+| `mutation-rules.test.mjs` | `mutation-rules.mjs`: which changes the rules give per language, what is never changed (comments, strings, templates, regular expressions, a first bullet), the ids and the order |
+| `mutation-script-lexing.test.mjs` | JavaScript and TypeScript: a `/` that divides and one that opens a regular expression, and where a line comment ends |
+| `mutation-script-slash-boundaries.test.mjs` | The same behind an import or export without a semicolon, behind an object or function, and with `await` and `yield` as names |
+| `mutation-type-bodies.test.mjs` | No change inside a TypeScript type or interface, and the code around it is still changed |
+| `mutation-jsx-text.test.mjs` | The text of a JSX element does not hide the code inside its braces |
+| `mutation-php-interpolation.test.mjs` | PHP code after a string with an interpolated value is still changed, and the string is not |
+| `mutation-tla-lists.test.mjs` | TLA+: which condition of a list can be dropped when an item runs over several lines |
+| `mutation-tla-idle.test.mjs` | TLA+: a definition that only leaves every variable unchanged gets no change, however it is written |
+| `mutation-select.test.mjs` | `mutation-select.mjs`: only the step's own production lines, one change of each kind first, the limits of 20 changes and 10 minutes |
+| `mutation-verdicts.test.mjs` | `mutation-run.mjs`: when a change is caught, survived, timed out, did not load or is unproven, and the time limits |
+| `mutation-isolation.test.mjs` | The lane's worktree, branch, checks and twins stay as they were, whatever ends a run on changed code |
+| `mutation-qa-folder.test.mjs` | Every run of a check on changed code gets an empty QA folder of its own |
+| `mutation-iteration.test.mjs` | A build with changes: a survivor fails the iteration, the next prompt, the limit on time limits, claims without a commit, reruns, builds without the setting |
+| `mutation-survivor-prompt-regression.test.mjs` | The next prompt lists every survivor, also on a new lane and beside a claimed one |
+| `mutation-claims.test.mjs` | The attester's claims section, `CLAIM` lines, the limit of 20 percent, the model families, and every route that must not close a task |
+| `mutation-claim-hidden-answer.test.mjs` | A `CLAIM` line that earlier Markdown hides confirms nothing |
+| `mutation-claim-markdown-reason.test.mjs` | Markdown marks alone are no reason |
+| `mutation-claim-missing-evidence.test.mjs` | An `EQUIVALENT` without an explanation confirms nothing |
+| `mutation-claim-rendered-reason.test.mjs` | A reason that the rendered answer does not show confirms nothing |
+| `mutation-claim-resumed-family.test.mjs` | An attester of the executor's family that was assigned before the update confirms nothing after a resume |
+| `mutation-report.test.mjs` | `## Small wrong changes` in the report, `all caught`, `mutation: off`, builds without the setting, the capability |
+| `mutation-judge.test.mjs` | `mutation-judge.mjs`: how a changed model is caught, not judged, timed out or left open, and that a failed checker is no catch |
+| `mutation-judge-checker-errors.test.mjs` | A failure of the checker leaves the change open although its exit code and last lines look right |
+| `mutation-judge-copy-isolation.test.mjs` | A linked model folder stays unchanged when the witness is checked |
+| `mutation-judge-diagnostic-precedence.test.mjs` | A failure of the checker outweighs every ending and the time limit |
+| `mutation-judge-replay-errors.test.mjs` | A log check with a failure of the checker gives no verdict |
+| `model-compare.test.mjs` | `model-compare.mjs`: when two models are the same, are different or get no answer, and the self-check |
+| `model-compare-dump-integrity.test.mjs` | A damaged list of states gives no answer |
+| `guard-mutate.test.mjs` | `guard-mutate.mjs`: exit codes, refusals, one outcome per change, the second answer, isolation of the runs, the stored result |
+| `guard-mutate-stdout.test.mjs` | The whole output is written before the command ends, also when its reader is slow |
+| `guard-mutate-witness-config.test.mjs` | A helper of the witness stays out when a configuration has its name only as text |
+| `guard-mutate-witness-layout.test.mjs` | Helpers that only the witness reads stay out in every layout |
+| `guard-mutation-state.test.mjs` | `mutation-results.mjs`: `complete`, `open` and `not run` in the guards section and the build's report, and that no outcome or Status depends on them |
+| `guard-mutation-record-drift-repro.test.mjs` | The section's `mutation` line notices an edit of the model during the recording |
+| `mutation-review.test.mjs` | `--review`: the refusals before the call, one call per result, the stored words and answer, and which answer settles a change |
+| `mutation-review-code-block-repro.test.mjs` | A verdict in an indented or fenced code block leaves the change open |
+| `mutation-review-copy.test.mjs` | The cited line has to be copied with the same blanks, and an id without its last part names every change that begins with it |
+| `mutation-review-evidence-repro.test.mjs` | Thin or contradictory evidence leaves the change open |
+| `mutation-review-plain-answer.test.mjs` | An answer with a line that is no verdict, or with a comment in one, settles nothing |
+| `mutation-review-non-evidence-repro.test.mjs` | A `HARMLESS` line needs a reason and a citation that is there |
+| `mutation-review-profile-fallback-repro.test.mjs` | The reviewer cannot fall back to full access after the check before the call |
+| `mutation-review-read-only-repro.test.mjs` | A failed check of the read-only profile starts no reviewer |
+| `mutation-review-resume-state-repro.test.mjs` | A review leaves the repo's own last Codex task alone |
+| `mutation-review-verdict-boundary-repro.test.mjs` | Only one clear verdict with evidence settles a change |
+| `mutation-connected.test.mjs` | The stored results of KI-14 and KI-20: `complete` for this tree, a part judged again, and the comparison of logged lines with calls of the tracker |
+| `mutation-claims-readme-repro.test.mjs` | The example of the claims file in the tracker README is valid JSON with a file, a change and a reason |
+| `mutation-instructions.test.mjs` | The guard texts, the spec-ralph and spec-flow skills on small wrong changes, and the MIT notice beside the rules |
 
 For the Orca companion plugin:
 
@@ -105,7 +232,7 @@ For the Orca companion plugin:
 node --test orca-plugin/test/*.test.mjs
 ```
 
-No suite makes a paid model call or requires Docker. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs` and `test/helpers/plan-review.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
+No suite makes a paid model call or requires Docker. The tests that judge replays or changed models need the pinned `tla2tools-1.7.4.jar` (`TLA2TOOLS_JAR`, else the one in `~/.cache/tlc/`) and Java 11 or newer, and fail without them. Shared helpers live in `test/helpers/env.mjs`, `test/helpers/realign.mjs`, `test/helpers/plan-review.mjs`, `test/helpers/replay-guard.mjs`, `test/helpers/mutation-guard.mjs` and `test/helpers/replay-connected.mjs`; `test/fixtures/fake-docker/` supplies the Docker shim and `test/fixtures/tlc/checkout/` is referenced by `skills/spec-guard/scripts/conformance/sandbox.mjs`.
 
 ### Platform
 

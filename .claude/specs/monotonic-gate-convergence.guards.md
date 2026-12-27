@@ -75,26 +75,42 @@ State 6: [Record] taskStatus = "done" /\ repeatMiss = TRUE /\ laneStatus = "done
   - model checker: model checked
   - counterexample replay: not run
   - implementation verifier: unavailable (no implementation verifier configured)
-- Date: 2026-12-14
+  - model and code: agreed with the code at 86e9c5def291 in 120 runs (replay 20261227T135042Z-001)
+  - mutation: complete (53 caught, 3 equivalent, 0 harmless by review; 85 not readable by the checker)
+- Date: 2026-12-27
 - Binding:
-  - build head ce1d07284d1c18d9f51fef9cfc6baf7ff72c514f
-  - HEAD 144cb99f46de8201fc7c3b0e0b13315a5844dc0e
-  - model ffb2fe7fc1815050e07e41f9a7daa503e4936acadda1f7c9a0d3c5ff72b223de
+  - build head 86e9c5def29177720ba46e788504617c10ab1517
+  - HEAD 86e9c5def29177720ba46e788504617c10ab1517
+  - model ac5d1a54f502639d7acde1e2de582ff4611cb56aed487e4b8d7b92ee75c7fb65
   - Normal.cfg 8c59b612cd90ae38ddfe815367620776c20b796ce46eb6bfceee9df2ad6d200a
   - checker 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 pinned yes tla2tools 1.7.4
-  - property 9745f73d7dc4e713ef53af092e09681e9d63e433ba976be618016cedc5ca1f0e
+  - property 98e82209c4744647483c8eb1726b888a1141f620f64d5f89921608ab298f884f
 - Negative controls:
   - NoCloseWithoutCredit <- Broken.cfg (constant NotesCredit)
-- Evidence: monotonic-gate-convergence.guards.evidence/KI-14/20261215T025037Z-001
+- Evidence: monotonic-gate-convergence.guards.evidence/KI-14/20261227T135320Z-001
 - Coverage:
-  - repo synced 144cb99f HEAD 144cb99f
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5428 priorVerifiedPass current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:6549 record_lane_iteration fix runs current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7111 record_lane_attest container FIXED demotion current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7187 record_lane_attest convergence inputs current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7227 record_lane_attest unconfirmedPartial current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7246 record_lane_attest closure current
-- History: none
+  - repo synced 05f10505 HEAD 86e9c5de
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:4848 closeTask reproductions handed over current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:4910 laneBehindMergeTest current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:4916 openTests current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:4920 whyTestsWouldNotRun current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:4950 testsLostByHandOver current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7316 isConvergeableUnconfirmed current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7318 creditOnHead current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7323 priorVerifiedPass current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7336 carriedConvergeable current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8582 record_lane_iteration fix runs current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8693 record_lane_iteration reproduction failures current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8758 record_lane_iteration lane status current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9351 record_lane_attest container FIXED demotion current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9437 record_lane_attest convergence inputs current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9457 record_lane_attest unconfirmedPartial current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9502 record_lane_attest closure current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9554 record_lane_attest stored reproductions current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:12975 resolve_task hand-over refusal current
+  - repo plugins/spec-workflow/review-tracker/server/orchestration.mjs:262 priorHistoryStatus current
+- History:
+  - 20261215T025037Z-001 pass stale
 <!-- guard:KI-14:end -->
 
 <!-- guard:KI-2:begin -->

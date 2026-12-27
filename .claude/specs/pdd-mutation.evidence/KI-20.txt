@@ -1,0 +1,33 @@
+graph run rc 0 Finished computing initial states: 2 distinct states generated at 2026-12-24 23:05:09. / Model checking completed. No error has been found. /   because two distinct states had the same fingerprint: / 474 states generated, 326 distinct states found, 0 states left on queue.
+KI-20 base {"N":"holds","W":"viol","B":"viol","g":"5dcec993e1c3bc93dd0abbdf7142bfef","G":"344 edges"} mutants 177
+  56 unviable(err75)
+   9 killed by the rule/deadlock
+  10 same graph
+   6 killed by the rule/viol
+   8 killed by the witness
+   9 survives: only adds behaviour
+  24 survives: hides some and adds some
+   4 killed by the broken config
+  50 unviable(unreadable)
+   1 timeout
+  same graph: rel@38:20 /\ iter < MaxIter
+  same graph: rel@76:77 (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ r
+  same graph: logic@25:9 Init == /\ iter = 0
+  same graph: logic@37:12 Iterate == /\ laneStatus = "checking"
+  same graph: logic@59:17 FirstMiss(v) == /\ laneStatus = "attesting"
+  same graph: logic@76:93 (DemoteUnanswered = "always" \/ (DemoteUnanswered = "review_rule" /\ r
+  same graph: logic@100:9 Done == /\ laneStatus \in {"done", "returned"} /\ UNCHANGED vars
+  same graph: bool@34:25 /\ repeatMiss = FALSE
+  same graph: drop@38:1 /\ iter < MaxIter
+  same graph: drop@63:1 /\ v \in Verdicts
+  survives: only adds behaviour: rel@62:27 /\ misses < 1
+  survives: only adds behaviour: const@62:29=2 /\ misses < 1
+  survives: only adds behaviour: const@84:34=0 /\ ~(unanswered /\ misses < 1)
+  survives: only adds behaviour: drop@50:1 /\ ~assigned
+  survives: only adds behaviour: drop@60:1 /\ assigned
+  survives: hides some and adds some: rel@73:34 LET unanswered == flagged /\ a = "NONE"
+  survives: hides some and adds some: rel@77:26 demoteProblem == v = "FIXED" /\ problem
+  survives: hides some and adds some: rel@81:25 (stance = "PARTIAL" /\ converges /\ ~contradiction /\ ~problem /\ ~una
+  survives: hides some and adds some: logic@73:29 LET unanswered == flagged /\ a = "NONE"
+  survives: hides some and adds some: bool@28:22 /\ flagged = FALSE
+  timeout: arith@39:28 /\ iter' = iter + 1

@@ -1,21 +1,227 @@
 {
   "schema_version": 1,
   "repos": {
-    "repo": { "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e" }
+    "repo": {
+      "synced": "05f1050566acf267f1ba986904c46835e3984836"
+    }
   },
   "items": [
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "priorVerifiedPass", "definition": "^  const priorVerifiedPass = \\(s, lane, task, fresh\\) => \\{$", "lines": [5428, 5434] },
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_iteration fix runs", "definition": "^      const reproRuns = fixTarget \\? await runRepros\\(", "lines": [6549, 6549] },
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest container FIXED demotion", "definition": "^      if \\(s\\.repro_container\\?\\.on && stance === \"FIXED\"\\) \\{$", "lines": [7111, 7122] },
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest convergence inputs", "definition": "^        const monotonicContainer = s\\.monotonic_gate === true && Boolean\\(s\\.repro_container\\?\\.on\\);$", "lines": [7187, 7198] },
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest unconfirmedPartial", "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer", "lines": [7227, 7229] },
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "symbol": "record_lane_attest closure", "definition": "^        if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$", "lines": [7246, 7265] }
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "closeTask reproductions handed over",
+      "definition": "^      if \\(by && \\(g\\.repros \\?\\? \\[\\]\\)\\.length\\) \\{$",
+      "lines": [
+        4848,
+        4860
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "laneBehindMergeTest",
+      "definition": "^  const laneBehindMergeTest = \\(s, rep, landing\\) => \\{$",
+      "lines": [
+        4910,
+        4914
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "openTests",
+      "definition": "^  const isActiveRepro = \\(rep\\) => ",
+      "lines": [
+        4916,
+        4918
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "whyTestsWouldNotRun",
+      "definition": "^  function whyTestsWouldNotRun\\(s, task, by\\) \\{$",
+      "lines": [
+        4920,
+        4948
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "testsLostByHandOver",
+      "definition": "^  function testsLostByHandOver\\(s, handOver\\) \\{$",
+      "lines": [
+        4950,
+        4957
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "isConvergeableUnconfirmed",
+      "definition": "^  const isConvergeableUnconfirmed = \\(rep\\) =>",
+      "lines": [
+        7316,
+        7317
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "creditOnHead",
+      "definition": "^  const creditOnHead = \\(s, lane, task\\) => \\{$",
+      "lines": [
+        7318,
+        7322
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "priorVerifiedPass",
+      "definition": "^  const priorVerifiedPass = \\(s, lane, task, fresh\\) => \\{$",
+      "lines": [
+        7323,
+        7327
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "carriedConvergeable",
+      "definition": "^  const carriedConvergeable = \\(task, fresh\\) =>$",
+      "lines": [
+        7336,
+        7338
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_iteration fix runs",
+      "definition": "^      const reproRuns = fixTarget \\? await runRepros\\(",
+      "lines": [
+        8582,
+        8582
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_iteration reproduction failures",
+      "definition": "^      const reproFailures = \\[\\];$",
+      "lines": [
+        8693,
+        8704
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_iteration lane status",
+      "definition": "^      if \\(allPassed && !failing\\.length && emptyDiff\\) \\{$",
+      "lines": [
+        8758,
+        8794
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest container FIXED demotion",
+      "definition": "^      if \\(s\\.repro_container\\?\\.on && stance === \"FIXED\"\\) \\{$",
+      "lines": [
+        9351,
+        9362
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest convergence inputs",
+      "definition": "^        const monotonicContainer = s\\.monotonic_gate === true && Boolean\\(s\\.repro_container\\?\\.on\\);$",
+      "lines": [
+        9437,
+        9448
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest unconfirmedPartial",
+      "definition": "^        const unconfirmedPartial = !notesOnly && monotonicContainer",
+      "lines": [
+        9457,
+        9459
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest closure",
+      "definition": "^        \\} else if \\(lane\\.attest\\.stance === \"FIXED\" \\|\\| notesOnly \\|\\| unconfirmedPartial\\) \\{$",
+      "lines": [
+        9502,
+        9521
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest stored reproductions",
+      "definition": "^      const ro = reproOn\\(s\\) \\? storeRepros\\(",
+      "lines": [
+        9554,
+        9578
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "resolve_task hand-over refusal",
+      "definition": "^      const lost = testsLostByHandOver\\(s, ",
+      "lines": [
+        12975,
+        12980
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/orchestration.mjs",
+      "symbol": "priorHistoryStatus",
+      "definition": "^export function priorHistoryStatus\\(",
+      "lines": [
+        262,
+        275
+      ]
+    }
   ],
   "writers": [
-    { "repo": "repo", "pattern": "task\\.status = \"done\"", "label": "the task's done status" }
+    {
+      "repo": "repo",
+      "pattern": "task\\.status = \"done\"",
+      "label": "the task's done status"
+    }
   ],
   "excluded_writers": [
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "text": "      task.status = \"done\";", "reason": "closeTask's gate closure (a task closed by the wave gate or resolve_task in another task's favour), not an attestation closure" },
-    { "repo": "repo", "path": "plugins/spec-workflow/review-tracker/server/impl.mjs", "text": "    task.status = \"done\";", "reason": "resolve_task accepted: the operator's ruling closes the task, outside the attestation path this rule observes" }
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "text": "      task.status = \"done\";",
+      "reason": "closeTask's gate closure (a task closed by the wave gate or resolve_task in another task's favour), not an attestation closure"
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "text": "    task.status = \"done\";",
+      "reason": "resolve_task accepted: the operator's ruling closes the task, outside the attestation path this rule observes"
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "text": "        task.status = \"done\";",
+      "reason": "applyPlanHoldAnswer's two closures, an accepted plan hold, which this model does not have: the first closes only where record_lane_attest found the task closable, and a held lane is refused a reproduction that no merge runs; the second (hold_policy rule 2) is not taken while a verified reproduction, one taken over under review included, has no credited pass on the lane's head: answerHoldByPolicy names it in hold.unsafe, which gives rule 3"
+    }
   ]
 }

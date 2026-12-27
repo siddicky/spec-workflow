@@ -1,0 +1,36 @@
+--- a/.claude/specs/monotonic-gate-convergence.conformance/KI-20/driver.mjs
++++ b/.claude/specs/monotonic-gate-convergence.conformance/KI-20/driver.mjs
+@@ -118,6 +118,7 @@
+     misses: lane?.attest?.flag_misses ?? 0,
+     lastUnanswered: Boolean(recorded?.unanswered_flags?.length),
+     reviewRule: Boolean(task.review_rule),
++    repeatMiss: (lane?.history ?? []).some((h) => h.attest && h.unanswered_flags?.length > 0),
+   };
+ }
+ 
+@@ -147,6 +148,13 @@
+   };
+ 
+   const attest = async ({ v, a, note, priorFixed, assignments }) => {
++    const answeredBefore = priorFixed ? findings : [];
++    const convergesBefore = findings.every((f) => answeredBefore.includes(f)) && (note || findings.length > 0);
++    if (view().laneStatus === "attesting") {
++      try { await drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE }); throw new Error("not refused"); } catch (err) { if (!(err instanceof ToolError)) throw err; }
++      emit({ action: "Record", inputs: { v, a, converges: convergesBefore }, state: view(), refused: true });
++      emit({ action: "FirstMiss", inputs: { v }, state: view(), refused: true });
++    }
+     let assigned;
+     for (let n = 0; n < assignments; n++) assigned = await assignAttest();
+     if (!assigned) return;
+@@ -163,7 +171,10 @@
+     const isFirstMiss = before.flagged && a === "NONE" && before.misses === 0;
+     const converges = findings.every((finding) => answeredFixed.includes(finding)) && (note || findings.length > 0);
+     const [action, inputs] = isFirstMiss ? ["FirstMiss", { v }] : ["Record", { v, a, converges }];
+-    const recorded = await step(action, inputs, () => drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE }));
++    const recorded = await drive.call("record_lane_attest", { ...onBuild, lane_id: FIRST_LANE });
++    if (recorded.needs_reattest) emit({ action: "Record", inputs: { v, a, converges }, state: before, refused: true });
++    else if (a === "NONE") emit({ action: "FirstMiss", inputs: { v }, state: before, refused: true });
++    emit({ action, inputs, state: view() });
+     if (recorded && action === "Record") findings = [...findings, `${FIRST_LANE}#${iterations}`];
+   };
+ 

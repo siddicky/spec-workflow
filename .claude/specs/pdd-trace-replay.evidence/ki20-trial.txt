@@ -1,0 +1,8 @@
+KI-20 driver trial on the real tracker code at ad486756 (Mac host, one process), 2026-12-25.
+One real build with one real iteration is made first; every run restores the saved state files and goes on with real calls.
+flagged: prefix 5071 ms; 66 runs, mean 556 ms, max 1547
+plain: prefix 5038 ms; 6 runs, mean 364 ms, max 433
+
+Judged by the generated trace check, committed model (review_rule) and corrected model (always):
+old 72 runs 60 different 1042 ms rejected 6 [[16,{"ok":false,"line":7}],[17,{"ok":false,"line":7}],[34,{"ok":false,"line":7}]]
+always 72 runs 60 different 712 ms rejected 0 []

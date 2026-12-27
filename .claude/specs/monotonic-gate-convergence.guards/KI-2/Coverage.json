@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "144cb99f46de8201fc7c3b0e0b13315a5844dc0e"
+      "synced": "05f1050566acf267f1ba986904c46835e3984836"
     }
   },
   "items": [
@@ -92,8 +92,8 @@
       "symbol": "settleCapped",
       "definition": "^  function settleCapped\\(gs, wave\\) \\{$",
       "lines": [
-        8463,
-        8472
+        10868,
+        10877
       ]
     },
     {
@@ -102,8 +102,8 @@
       "symbol": "link_duplicate refusals",
       "definition": "^    if \\(f\\.merged_into\\) throw new ToolError\\(",
       "lines": [
-        4826,
-        4828
+        5504,
+        5506
       ]
     },
     {
@@ -112,8 +112,8 @@
       "symbol": "gate verdict",
       "definition": "^    out\\.gate = out\\.reasons\\.length === 0 \\? \\\"OPEN\\\" : \\\"HELD\\\";$",
       "lines": [
-        960,
-        960
+        965,
+        965
       ]
     },
     {
@@ -122,8 +122,8 @@
       "symbol": "gateHolds unadjudicated",
       "definition": "^  const unadjudicated = mustFix\\.filter\\(\\(d\\) => d\\.disposition === null\\);$",
       "lines": [
-        566,
-        566
+        572,
+        572
       ]
     },
     {
@@ -132,8 +132,8 @@
       "symbol": "gate unadjudicated hold",
       "definition": "^  if \\(h\\.unadjudicated\\.length\\) \\{$",
       "lines": [
-        828,
-        835
+        833,
+        840
       ]
     }
   ],
@@ -147,21 +147,9 @@
   "excluded_writers": [
     {
       "repo": "repo",
-      "path": "plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs",
-      "text": "  f.capped_settled = { cycle: 2, reason: \"fix_lock\", settled_report_keys: [planKey(2, \"L1\", f.seq, \"MAJOR\")] };",
-      "reason": "test fixture: P-6.1 settles a finding by hand to set up the settled-cap case"
-    },
-    {
-      "repo": "repo",
-      "path": "plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs",
-      "text": "    earlier.capped_settled = { cycle: 2, reason: \"fix_lock\", settled_report_keys: [planKey(2, \"L1\", earlier.seq, \"MAJOR\")] };",
-      "reason": "test fixture: the earlier of two hand-settled findings in the two-settlement case"
-    },
-    {
-      "repo": "repo",
-      "path": "plugins/spec-workflow/review-tracker/test/monotonic-gate-model.test.mjs",
-      "text": "    later.capped_settled = { cycle: 3, reason: \"fix_lock\", settled_report_keys: [planKey(3, \"L2\", later.seq, \"MAJOR\")] };",
-      "reason": "test fixture: the later of two hand-settled findings in the two-settlement case"
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "text": "  function testsLostByHandOver(s, handOver) {",
+      "reason": "decides only whether resolve_task refuses a hand-over that would lose a reproduction, on a copy of the run and before anything is written: it settles, caps, links and adjudicates no finding, and a hand-over it lets pass changes which task owns a finding, not its severity or its reports"
     }
   ]
 }

@@ -1,0 +1,23 @@
+KI-2 [] {
+  init: 'Init',
+  next: 'Next',
+  actions: [ 'NewFinding', 'ReReport', 'Link', 'WaveGate', 'NextCycle' ],
+  idle: [ 'Done' ]
+} vars findings,reports,seq,cycle,gated,intoSettled,settledOut rule reads findings,reports,seq
+KI-14 [] {
+  init: 'Init',
+  next: 'Next',
+  actions: [ 'Iterate', 'Record' ],
+  idle: [ 'Done' ]
+} vars iter,laneStatus,taskStatus,verified,credit,notesHeld rule reads taskStatus,verified,credit
+KI-20 [] {
+  init: 'Init',
+  next: 'Next',
+  actions: [ 'Iterate', 'AssignAttest', 'FirstMiss', 'Record' ],
+  idle: [ 'Done' ]
+} vars iter,laneStatus,taskStatus,flagged,assigned,misses,needsReattest,reviewRule,lastUnanswered,repeatMiss rule reads taskStatus,lastUnanswered
+old model {"ms":752,"actions":["Iterate","AssignAttest","FirstMiss","Record"],"idle":["Done"],"runs":[{"ok":false,"line":7},{"ok":false,"line":3},{"ok":false,"line":5},{"ok":false,"line":7},{"ok":false,"line":4},{"ok":false,"line":1}]}
+new model {"ms":665,"actions":["Iterate","AssignAttest","FirstMiss","Record"],"idle":["Done"],"runs":[{"ok":true},{"ok":false,"line":3},{"ok":false,"line":5},{"ok":true},{"ok":false,"line":4},{"ok":false,"line":1}]}
+400 runs {"ms":1077}
+KI-2 {"ms":637,"actions":["NewFinding","ReReport","Link","WaveGate","NextCycle"],"idle":["Done"],"runs":[{"ok":true},{"ok":false,"line":8}]}
+KI-2 x150 {"ms":1270}

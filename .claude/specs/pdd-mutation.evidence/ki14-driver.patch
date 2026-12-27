@@ -1,0 +1,41 @@
+--- a/.claude/specs/monotonic-gate-convergence.conformance/KI-14/driver.mjs
++++ b/.claude/specs/monotonic-gate-convergence.conformance/KI-14/driver.mjs
+@@ -158,10 +158,10 @@
+ }
+ 
+ /** `earlier` is what the driver did to the build before: the lane it works in, its iterations, its reviews since the last FIXED and the last answer. */
+-function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, findings: [], lastReview: null }) {
+-  let { lane, iterations, findings, lastReview } = earlier;
++function stepsOf(tracker, build, emit, earlier = { lane: null, iterations: 0, findings: [], lastReview: null, notesHeld: false }) {
++  let { lane, iterations, findings, lastReview, notesHeld } = earlier;
+   const { drive, helpers, ToolError } = tracker;
+-  const view = () => readView(tracker, build);
++  const view = () => ({ ...readView(tracker, build), notesHeld });
+   const onBuild = { run_id: build.run_id };
+ 
+   const step = async (action, inputs, call) => {
+@@ -197,7 +197,14 @@
+       const { output_file } = await drive.call("assign_lane_attest", { ...onBuild, lane_id: lane });
+       lastReview = { v, block, answered: answersEarlier ? findings : [] };
+       helpers.write(output_file, writeAnswer(TASK, { ...lastReview, name: `review_${iterations}` }));
+-      const recorded = await record();
++      const was = view();
++      const all = findings.every((f) => lastReview.answered.includes(f));
++      answerReproductions(tracker, BLOCKS[lastReview.block].container ?? PASS);
++      const recorded = await drive.call("record_lane_attest", { ...onBuild, lane_id: lane });
++      const now = view();
++      const entry = helpers.read(build.state_file).lanes.find((l) => l.id === lane).history.findLast((h) => h.attest);
++      if (v === "PARTIAL" && entry.attest === "PARTIAL" && entry.repros?.filed?.length && !entry.repros?.stored?.length && all && !was.unsettled && was.verified && was.credit !== "pass" && now.taskStatus === "open") notesHeld = true;
++      emit({ action: "Record", inputs: recordInputs(lastReview), state: view() });
+       if (recorded) findings = recorded.stance === "FIXED" ? [] : [...findings, `${lane}#${iterations}`];
+     },
+     takeOver: () => step("TakeOver", {}, () => drive.call("resolve_task", {
+@@ -228,7 +235,7 @@
+     }
+   };
+ 
+-  return { view, takeAll, askTooEarlyOrTooLate, soFar: () => ({ lane, iterations, findings, lastReview }) };
++  return { view, takeAll, askTooEarlyOrTooLate, soFar: () => ({ lane, iterations, findings, lastReview, notesHeld }) };
+ }
+ 
+ /** Leaves the other task without a lane at work and with a reproduction that the container confirmed on its own head. */

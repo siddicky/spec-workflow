@@ -63,6 +63,15 @@ const FLAGS = [
   "changed-from",
   // the reference oracle counterexamples kept for the task ({"counterexamples": [{ac, path, sha256, text, seed}]})
   "counterexamples-file",
+  // the wrong answers the lane's checks must reject ({"dir", "twins": [{pin, ac, wrong_answer, cmd, files}]}), run by twin-run.mjs
+  // on the committed head once every check passed; their rows are result.json's "twins"
+  "twins-file",
+  // the small changes of the task's code that the lane's checks must notice ({"base", "claims_file", "confirmed"}), run by
+  // mutation-run.mjs on the committed head once every check passed and every twin was rejected; result.json's "mutation"
+  "mutation-file",
+  // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
+  // passes_with after the executor, and to fail with fails_with before it unless a recorded try already saw that (failed_before)
+  "review-rule-file",
 ];
 
 export class InfraError extends Error {}
@@ -348,16 +357,18 @@ const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 // nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
 // is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
-export function nodeReportEnv(env, cmd) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
+// With `keepIn` (a path that does not exist yet) the report is written there and kept; the other options are nodeReportFlags's.
+export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}) {
+  if (keepIn) fs.mkdirSync(keepIn);
+  const dir = keepIn ?? fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
   const original = env.NODE_OPTIONS;
-  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original);
+  const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original, reportOptions);
   for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const out = { ...env, NODE_OPTIONS: [original, plan.flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
   const collect = () => {
     let text = null;
     try { text = fs.readFileSync(plan.report, "utf8") || null; } catch {}
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (!keepIn) fs.rmSync(dir, { recursive: true, force: true });
     return text;
   };
   return { env: out, collect };
@@ -371,8 +382,8 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     extraEnv = { ...extraEnv, SR_REPO: repo[1] };
   }
   if (nodeReport) {
-    // a reproduction: also ask Node for its machine-readable report, returned as `report` (null when there is none)
-    const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd);
+    // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
+    const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
       const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
       return { ...run, report: report.collect() };
@@ -1189,6 +1200,24 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
 
 // ---- lane iteration
 
+const TWIN_PIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+function readTwinsFile(file) {
+  if (!file) return null;
+  const j = readJson(path.resolve(file), "twins file");
+  const isTwin = (t) => TWIN_PIN.test(t?.pin) && typeof t.cmd === "string" && t.cmd && Array.isArray(t.files) && t.files.every((f) => typeof f === "string" && f);
+  if (typeof j?.dir !== "string" || !j.dir || !Array.isArray(j.twins) || !j.twins.every(isTwin))
+    throw new InfraError(`twins file ${file}: want {"dir", "twins": [{"pin","ac","cmd","files"}]}`);
+  return { dir: path.resolve(j.dir), twins: j.twins };
+}
+
+function readMutationFile(file) {
+  if (!file) return null;
+  const j = readJson(path.resolve(file), "mutation file");
+  if (typeof j?.base !== "string" || !j.base || !["string", "undefined"].includes(typeof j.claims_file) || !Array.isArray(j.confirmed ?? []))
+    throw new InfraError(`mutation file ${file}: want {"base", "claims_file", "confirmed": []}`);
+  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [] };
+}
+
 function readSetup(file) {
   if (!file) return [];
   const cmds = readJson(path.resolve(file), "setup file");
@@ -1518,6 +1547,8 @@ async function laneIter(flags, outDir, partial) {
   }
   const setup = readSetup(flags["setup-file"]);
   const secretFiles = readSecretFiles(flags["secret-files-file"]);
+  const twinPlan = readTwinsFile(flags["twins-file"]);
+  const mutationPlan = readMutationFile(flags["mutation-file"]);
   if (!override && !fs.existsSync(executor)) throw new InfraError(`executor ${executor} does not exist`);
   let prompt;
   try {
@@ -1545,6 +1576,27 @@ async function laneIter(flags, outDir, partial) {
   const base_sha = (partial.base_sha = headSha(wt));
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
+
+  const twinRows = async (allPassed, runOptions) => {
+    if (!twinPlan || !allPassed) return {};
+    const { runTwins } = await import("./twin-run.mjs");
+    return { twins: await runTwins({ ...runOptions, ...twinPlan }) };
+  };
+  const mutationResult = async (allNoticed, runOptions) => {
+    if (!mutationPlan || !allNoticed) return {};
+    const { readClaims, runMutations } = await import("./mutation-run.mjs");
+    const { claimsFile, ...plan } = mutationPlan;
+    const { claims, problem } = readClaims(claimsFile);
+    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch) });
+    return { mutation: { ...mutation, ...(problem && { claims_problem: problem }) } };
+  };
+  const wrongCodeRows = async (allPassed, revision, extraEnv) => {
+    const runOptions = { repo, worktree: wt, headSha: revision, checks, setup, secretFiles, pathEnv, extraEnv, testGlobs,
+      outDir, checkTimeoutSec: checkTimeout, setupTimeoutSec: setupTimeout };
+    const twins = await twinRows(allPassed, runOptions);
+    const allRejected = (twins.twins ?? []).every(({ outcome }) => outcome === "rejected");
+    return { ...twins, ...await mutationResult(allPassed && allRejected, runOptions) };
+  };
 
   if (flags["checks-only"]) {
     // rerun_lane_checks: nothing but setup and the plan checks, on the head the spoiled iteration left
@@ -1578,7 +1630,8 @@ async function laneIter(flags, outDir, partial) {
       }
       rows.push(row);
     }
-    return { iter, checks_only: true, head_sha: base_sha, setup: setupRows, checks: rows, all_passed: rows.every(checkPassed) };
+    const all_passed = rows.every(checkPassed);
+    return { iter, checks_only: true, head_sha: base_sha, setup: setupRows, checks: rows, all_passed, ...await wrongCodeRows(all_passed, base_sha, headCheckEnv) };
   }
 
   // a conflict lane whose tree still holds markers, or whose setup is still owed, runs its setup after the executor
@@ -1635,12 +1688,14 @@ async function laneIter(flags, outDir, partial) {
   if (reviewRule && !conflict) {
     const check = checks.find((entry) => entry.cmd === reviewRule.command);
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
-    const log = path.join(outDir, "agreed-baseline.log");
-    const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
-    const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
-    partial.review_baseline = row;
-    if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
-      throw new InfraError("agreed check did not fail on the pre-executor head with the agreed observation");
+    if (reviewRule.failed_before !== true) {
+      const log = path.join(outDir, "agreed-baseline.log");
+      const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+      const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
+      partial.review_baseline = { cmd: check.cmd, ...row };
+      if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
+        throw new InfraError("agreed check did not fail on the pre-executor head with the agreed observation");
+      }
     }
   }
   // Baseline: the lane's checks on the code as it was before the executor touched it. A check that
@@ -1789,6 +1844,9 @@ async function laneIter(flags, outDir, partial) {
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
   if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge }));
   const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
+  // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
+  // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
+  const all_passed = results.filter((row) => !(row.repro && row.blocked)).every(checkPassed) && !counterexampleFailures.length;
   return {
     iter,
     executor_started_at: executorStartedAt,
@@ -1807,9 +1865,8 @@ async function laneIter(flags, outDir, partial) {
     ...(partial.counterexamples_restored && { counterexamples_restored: partial.counterexamples_restored }),
     ...(counterexamples.length && { counterexample_failures: counterexampleFailures }),
     checks: results,
-    // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
-    // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
-    all_passed: results.filter((row) => !(row.repro && row.blocked)).every(checkPassed) && !counterexampleFailures.length,
+    all_passed,
+    ...await wrongCodeRows(all_passed, head_sha, headCheckEnv),
     ...facts,
     qa_dir: qaDir ?? null,
   };
