@@ -25,7 +25,11 @@ const edges = new Map(); // "entity event" -> [transition]
 const evidence = new Map(); // id -> test function | null
 const observers = new Set();
 
+const registered = new Set();
+// Registering the same table again changes nothing (a module can be loaded twice under two URLs).
 export function registerMachine({ STATES = {}, TRANSITIONS = [], EVIDENCE = {} }) {
+  if (registered.has(STATES)) return;
+  registered.add(STATES);
   for (const [entity, def] of Object.entries(STATES)) {
     if (states.has(entity)) throw new Error(`machine ${entity} is registered twice`);
     states.set(entity, def);

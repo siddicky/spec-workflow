@@ -45,6 +45,9 @@ import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evide
 import { gitReportedPath, parseReferenceOracleSection, validateReferenceOracles } from "./reference-oracle.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
+import { create, fire, registerMachine } from "../machine/machine.mjs";
+import * as TABLE from "../machine/table.mjs";
+registerMachine(TABLE);
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -1473,7 +1476,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       attest_only: local.length === 0,
       ...(referenceFor ? { reference_for: referenceFor } : {}),
       ...(aliases ? { repo: s.repo ?? null } : {}),
-      status: "pending",
+      status: create("task", "created"),
       source: "plan",
       history: [],
     };
@@ -3206,6 +3209,7 @@ export function registerImplTools(tools, H) {
         if (supersede) s.remote_incidents.splice(prior, 1);
         if (prior < 0 || supersede) {
           const capped = changes && changes.length > MAX_STORED_CHANGES;
+          create("remote_incident", classification === "external_movement" ? "observed_elsewhere" : "observed");
           s.remote_incidents.push({
             id: key, repo: id, remote, before: asSnapRef(tf, was) ?? null, after: now ?? null,
             changes: capped ? changes.slice(0, MAX_STORED_CHANGES) : changes,
@@ -3238,11 +3242,11 @@ export function registerImplTools(tools, H) {
         if (gate.status === "closed" && !String(gate.close_reason ?? "").startsWith(`implementation run ${s.run_id} closed:`)) throw new ToolError("linked gate closed independently; review recovery before resuming");
       }
       (s.closure_history ??= []).push({ outcome: s.outcome, closed_at: s.closed_at, reason: s.close_reason, recovery_evidence: params.evidence });
-      for (const incident of legacy) incident.resolution = { kind: "external_movement", evidence: params.evidence, at: H.nowIso() };
-      s.status = "open"; s.outcome = null; delete s.closed_at; delete s.close_reason;
+      for (const incident of legacy) fire("remote_incident", incident, "resolved", { write() { incident.resolution = { kind: "external_movement", evidence: params.evidence, at: H.nowIso() }; } });
+      fire("run", s, "recovered"); s.outcome = null; delete s.closed_at; delete s.close_reason;
       if (gate?.status === "closed") {
         (gate.closure_history ??= []).push({ closed_at: gate.closed_at, reason: gate.close_reason });
-        gate.status = "open"; delete gate.closed_at; delete gate.close_reason; H.saveRun(gate);
+        fire("gate_run", gate, "reopened"); delete gate.closed_at; delete gate.close_reason; H.saveRun(gate);
       }
       H.pushEvent(s, "legacy remote-ref abort recovered with attribution evidence"); H.saveRun(s); syncWorkspace(s);
       return { run_id: s.run_id, recovered: true, next: nextHints(s) };
@@ -3269,7 +3273,7 @@ export function registerImplTools(tools, H) {
         incident.restored_snapshot = snapshot;
       }
       if (incident.resolution && (incident.resolution.kind !== params.resolution || incident.resolution.evidence !== params.evidence)) throw new ToolError("incident resolution is immutable");
-      incident.resolution ??= { kind: params.resolution, evidence: params.evidence, at: H.nowIso(), retained_risk: params.resolution === "acknowledged_publication" };
+      if (!incident.resolution) fire("remote_incident", incident, "resolved", { write() { incident.resolution = { kind: params.resolution, evidence: params.evidence, at: H.nowIso(), retained_risk: params.resolution === "acknowledged_publication" }; } });
       H.pushEvent(s, `remote incident ${incident.id} resolved ${params.resolution}`); H.saveRun(s);
       return { incident, next: nextHints(s) };
     },
@@ -3768,6 +3772,7 @@ export function registerImplTools(tools, H) {
       needs_justification: "held",
       permitted: "permitted",
     };
+    const DISPOSITION_EVENT = { blocked: "found_blocking", held: "found_needing_approval", permitted: "found_permitted" };
     const CONTRACT_CHANGE_DROPS = /(?<![a-z_])(?:route_wave|assign_wave_merge|close_impl_run)(?![a-z_])/;
     const contractChangeTarget = (c) => (c.assumption ? c.assumption : c.ac && c.clause ? `${c.ac}.${c.clause}` : c.ac ? c.ac : String(c.after ?? "spec"));
     const contractChangeRefusal = (s, c) =>
@@ -3938,7 +3943,7 @@ export function registerImplTools(tools, H) {
         if (!repeat) {
           for (const c of changes) {
             if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
-              c.status = "restored";
+              fire("contract_change", c, "restored");
               mutated = true;
             }
           }
@@ -3950,7 +3955,7 @@ export function registerImplTools(tools, H) {
             disposition: "block",
             before: null,
             after: readProblem,
-            status: "blocked",
+            status: create("contract_change", "found_blocking"),
           });
           mutated = true;
         }
@@ -3962,7 +3967,7 @@ export function registerImplTools(tools, H) {
         const problemText = parsed.problems.join("; ");
         for (const c of changes) {
           if (c.status === "blocked" && c.kind === "spec_unreadable") {
-            c.status = "restored";
+            fire("contract_change", c, "restored");
             mutated = true;
           }
         }
@@ -3970,7 +3975,7 @@ export function registerImplTools(tools, H) {
         if (!repeat) {
           for (const c of changes) {
             if (c.status === "blocked" && c.kind === "spec_parse_error") {
-              c.status = "restored";
+              fire("contract_change", c, "restored");
               mutated = true;
             }
           }
@@ -3982,7 +3987,7 @@ export function registerImplTools(tools, H) {
             disposition: "block",
             before: null,
             after: problemText,
-            status: "blocked",
+            status: create("contract_change", "found_blocking"),
           });
           mutated = true;
         }
@@ -3991,7 +3996,7 @@ export function registerImplTools(tools, H) {
 
       for (const c of changes) {
         if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
-          c.status = "restored";
+          fire("contract_change", c, "restored");
           mutated = true;
         }
       }
@@ -3999,13 +4004,14 @@ export function registerImplTools(tools, H) {
       const recordClassified = (classified, same) => {
         for (const d of classified) {
           const status = DISPOSITION_STATUS[d.disposition];
+          const found = DISPOSITION_EVENT[status];
           if (d.disposition === "permitted") {
-            const entry = { id: nextChangeId(), ...d, status };
+            const entry = { id: nextChangeId(), ...d, status: create("contract_change", found) };
             changes.push(entry);
             applyContractChange(s, entry);
             mutated = true;
           } else if (!changes.some((c) => c.status === status && same(c, d))) {
-            changes.push({ id: nextChangeId(), ...d, status });
+            changes.push({ id: nextChangeId(), ...d, status: create("contract_change", found) });
             mutated = true;
           }
         }
@@ -4017,7 +4023,7 @@ export function registerImplTools(tools, H) {
         const classified = classifyContractChanges(s.contract.snapshot, parsed.contracts);
         for (const c of changes) {
           if (c.status === "blocked" && !isAssumptionChange(c) && !classified.some((d) => sameChange(c, d))) {
-            c.status = "restored";
+            fire("contract_change", c, "restored");
             mutated = true;
           }
         }
@@ -4031,7 +4037,7 @@ export function registerImplTools(tools, H) {
         if (!repeat) {
           for (const c of changes) {
             if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
-              c.status = "restored";
+              fire("contract_change", c, "restored");
               mutated = true;
             }
           }
@@ -4042,7 +4048,7 @@ export function registerImplTools(tools, H) {
             disposition: "block",
             before: null,
             after: problemText,
-            status: "blocked",
+            status: create("contract_change", "found_blocking"),
           });
           mutated = true;
         }
@@ -4050,7 +4056,7 @@ export function registerImplTools(tools, H) {
       }
       for (const c of changes) {
         if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
-          c.status = "restored";
+          fire("contract_change", c, "restored");
           mutated = true;
         }
       }
@@ -4064,7 +4070,7 @@ export function registerImplTools(tools, H) {
       const assumptionChanges = classifyAssumptionChanges(s.contract.assumptions ?? {}, registry.assumptions, s.contract.snapshot);
       for (const c of changes) {
         if (c.status === "blocked" && isAssumptionChange(c) && !assumptionChanges.some((d) => sameAssumptionChange(c, d))) {
-          c.status = "restored";
+          fire("contract_change", c, "restored");
           mutated = true;
         }
       }
@@ -4159,7 +4165,7 @@ export function registerImplTools(tools, H) {
     files: [...new Set([...declaredPaths(own), ...(from ? taskPaths(from) : [])])],
   });
   const addTask = (s, t, { from = null, own = t.step_text ?? "" } = {}) => {
-    const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...taskFields(own, from), ...t, id: `T-${++s.task_seq}` };
+    const task = { attest_only: false, local_checks: [], ac_refs: [], status: create("task", "created"), history: [], ...taskFields(own, from), ...t, id: `T-${++s.task_seq}` };
     s.tasks.push(task);
     return task;
   };
@@ -4399,7 +4405,7 @@ export function registerImplTools(tools, H) {
     const bad = s.rules === 2 ? [] : rows.filter((c) => c.property?.binding?.ok === false);
     if (!bad.length || s.pause) return;
     const reason = `bound property files differ from the approved plan (${where}): ${uniqArr(bad.flatMap((c) => c.property.binding.problems)).join("; ")}. Restore them or revise the plan, then unpause_impl_run`;
-    RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso());
+    fire("pause", s, "paused_by_binding", { write() { RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso()); } });
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
   const oracleCommand = (s, ac) => (s.acs ?? []).find((a) => a.ac === ac)?.check?.cmd ?? null;
@@ -4549,7 +4555,7 @@ export function registerImplTools(tools, H) {
   // where that went), held_by (where that is now: updated here when the holder is closed in turn)}.
   function closeTask(s, task, { kind, by = null, reason, auto = false, wave = s.wave, lane = null, gate = null, legacy = false }) {
     if (gate) {
-      task.status = "done";
+      fire("task", task, "gate_landed");
       task.gate_closed = gate;
       task.resolution = { kind, by_task: by?.id ?? null, auto: true, reason, at: H.nowIso() };
       note(task, wave, `closed without a lane: ${reason}${by ? `; landed by ${by.id} per the adjudication note` : ""}`);
@@ -4654,12 +4660,12 @@ export function registerImplTools(tools, H) {
     const to = by ? by.id : kind === "waived" ? WAIVED : RUN; // "skipped" (a 1.9.0 skip, legacy only) is held like on_base, without the claim
     const seq = legacy ? (task.resolution?.seq ?? null) : stamp(s, { kind: "resolved", task: task.id, what: `${task.id} was resolved ${kind}${by ? ` ${by.id}` : ""}` });
     if (lane) {
-      lane.status = "returned";
+      fire("lane", lane, "retired_with_task");
       lane.retired_by = `resolve_task ${kind}`;
       lane.history.push({ ts: at, retired: `task ${task.id} resolved ${kind}` });
     }
     for (const l of retire) {
-      l.status = "superseded";
+      fire("lane", l, "retired_branch");
       l.superseded_by ??= `resolve_task ${task.id} ${kind}`;
       l.superseded_task ??= task.id; // a record: the task whose closing retired this branch
     }
@@ -4711,7 +4717,7 @@ export function registerImplTools(tools, H) {
       g.ac_refs = [];
       for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via"]) delete g[k];
       const was = g.status;
-      g.status = "skipped";
+      fire("task", g, g !== task ? "closed_with_repair" : legacy ? "normalised" : auto ? "bundled" : { on_base: "claimed_on_base", waived: "waived" }[kind] ?? "handed_over");
       // a task a 1.9.0 server skipped has no record, and gets none
       if (g === task && legacy) {
         if (g.resolution) Object.assign(g.resolution, { handed, held_by: to });
@@ -4744,8 +4750,8 @@ export function registerImplTools(tools, H) {
     if (typeof s.abort_reason === "string" && s.abort_reason.startsWith("remote refs changed during the run")) {
       const id = crypto.createHash("sha256").update(s.abort_reason).digest("hex");
       s.remote_incidents ??= [];
-      if (!s.remote_incidents.some((r) => r.id === id)) s.remote_incidents.push({ id, repo: repoIds(s).find((id) => typeof id === "string" && s.abort_reason.includes(`${id}:`)) ?? repoIds(s)[0], classification: "possible_publication", legacy_abort_reason: s.abort_reason, observed_at: H.nowIso() });
-      delete s.abort_reason;
+      if (!s.remote_incidents.some((r) => r.id === id) && create("remote_incident", "imported")) s.remote_incidents.push({ id, repo: repoIds(s).find((id) => typeof id === "string" && s.abort_reason.includes(`${id}:`)) ?? repoIds(s)[0], classification: "possible_publication", legacy_abort_reason: s.abort_reason, observed_at: H.nowIso() });
+      fire("abort_flag", s, "converted", { write() { delete s.abort_reason; } });
     }
     if (s.handover >= 1) return s;
     s.seq = Math.max(s.seq ?? 0, s.resolved_seq ?? 0);
@@ -5451,7 +5457,7 @@ export function registerImplTools(tools, H) {
     name: `spec-ralph ${extra.slug}`,
     mode: "implement",
     created_at: H.nowIso(),
-    status: "open",
+    status: create("run", "created"),
     outcome: null,
     server_version: H.SERVER_VERSION,
     tracker_format: H.TRACKER_FORMAT,
@@ -6426,6 +6432,8 @@ export function registerImplTools(tools, H) {
     s.wave = waveN;
     s.cycle = waveN;
     const retrying = retry.map((l) => ({ lane_id: l.id, task_id: l.task_id, branch: l.branch, last_error: lastMergeError(s, l) }));
+    create("wave_merge", "routed", { s });
+    create("wave_gate", "unopened");
     s.waves.push({
       n: waveN,
       base_sha: base,
@@ -6799,6 +6807,8 @@ export function registerImplTools(tools, H) {
         gate: null,
         started_at: H.nowIso(),
       };
+      create("wave_merge", "routed", { s });
+      create("wave_gate", "unopened");
       s.waves.push(wave);
       H.pushEvent(s, `wave ${waveN} routed: picked ${wave.task_ids.join(", ")}`);
       H.saveRun(s);
@@ -7220,7 +7230,7 @@ export function registerImplTools(tools, H) {
         cmd: b.cmd.trim(),
         content_sha256: sha256(b.content),
         content_file: contentFile,
-        status: "proposed",
+        status: create("repro", "stored"),
         ...(monotonic && citesStakes(b) ? { cites: b.cites.slice(0, 300), cites_stakes: true } : contract && b.cites ? { cites: b.cites.slice(0, 300) } : {}),
         ...(multi(s) ? { repo: laneRepo(s, lane) } : {}),
         proposed_at: H.nowIso(),
@@ -7269,7 +7279,7 @@ export function registerImplTools(tools, H) {
       if (!rep || ["rejected", "retired", "superseded"].includes(rep.status)) continue;
       const tag = `${task.id}/${rep.id}`;
       if (x.outcome === "rejected" && !s.repro_container?.on) {
-        rep.status = "rejected";
+        fire("repro", rep, "rejected_on_host");
         rep.reject_reason = x.reason ?? "rejected";
         rep.rejected_at = H.nowIso();
         out.rejected.push({ id: rep.id, reason: rep.reject_reason });
@@ -7277,7 +7287,7 @@ export function registerImplTools(tools, H) {
         continue;
       }
       if (x.outcome === "verified" && !s.repro_container?.on) {
-        rep.status = "verified";
+        fire("repro", rep, "verified_on_host");
         rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
         out.verified.push(rep.id);
         H.pushEvent(s, `repro ${tag} verified: it fails on ${String(x.base_sha).slice(0, 10)}${x.same_commit === true ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);
@@ -7970,7 +7980,7 @@ export function registerImplTools(tools, H) {
           last_head_sha: null,
           attest: null,
           merged: false,
-          status: "interrupted", // placeholder, set to running below
+          status: create("lane", "created", { s, wave, task }), // interrupted: a placeholder, set to running below
           history: [],
         };
         s.lanes.push(lane);
@@ -8072,7 +8082,7 @@ export function registerImplTools(tools, H) {
       lane.setup_file = setupFile;
       lane.pid_file = path.join(outDir, "lane.pid");
       lane.child_pid_file = path.join(outDir, "child.pid");
-      lane.status = "running";
+      fire("lane", lane, "dispatched", { s, wave, task });
       lane.assigned_at = assignedAt;
       lane.attempt_id = dispatchId;
       lane.executor_timeout_sec = effectiveTimeout;
@@ -8082,7 +8092,7 @@ export function registerImplTools(tools, H) {
         attempt_id: dispatchId, iter: k, assigned_at: assignedAt, out_dir: outDir,
         executor_timeout_sec: effectiveTimeout, executor_timeout_reason: lane.executor_timeout_reason,
       });
-      task.status = "active";
+      fire("task", task, "assigned", { s, wave });
       // model routing (plan step 4): one decision per assignment, before the command is built. Off: nothing is recorded and the
       // settings are today's. Shadow: the decision is recorded and its `ran` is the fixed settings. Live: the command carries `ran`.
       let effortClamp = cappedFixed.clamp;
@@ -8467,8 +8477,8 @@ export function registerImplTools(tools, H) {
       if (reproOut) lane.history[lane.history.length - 1].repros = reproOut.history;
       let next;
       if (allPassed && !failing.length && emptyDiff) {
-        lane.status = "returned";
-        task.status = "returned";
+        fire("lane", lane, "iteration_empty");
+        fire("task", task, "returned_by_iteration");
         task.last_branch = lane.branch;
         const why = `empty diff: the step may already be on base; \`resolve_task ${task.id} on_base\` if so, or re-plan`;
         note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
@@ -8476,30 +8486,30 @@ export function registerImplTools(tools, H) {
       } else if (reproBlocked.length) {
         // a reproduction that cannot start here can never be shown passing by another iteration (the executor may not change
         // its command), and attesting without it would credit the fix unrun: the task goes back to routing with the reason
-        lane.status = "returned";
-        task.status = "returned";
+        fire("lane", lane, "iteration_repro_blocked");
+        fire("task", task, "returned_by_iteration");
         task.last_branch = lane.branch;
         const why = `reproduction ${reproBlocked.map((b) => b.id).join(", ")} could not start on the host (${reproBlocked[0].reason})`;
         note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
         next = `returned to routing (${why}; fix the host runtime or the reproduction's command with disposition_repro, then route the task again)`;
       } else if (allPassed && !failing.length) {
-        lane.status = "attesting";
+        fire("lane", lane, "iteration_passed", { failing });
         next = "assign_lane_attest";
       } else if (emptyDiff && lastEmpty) {
-        lane.status = "returned";
-        task.status = "returned";
+        fire("lane", lane, "iteration_empty");
+        fire("task", task, "returned_by_iteration");
         task.last_branch = lane.branch;
         const why = "the executor produced no change twice";
         note(task, s.wave, `lane ${lane.id} iterations ${r.iter - 1} and ${r.iter}: ${why}; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
         next = `returned to routing (${why}; re-plan the step, or resolve_task ${task.id} if the failing check is not this step's)`;
       } else if (lane.iterations >= s.lane_iter_cap) {
-        lane.status = "returned";
-        task.status = "returned";
+        fire("lane", lane, "iteration_capped", { s });
+        fire("task", task, "returned_by_iteration");
         task.last_branch = lane.branch;
         note(task, s.wave, `lane ${lane.id} exhausted ${s.lane_iter_cap} iterations; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
         next = "returned to routing";
       } else {
-        lane.status = "checking";
+        fire("lane", lane, "iteration_failed");
         next = "assign_lane_iteration";
       }
       H.pushEvent(s, `lane ${lane.id} iteration ${r.iter} recorded: ${failing.length ? `${failing.length} failing` : "all checks passed"} -> ${lane.status}`);
@@ -9089,7 +9099,7 @@ export function registerImplTools(tools, H) {
           allVerifiedPass && runtimeReady && carriedReady && !stored.some((r) => r.status === "verified") && stored.every(isConvergeableUnconfirmed);
         if (holdReason) {
           const closes = lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial;
-          lane.plan_hold = {
+          const plan_hold = {
             reason: holdReason,
             by: lane.attest.lane,
             head: lane.attest.snapshot,
@@ -9109,6 +9119,7 @@ export function registerImplTools(tools, H) {
                 }
               : {}),
           };
+          fire("plan_hold", lane, "opened", { write() { lane.plan_hold = plan_hold; } });
           lane.history[lane.history.length - 1].plan_hold = { reason: holdReason, would: lane.plan_hold.would };
         }
         if (notesOnly && !holdReason) {
@@ -9121,7 +9132,7 @@ export function registerImplTools(tools, H) {
         let next;
         let autoAnswer = null;
         if (holdReason) {
-          lane.status = "held";
+          fire("lane", lane, "attested_held", { hold: lane.plan_hold });
           if (holdAsks(s)) note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
           next = `answer_plan_hold ${lane.id} (operator decision${holdTimeoutHint(s)})`;
           if (!holdAsks(s)) {
@@ -9129,8 +9140,8 @@ export function registerImplTools(tools, H) {
             next = autoAnswer.next;
           }
         } else if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
-          lane.status = "done";
-          task.status = "done";
+          fire("lane", lane, "attested_done", { closes: true });
+          fire("task", task, "attested_done", { lane, closes: true });
           note(task, s.wave, notesOnly
             ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
             : unconfirmedPartial
@@ -9139,13 +9150,13 @@ export function registerImplTools(tools, H) {
           addRegressionChecks(s, task, s.wave);
           next = "done";
         } else if (lane.iterations >= s.lane_iter_cap) {
-          lane.status = "returned";
-          task.status = "returned";
+          fire("lane", lane, "attested_capped", { s });
+          fire("task", task, "attested_capped", { s, lane });
           task.last_branch = lane.branch;
           note(task, s.wave, `${lane.id} ${lane.attest.stance} at the iteration cap: ${lane.attest.evidence ?? ""}`);
           next = "returned to routing";
         } else {
-          lane.status = "checking";
+          fire("lane", lane, "attested_open");
           next = "assign_lane_iteration";
         }
         // the replan signal: reviews in a row that found defects on this task, across lanes (the event goes before the
@@ -9190,13 +9201,13 @@ export function registerImplTools(tools, H) {
           appendReproRun(rep, run);
           const reason = reproCredit(s, task, rep, target, "validate", attempt, false);
           if (!reason && run.class === "confirmed") {
-            rep.status = "verified";
+            fire("repro", rep, "confirmed");
             rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id };
           } else if (!reason && run.class === "refuted") {
-            rep.status = "rejected";
+            fire("repro", rep, "refuted");
             rep.reject_reason = "reproduction passed on the reviewed head";
           } else {
-            rep.status = "unresolved";
+            fire("repro", rep, "unclassified");
             rep.unresolved_reason = reason ?? run.reason ?? "the reproduction could not be classified";
             if (s.monotonic_gate === true) rep.unresolved_kind = reason ? "infra" : run.unresolved_kind ?? "infra";
           }
@@ -9306,7 +9317,8 @@ export function registerImplTools(tools, H) {
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
       // repro_rows: every reproduction a merge row of this manifest names, kept in run state (the worker writes only its
       // result): record_wave_merge requires a result for each, whatever the result or an edited manifest says
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, mergeRows), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      const merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, mergeRows), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      fire("wave_merge", wave, "assigned", { s, write() { wave.merge_assigned = merge_assigned; } });
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -9355,7 +9367,8 @@ export function registerImplTools(tools, H) {
       }
       (wave.verification_attempts ??= []).push({ merge: wave.merge, assignment: wave.merge_assigned, gate: wave.gate ?? null, gate_cycle: wave.gate_cycle ?? null, gate_scope: wave.gate_scope ?? null, at: H.nowIso() });
       wave.retry_gate_cycle_floor = Math.max(wave.retry_gate_cycle_floor ?? 0, wave.gate_cycle ?? 0);
-      delete wave.merge; delete wave.merge_assigned; delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot;
+      fire("wave_merge", wave, "retried", { s, write() { delete wave.merge; delete wave.merge_assigned; } });
+      fire("wave_gate", wave, "dropped", { write() { delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot; } });
       wave.verification_retry = false;
       H.pushEvent(s, `wave ${wave.n} verification retry ${wave.verification_attempts.length}`); H.saveRun(s);
       return tools.assign_wave_merge.run({ run_id: s.run_id });
@@ -9613,7 +9626,7 @@ export function registerImplTools(tools, H) {
       for (const m of r.merged ?? []) {
         const l = laneByBranch(m.branch);
         if (l) {
-          l.merged = true;
+          fire("lane_landing", l, "landed", { write() { l.merged = true; } });
           l.merge_sha = m.sha;
         }
       }
@@ -9621,9 +9634,9 @@ export function registerImplTools(tools, H) {
         const l = laneByBranch(a.branch);
         if (!l || l.merged) continue;
         if (s.tasks.some((t) => t.conflict_branch === a.branch)) {
-          l.status = "superseded";
+          fire("lane", l, "landed_by_repair");
           l.superseded_by = "conflict lane";
-        } else l.merged = true; // already contained (e.g. an empty branch)
+        } else fire("lane_landing", l, "landed", { write() { l.merged = true; } }); // already contained (e.g. an empty branch)
       }
       const referenceNotes = freezeLandedReferences(s, wave, r);
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
@@ -9777,7 +9790,7 @@ export function registerImplTools(tools, H) {
       observeRemoteRefs(s);
       const allPassed = failing.length === 0;
       const runtimeEvidence = allPassed && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, null, expected), claims) : {};
-      wave.merge = {
+      const merge = {
         ...(s.runtime ? { runtime_evidence: runtimeEvidence } : {}),
         check_contract_version: r.check_contract_version ?? 0,
         result_path: wave.merge_assigned.result_path,
@@ -9825,6 +9838,7 @@ export function registerImplTools(tools, H) {
         ...finishedField(wave.merge_assigned.result_path),
         recorded_at: H.nowIso(),
       };
+      fire("wave_merge", wave, "recorded", { s, write() { wave.merge = merge; } });
       if (multi(s)) s.integration_heads = heads;
       else s.integration_head = r.head_sha;
       H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${openRemoteHolds(s).length ? "; remote evidence held" : ""}`);
@@ -9863,15 +9877,15 @@ export function registerImplTools(tools, H) {
         wave: initialWave.n,
         started_at: H.nowIso(),
         started_ms: Date.now(),
-        status: "running",
+        status: create("merge_job", "started"),
         progress: null,
         result: null,
         error: null,
         promise: null,
       };
       job.promise = executeRecord((progress) => { job.progress = progress; }).then(
-        (res) => { job.status = "done"; job.result = res; },
-        (err) => { job.status = "error"; job.error = err; },
+        (res) => { fire("merge_job", job, "finished"); job.result = res; },
+        (err) => { fire("merge_job", job, "failed"); job.error = err; },
       );
       mergeRecordJobs.set(jobKey, job);
       return settleJob(job);
@@ -10249,7 +10263,8 @@ export function registerImplTools(tools, H) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
         if (!waiting.length && !pendingDiscoveries(s).length && !(s.review_policy === "adaptive-v1" && adaptiveEmptyWaveReason(s, wave))) {
-          wave.gate_scope = { scope: "none", why: `the wave landed nothing (integration head ${String(head).slice(0, 10)} unchanged) and no finding awaits a FIXED attestation`, sat_out: [] };
+          const gate_scope = { scope: "none", why: `the wave landed nothing (integration head ${String(head).slice(0, 10)} unchanged) and no finding awaits a FIXED attestation`, sat_out: [] };
+          fire("wave_gate", wave, "found_empty", { s, write() { wave.gate_scope = gate_scope; } });
           H.pushEvent(s, `wave ${wave.n} gate: no review (${wave.gate_scope.why})`);
           H.saveRun(s);
           return noReview({});
@@ -10431,9 +10446,11 @@ export function registerImplTools(tools, H) {
       H.saveRun(gs);
       // Mark the wave's gate cycle open only AFTER add_lane, sit-outs, and gate_routing have been persisted on gs,
       // so an interruption right after reserving auto_visual_gate_lane finishes initialization cleanly on retry.
-      wave.gate_cycle = expected;
-      wave.gate_snapshot = head;
-      wave.gate_scope = scope;
+      fire("wave_gate", wave, "opened", { s, write() {
+        wave.gate_cycle = expected;
+        wave.gate_snapshot = head;
+        wave.gate_scope = scope;
+      } });
       H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how} (${scope.scope} gate${scope.why ? `: ${scope.why}` : ""})`);
       H.saveRun(s);
       return view(gs, { how, note: "land carried_findings first; then per gate lane write its prompt from prompt_skeleton (fill every {{PLACEHOLDER}}) and assign_task with cwd=<merge_worktree> (the tracker builds the tuned companion command); spec-ralplan's review steps 1-3; then gate_status and record_wave_gate (pass finding_checks for findings with a reproducing command)" });
@@ -10559,7 +10576,8 @@ export function registerImplTools(tools, H) {
         requireRuntimeClaims(s, implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence));
       if (noReview && !s.gate_run_id) {
         // no gate cycle has ever run, so there is no finding to settle: the wave's gate is OPEN without a review
-        wave.gate = { cycle: null, status: "OPEN", no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [], recorded_at: H.nowIso() };
+        const gate = { cycle: null, status: "OPEN", no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [], recorded_at: H.nowIso() };
+        fire("wave_gate", wave, "recorded_without_review", { s, write() { wave.gate = gate; } });
         H.pushEvent(s, `wave ${wave.n} gate recorded: OPEN without a review (${wave.gate_scope.why})`);
         H.saveRun(s);
         return { wave: wave.n, gate: "OPEN", cycle: null, resume_note: boundaryResumeNote(s), no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [] };
@@ -10729,7 +10747,7 @@ export function registerImplTools(tools, H) {
             existing.step_text = `${existing.step_text || existing.title}${added}`;
           }
           if (existing.status !== "done") continue; // reopened by another of its findings in this call
-          existing.status = "returned";
+          fire("task", existing, "gate_reopened");
           delete existing.resolution; // an auto-close the gate now contradicts
           delete existing.gate_closed;
           giveFinding(s, id, existing); // it is the owner already; said through the one place that keeps it to one
@@ -10756,7 +10774,8 @@ export function registerImplTools(tools, H) {
       }
       const scheduledBefore = (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id);
       const recordedDiscretionary = [...scheduledBefore, ...discretionary];
-      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, ...(cappedSettled ? { capped_settled: cappedSettled } : {}), unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
+      const gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, ...(cappedSettled ? { capped_settled: cappedSettled } : {}), unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
+      fire("wave_gate", wave, g.gate === "OPEN" ? "recorded_open" : "recorded_held", { s, verdict: g.gate, write() { wave.gate = gate; } });
       H.pushEvent(s, `wave ${wave.n} gate recorded: ${g.gate}${noReview ? ` without a review (standing verdict of cycle ${gs.cycle})` : ""}${newTasks.length ? `, ${newTasks.length} new task(s)` : ""}${autoClosed.length ? `, closed ${autoClosed.join(", ")} (landed)` : ""}`);
       H.saveRun(s);
       return {
@@ -11362,7 +11381,7 @@ export function registerImplTools(tools, H) {
           return { run_id: s.run_id, paused: Boolean(s.pause), skipped: `lane ${params.plan_hold_lane} is no longer held for the operator (hold_policy ${holdPolicyOf(s)}, lane ${held?.status ?? "unknown"})`, next: nextWithPause(s) };
       }
       if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: nextWithPause(s) };
-      RT.setPause(s, params.reason.trim(), "operator", H.nowIso());
+      fire("pause", s, "paused", { write() { RT.setPause(s, params.reason.trim(), "operator", H.nowIso()); } });
       // the lane a plan-hold pause waits on, so set_hold_policy can lift it whatever its reason says
       if (params.plan_hold_lane !== undefined) s.pause.plan_hold_lane = params.plan_hold_lane;
       H.pushEvent(s, `run paused: ${params.reason.trim()}`);
@@ -11379,7 +11398,8 @@ export function registerImplTools(tools, H) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       if (!s.pause) return { run_id: s.run_id, paused: false, already: true, next: nextWithPause(s) };
-      const window = RT.clearPause(s, H.nowIso());
+      let window;
+      fire("pause", s, "unpaused", { write() { window = RT.clearPause(s, H.nowIso()); } });
       const minutes = Math.round((Date.parse(window.until) - Date.parse(window.since)) / 600) / 100;
       H.pushEvent(s, `run unpaused after ${minutes} min (paused since ${window.since}${window.reason ? `: ${window.reason}` : ""})`);
       H.saveRun(s);
@@ -11439,7 +11459,8 @@ export function registerImplTools(tools, H) {
       let unpaused = false;
       const holdPause = s.pause?.plan_hold_lane ?? /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "")?.[1] ?? null;
       if (holdPause && (params.hold_policy === "ask_timeout" || (!holdAsks(s) && !s.lanes.some((l) => l.status === "held")))) {
-        const window = RT.clearPause(s, H.nowIso());
+        let window;
+        fire("pause", s, "unpaused_by_policy", { write() { window = RT.clearPause(s, H.nowIso()); } });
         H.pushEvent(s, `run unpaused by set_hold_policy ${params.hold_policy} (paused for: ${window.reason})`);
         unpaused = true;
       }
@@ -11810,7 +11831,7 @@ export function registerImplTools(tools, H) {
         const was = l0.status;
         const attestIssue = was === "attesting" ? divergentLaneIssue(s0, l0) : null;
         const resetIssue = doneStaleIssue ?? attestIssue;
-        l0.status = "returned";
+        fire("lane", l0, doneStaleIssue ? "unlanded" : "reset_idle");
         l0.retired_by = resetIssue?.kind === "ancestry"
           ? "reset_lane (ancestry)"
           : (resetIssue?.kind === "stale_facts" || resetIssue?.kind === "stale_attest")
@@ -11826,7 +11847,7 @@ export function registerImplTools(tools, H) {
           if (acceptedAt) {
             for (const rep of task.repros ?? []) {
               if (rep.status === "retired" && rep.retirement?.decision_ref === "resolve_task accepted" && rep.retirement.at === acceptedAt && rep.retirement.prior_status) {
-                rep.status = rep.retirement.prior_status;
+                fire("repro", rep, "reinstated", { to: rep.retirement.prior_status });
                 delete rep.retirement;
               }
             }
@@ -11834,7 +11855,7 @@ export function registerImplTools(tools, H) {
               task.repro_notes = task.repro_notes.filter((n) => n.filed_at !== acceptedAt || !n.from_repro);
             }
           }
-          task.status = "returned";
+          fire("task", task, doneStaleIssue ? "unlanded" : "reset");
           task.last_branch = l0.branch;
           if (task.resolution?.kind === "accepted") delete task.resolution;
         }
@@ -11842,7 +11863,7 @@ export function registerImplTools(tools, H) {
         // wave cannot record a stale manifest that still includes this returned lane.
         const cw = curWave(s0);
         if (doneStaleIssue && cw && !cw.merge && cw.merge_assigned) {
-          delete cw.merge_assigned;
+          fire("wave_merge", cw, "unassigned", { write() { delete cw.merge_assigned; } });
         }
         note(task, s0.wave, `lane ${l0.id} reset while ${was}: returned to routing`);
         H.pushEvent(s0, `lane ${l0.id} reset while ${was}: lane and task ${task.id} returned to routing`);
@@ -11856,7 +11877,7 @@ export function registerImplTools(tools, H) {
       const killed = await killRecs([readRec(l0.pid_file), readRec(l0.child_pid_file)].filter(Boolean));
       const s = loadImpl(params.run_id); // reload: state may have moved during the wait
       const lane = laneOf(s, params.lane_id);
-      lane.status = "interrupted";
+      fire("lane", lane, "reset");
       for (const f of [lane.pid_file, lane.child_pid_file]) {
         try {
           fs.rmSync(f);
@@ -11930,7 +11951,7 @@ export function registerImplTools(tools, H) {
       }
       repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref,
         ...(successor ? { successor_id: successor.id } : {}), at: H.nowIso() };
-      repro.status = successor ? "superseded" : "retired";
+      fire("repro", repro, successor ? "succeeded" : "retired");
       stamp(s, { kind: "repro_retired", task: task.id, what: `${task.id}/${repro.id} reproduction ${repro.status}` });
       note(task, s.wave, `reproduction ${repro.id} ${repro.status}: ${params.reason} (${params.decision_ref})`);
       H.saveRun(s);
@@ -12048,8 +12069,8 @@ export function registerImplTools(tools, H) {
     const decision = { reason, decision_ref, at };
     const who = auto ? `hold_policy ${auto.policy} (rule ${auto.rule})` : "the operator";
     const toReturned = () => {
-      lane.status = "returned";
-      task.status = "returned";
+      fire("lane", lane, "hold_returned");
+      fire("task", task, "hold_returned");
       task.last_branch = lane.branch;
     };
     let closed = null;
@@ -12057,24 +12078,24 @@ export function registerImplTools(tools, H) {
     if (answer === "back_to_plan") {
       (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
       if (lane.iterations >= s.lane_iter_cap) toReturned();
-      else lane.status = "checking";
+      else fire("lane", lane, "hold_continued");
       noteText = `${lane.id} sent back to the plan by ${who}: ${reason} (${decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
     } else if (answer === "accept_deviation") {
       (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
       if (hold.would === "done") {
         closed = writeHeldClose(s, lane, task, hold);
-        lane.status = "done";
-        task.status = "done";
+        fire("lane", lane, "hold_closed", { hold });
+        fire("task", task, "hold_closed", { hold });
         addRegressionChecks(s, task, s.wave);
       } else if (auto?.rule === 2) {
         // hold_policy rule 2 closes the task whatever the verdict (PARTIAL, NOT-FIXED): the attester rated every remaining
         // finding FAILS-CLOSED, so each is filed as a note (a known issue, never a check) and the task is done. No
         // regression check is added: its finding may still reproduce, and a failing merge check would stop the build.
         closed = closeHeldByRule(lane, task, hold, auto.known_issue);
-        lane.status = "done";
-        task.status = "done";
+        fire("lane", lane, "hold_closed_by_rule", { rule: auto.rule });
+        fire("task", task, "hold_closed_by_rule", { rule: auto.rule });
       } else if (hold.would === "returned") toReturned();
-      else lane.status = "checking";
+      else fire("lane", lane, "hold_continued");
       noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})${hold.would === "done" ? "" : `, task done on the ${hold.stance} verdict`}` : ""}`;
     } else {
       toReturned();
@@ -12083,7 +12104,7 @@ export function registerImplTools(tools, H) {
     lane.history.push({ plan_hold_answer: answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status,
       ...(auto ? { by: `hold_policy ${auto.policy}`, rule: auto.rule, severity: hold.severity ?? null, ...(auto.known_issue ? { known_issue: auto.known_issue } : {}) } : {}) });
     note(task, s.wave, noteText);
-    delete lane.plan_hold;
+    fire("plan_hold", lane, "answered", { write() { delete lane.plan_hold; } });
     H.pushEvent(s, `lane ${lane.id} plan hold answered ${answer} by ${who} -> ${lane.status}`);
     const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
     return {
@@ -12189,7 +12210,7 @@ export function registerImplTools(tools, H) {
       if (!change) throw new ToolError(`unknown contract change ${params.change_id}`);
       if (change.status !== "held") throw new ToolError(`contract change ${change.id} is ${change.status}, not held`);
       const at = H.nowIso();
-      change.status = "approved";
+      fire("contract_change", change, "approved");
       change.reason = params.reason.trim();
       change.decision_ref = params.decision_ref.trim();
       change.at = at;
@@ -12468,10 +12489,10 @@ export function registerImplTools(tools, H) {
     }
 
     const at = H.nowIso();
-    lane.status = "done";
+    fire("lane", lane, "accepted");
     lane.accepted = true;
     lane.accepted_head = lane.last_head_sha;
-    task.status = "done";
+    fire("task", task, "accepted");
     const seq = stamp(s, { kind: "task_resolved", task: task.id, what: `${task.id} was accepted by the operator at ${lane.last_head_sha.slice(0, 10)}` });
     task.resolution = { kind: ACCEPTED, reason, at, seq, head_sha: lane.last_head_sha, lane: lane.id };
     task.history.push({ ts: at, wave: s.wave, ...task.resolution });
@@ -12479,7 +12500,7 @@ export function registerImplTools(tools, H) {
     const notes = [];
     for (const rep of converting) {
       rep.retirement = { prior_status: rep.status, reason: `accepted: ${reason}`, decision_ref: "resolve_task accepted", at };
-      rep.status = "retired";
+      fire("repro", rep, "retired_by_acceptance");
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       const entry = {
@@ -12848,7 +12869,7 @@ export function registerImplTools(tools, H) {
       let killed = 0;
       if (params.outcome === "aborted") killed = await killRecs(s0.lanes.filter((l) => l.status === "running").flatMap((l) => [readRec(l.pid_file), readRec(l.child_pid_file)]).filter(Boolean));
       const s = loadImpl(params.run_id);
-      for (const l of s.lanes) if (l.status === "running" || l.status === "checking" || l.status === "attesting") l.status = "interrupted";
+      for (const l of s.lanes) if (l.status === "running" || l.status === "checking" || l.status === "attesting") fire("lane", l, "run_closed");
       if (s.gate_run_id) {
         try {
           await tools.close_run.run({ run_id: s.gate_run_id, force: true, reason: `implementation run ${s.run_id} closed: ${params.outcome}${params.reason ? ` (${params.reason})` : ""}` });
@@ -12859,7 +12880,7 @@ export function registerImplTools(tools, H) {
       if (params.outcome === "complete" && finalManualClaims(s).length) {
         s.final_manual_evidence = requireRuntimeClaims(s, implRuntimeTarget(s), finalManualClaims(s));
       }
-      s.status = "closed";
+      fire("run", s, { complete: "completed", wave_cap: "capped", aborted: "aborted" }[params.outcome]);
       s.outcome = params.outcome;
       s.close_reason = params.reason ?? s.abort_reason ?? null;
       if (multi(s)) s.final_heads = Object.fromEntries(repoIds(s).map((id) => [id, integrationHeadOrNull(s, id)]));
