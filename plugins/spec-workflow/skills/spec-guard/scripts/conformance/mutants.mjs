@@ -21,6 +21,7 @@ const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const RELATIVE_IMPORTS = [
   { specifier: "../../../review-tracker/server/workspace.mjs", target: path.resolve(HERE, "../../../../review-tracker/server/workspace.mjs") },
   { specifier: "./guard-maintain.mjs", target: path.resolve(HERE, "../guard-maintain.mjs") },
+  { specifier: "./mutation-results.mjs", target: path.resolve(HERE, "../mutation-results.mjs") },
   { specifier: "./replay-results.mjs", target: path.resolve(HERE, "../replay-results.mjs") },
 ];
 const IMPORTING_NODES = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration", "ImportExpression"]);

@@ -14,6 +14,11 @@
 //                                                             or on a later commit that changed nothing but .claude/specs/
 //     ; the model disagrees with the code (replay <id>)       the entry then reads not checked, whatever its attempt says
 //     ; the model was not compared with the code at this commit
+//   and then with how the changes of its model (guard-mutate.mjs) went:
+//     ; mutation: complete (<numbers>), judged at <sha12>     the model, the driver, the view and the edit as they are now, and the
+//     ; mutation: open (<numbers>), judged at <sha12>         covered files of the build's final head, are those that were judged
+//     ; mutation: not run on this version                     one of them is another
+//     ; mutation: not run                                     there is no result, or it cannot be relied on
 //   Exit 0: the report was written, or already said the same. Exit 2: refused or failed, and the report is unchanged.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -22,6 +27,7 @@ import { spawnSync } from "node:child_process";
 import { BOUNDED_MODELS_TITLE, boundedModelsSection } from "../../../review-tracker/server/evidence-report.mjs";
 import { readCoverage } from "./guard-maintain.mjs";
 import { orderAttempts, walkModel } from "./guard-record.mjs";
+import { mutationState } from "./mutation-results.mjs";
 import { conformanceFolder, digestsOf, modelAndCode, modelDigest } from "./replay-results.mjs";
 
 const USAGE = "usage: guard-report.mjs <specs dir> <slug> <tracker file>";
@@ -186,21 +192,39 @@ function currentModelDigest(modelDir) {
   return isWhole ? modelDigest(entries) : null;
 }
 
-function askReplays({ specsDir, slug, id, model, repo, modelDir }) {
+function takeDigests(options) {
   try {
-    const folder = conformanceFolder(specsDir, slug, id);
-    const digests = digestsOf({ model, modelDir, folder, repo: repo?.path, commit: repo?.finalHead });
+    return digestsOf(options);
+  } catch {
+    return null;
+  }
+}
+
+function currentGuard({ specsDir, slug, id, repos }) {
+  const modelDir = path.join(specsDir, `${slug}.guards`, id);
+  const repo = coveredRepo(modelDir, repos);
+  const model = currentModelDigest(modelDir);
+  const folder = conformanceFolder(specsDir, slug, id);
+  return { specsDir, slug, id, repo, model, digests: takeDigests({ model, modelDir, folder, repo: repo?.path, commit: repo?.finalHead }) };
+}
+
+function askReplays({ specsDir, slug, id, digests }) {
+  try {
     return modelAndCode({ specsDir, slug, id, digests });
   } catch {
     return { state: "not compared" };
   }
 }
 
-function withModelAndCode(entry, { specsDir, slug, attempt, repos }) {
-  const modelDir = path.join(specsDir, `${slug}.guards`, entry.id);
-  const repo = coveredRepo(modelDir, repos);
-  const model = currentModelDigest(modelDir);
-  const { state, id: replay, commit, runs, openClaim } = askReplays({ specsDir, slug, id: entry.id, model, repo, modelDir });
+function mutationText(guard) {
+  const { state, text, commit } = mutationState(guard);
+  if (state === "changed") return "not run on this version";
+  return commit === null ? "not run" : `${text}, judged at ${commit.slice(0, 12)}`;
+}
+
+function withModelAndCode(entry, attempt, guard) {
+  const { repo, model } = guard;
+  const { state, id: replay, commit, runs, openClaim } = askReplays(guard);
   if (state === "disagrees") return { id: entry.id, checked: false, why: DISAGREES, modelAndCode: `${DISAGREES} (replay ${replay ?? "unknown"})` };
   if (entry.checked && openClaim !== undefined) return { id: entry.id, checked: false, why: UNFINISHED_REPLAY, modelAndCode: NOT_COMPARED };
   const isOfBuild = repo !== undefined && isBuildCommit(repo, commit ?? repo.finalHead);
@@ -265,7 +289,7 @@ function headingsOf(report) {
 
 function sectionBody(entries) {
   const [, label, blank, ...lines] = boundedModelsSection(entries);
-  return [label, blank, ...lines.map((line, i) => (entries[i] ? `${line}; ${entries[i].modelAndCode}` : line))];
+  return [label, blank, ...lines.map((line, i) => (entries[i] ? `${line}; ${entries[i].modelAndCode}; mutation: ${entries[i].mutation}` : line))];
 }
 
 function withEntries(report, entries, reportFile) {
@@ -305,7 +329,8 @@ function main(args) {
   const repos = buildRepos(run);
   const entries = entryIds(evidenceDir).map((id) => {
     const attempt = readLatestAttempt(path.join(evidenceDir, id), slug, id);
-    return withModelAndCode(reportEntry(id, attempt, repos), { specsDir, slug, attempt, repos });
+    const guard = currentGuard({ specsDir, slug, id, repos });
+    return { ...withModelAndCode(reportEntry(id, attempt, repos), attempt, guard), mutation: mutationText(guard) };
   });
 
   const report = fromBytes(readInput(reportFile, "report"));

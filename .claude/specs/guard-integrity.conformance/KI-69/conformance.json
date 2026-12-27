@@ -3,7 +3,7 @@
   "guard": "guard-integrity KI-69",
   "recorder": {
     "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
-    "sha256": "fe8f3aba0375e8c1d98e49d240a801a26beb727cb237c2967238bb17ad51b10f",
+    "sha256": "fc7f86c2a2d26e81a743e74242f2940b9ddb52c10d11dea1f9c1b99c534898be",
     "commit": null
   },
   "model_dir_digest": "9512da72a716ba6d3c5e0e4eb199afaa7718312abe1ba438d8ebf55a697526be",
@@ -7714,7 +7714,7 @@
   "defects": [],
   "mutants": {
     "M1": {
-      "recorder_sha256": "e9bb78393bd950b9374fbf32a7f30426bf68ccf6e00617f3f26be3d1daa0643e",
+      "recorder_sha256": "7887e34c5a8e490b1895161e1ebd7b998e7e739732afe60e3e5d3ad951aef28b",
       "traces_run": 322,
       "trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
       "detected": true,
@@ -7724,7 +7724,7 @@
       }
     },
     "M2": {
-      "recorder_sha256": "f299f8a8a58bb936b736c414160b58bf0bbdb68421bc2e5be7964c46ab09706f",
+      "recorder_sha256": "10f907c8da55f816eb0ad22be3cf9740a5b4c63ee0cfc16ebadbaac7772bd3c0",
       "traces_run": 322,
       "trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
       "detected": true,
@@ -7734,7 +7734,7 @@
       }
     },
     "M3": {
-      "recorder_sha256": "db8b40e54bec7c099320a5e191a6d3cc7bfaa34b717c4e97160b735d570877e5",
+      "recorder_sha256": "950f2c14dd8e435aea18329ba9d0a71b4c7738dae2191ef6d826b2bdaaef6cc1",
       "traces_run": 322,
       "trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
       "detected": true,
@@ -7744,14 +7744,14 @@
       }
     },
     "M4": {
-      "recorder_sha256": "f03ef88a523e98b48c882b569468a05d55219ad43e92b57990b068901868f55a",
+      "recorder_sha256": "583c5a41d15f00d07a3b27a9c64846f05eefb5822aa8053325458edf666493d5",
       "traces_run": 322,
       "trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
       "detected": false,
       "first": null
     },
     "M5": {
-      "recorder_sha256": "5f91ed2f79bdc1513d5d0cc730e27f5bdbc59e144f4e01c2940c906e63559f1c",
+      "recorder_sha256": "6776941e1068ca7a40d7b8c815e14db731f502f61dc5f62caabc908e363aa1dd",
       "traces_run": 322,
       "trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
       "detected": true,
@@ -7761,7 +7761,7 @@
       }
     },
     "M6": {
-      "recorder_sha256": "583b7548d7befc62af2387de582f35b80cc778fc746b05a75f57ea91ac9d1582",
+      "recorder_sha256": "0bc49c3b7ac68769a7d05ebf1d67219a1d251da87dfda196393569f11a220c6d",
       "traces_run": 322,
       "trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
       "detected": true,
@@ -7781,14 +7781,14 @@
     }
   },
   "result": "conforms",
-  "verdict": "conformance tested: 322 traces, 1332/1332 transitions, 0 discrepancies at fe8f3aba0375",
+  "verdict": "conformance tested: 322 traces, 1332/1332 transitions, 0 discrepancies at fc7f86c2a2d2",
   "timing": {
     "status": "measured",
-    "total_ms": 44987,
-    "per_trace_mean_ms": 556,
-    "per_trace_max_ms": 814,
-    "unpaused_total_ms": 47566,
-    "unpaused_per_trace_mean_ms": 587,
+    "total_ms": 49180,
+    "per_trace_mean_ms": 608,
+    "per_trace_max_ms": 1223,
+    "unpaused_total_ms": 51948,
+    "unpaused_per_trace_mean_ms": 641,
     "unpaused_traces": 322,
     "unpaused_crashes": 290,
     "unpaused_trace_ids_sha256": "0896a8f921c953e4003c14e84a129ca44a99d3339d500bc5669685ea2ac51e8f",
