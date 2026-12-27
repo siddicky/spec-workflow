@@ -680,6 +680,7 @@ export function installCreate(C) {
     if (sha256(fs.readFileSync(cfg.planPath, "utf8")) !== cfg.planSha) refuse("create.plan_changed_during_check", "plan changed during creation; rerun preflight");
     const problems = buildProblems(cfg, parsed, repos);
     if (problems.length) refuse("create.preflight_failed", `build preflight failed:\n- ${problems.join("\n- ")}`);
+    cfg.qualified = cfg.planSha;
   }
   // The fields every new run starts with, whatever it changes.
   const runFields = (cfg, extra) => ({
@@ -690,7 +691,7 @@ export function installCreate(C) {
     name: `spec-ralph ${extra.slug}`,
     mode: "implement",
     created_at: H.nowIso(),
-    status: create("run", "created"),
+    status: create("run", "created", { qualified: cfg.qualified, plan_sha256: cfg.planSha }),
     outcome: null,
     server_version: H.SERVER_VERSION,
     tracker_format: H.TRACKER_FORMAT,

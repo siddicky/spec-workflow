@@ -342,7 +342,7 @@ export function installTasks(C) {
     const bad = s.rules === 2 ? [] : rows.filter((c) => c.property?.binding?.ok === false);
     if (!bad.length || s.pause) return;
     const reason = `bound property files differ from the approved plan (${where}): ${uniqArr(bad.flatMap((c) => c.property.binding.problems)).join("; ")}. Restore them or revise the plan, then unpause_impl_run`;
-    fire("pause", s, "paused_by_binding", { write() { RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso()); } });
+    fire("pause", s, "paused_by_binding", { broken: bad, write() { RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso()); } });
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
   const oracleCommand = (s, ac) => (s.acs ?? []).find((a) => a.ac === ac)?.check?.cmd ?? null;
@@ -490,10 +490,10 @@ export function installTasks(C) {
   // of the closed task itself that never merged (it failed to merge, then the task was reopened) is retired too.
   // The closed task keeps a record only: resolution {kind, by_task, reason, at, seq, handed (what it held and
   // where that went), held_by (where that is now: updated here when the holder is closed in turn)}.
-  function closeTask(s, task, { kind, by = null, reason, auto = false, wave = s.wave, lane = null, gate = null, legacy = false }) {
+  function closeTask(s, task, { kind, by = null, reason, auto = false, wave = s.wave, lane = null, gate = null, legacy = false, covers = null }) {
     if (gate) {
-      fire("task", task, "gate_landed");
-      task.gate_closed = gate;
+      fire("task", task, "gate_landed", { fixed: gate.fixed });
+      task.gate_closed = { cycle: gate.cycle, snapshot: gate.snapshot };
       task.resolution = { kind, by_task: by?.id ?? null, auto: true, reason, at: H.nowIso() };
       note(task, wave, `closed without a lane: ${reason}${by ? `; landed by ${by.id} per the adjudication note` : ""}`);
       // a done task's acceptance checks run at every merge, and no merge has run these with the task done (its
@@ -597,7 +597,7 @@ export function installTasks(C) {
     const to = by ? by.id : kind === "waived" ? WAIVED : RUN; // "skipped" (a 1.9.0 skip, legacy only) is held like on_base, without the claim
     const seq = legacy ? (task.resolution?.seq ?? null) : stamp(s, { kind: "resolved", task: task.id, what: `${task.id} was resolved ${kind}${by ? ` ${by.id}` : ""}` });
     if (lane) {
-      fire("lane", lane, "retired_with_task");
+      fire("lane", lane, "retired_with_task", { reason });
       lane.retired_by = `resolve_task ${kind}`;
       lane.history.push({ ts: at, retired: `task ${task.id} resolved ${kind}` });
     }
@@ -654,7 +654,8 @@ export function installTasks(C) {
       g.ac_refs = [];
       for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via"]) delete g[k];
       const was = g.status;
-      fire("task", g, g !== task ? "closed_with_repair" : legacy ? "normalised" : auto ? "bundled" : { on_base: "claimed_on_base", waived: "waived" }[kind] ?? "handed_over");
+      fire("task", g, g !== task ? "closed_with_repair" : legacy ? "normalised" : auto ? "bundled" : { on_base: "claimed_on_base", waived: "waived" }[kind] ?? "handed_over",
+        { s, reason, by, kind, group, covers, findings: handed.findings });
       // a task a 1.9.0 server skipped has no record, and gets none
       if (g === task && legacy) {
         if (g.resolution) Object.assign(g.resolution, { handed, held_by: to });

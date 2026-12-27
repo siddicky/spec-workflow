@@ -640,7 +640,8 @@ export function installLanes(C) {
       lane.setup_file = setupFile;
       lane.pid_file = path.join(outDir, "lane.pid");
       lane.child_pid_file = path.join(outDir, "child.pid");
-      fire("lane", lane, "dispatched", { s, wave, task });
+      const executor = exe ?? process.env.SPEC_RALPH_EXECUTOR_CMD;
+      fire("lane", lane, "dispatched", { s, wave, task, executor });
       lane.assigned_at = assignedAt;
       lane.attempt_id = dispatchId;
       lane.executor_timeout_sec = effectiveTimeout;
@@ -650,7 +651,7 @@ export function installLanes(C) {
         attempt_id: dispatchId, iter: k, assigned_at: assignedAt, out_dir: outDir,
         executor_timeout_sec: effectiveTimeout, executor_timeout_reason: lane.executor_timeout_reason,
       });
-      fire("task", task, "assigned", { s, wave });
+      fire("task", task, "assigned", { s, wave, executor });
       // model routing (plan step 4): one decision per assignment, before the command is built. Off: nothing is recorded and the
       // settings are today's. Shadow: the decision is recorded and its `ran` is the fixed settings. Live: the command carries `ran`.
       let effortClamp = cappedFixed.clamp;
@@ -1034,10 +1035,11 @@ export function installLanes(C) {
       // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
       const reproOut = C.applyReproResults(s, lane, task, r);
       if (reproOut) lane.history[lane.history.length - 1].repros = reproOut.history;
+      const facts = { s, lane, task, r, failing, changed: effResult.changed_files, blocked: reproBlocked, claims, receipts: runtimeEvidence };
       let next;
       if (allPassed && !failing.length && emptyDiff) {
-        fire("lane", lane, "iteration_empty");
-        fire("task", task, "returned_by_iteration");
+        fire("lane", lane, "iteration_empty", facts);
+        fire("task", task, "returned_by_iteration", facts);
         task.last_branch = lane.branch;
         const why = `empty diff: the step may already be on base; \`resolve_task ${task.id} on_base\` if so, or re-plan`;
         C.note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
@@ -1045,30 +1047,30 @@ export function installLanes(C) {
       } else if (reproBlocked.length) {
         // a reproduction that cannot start here can never be shown passing by another iteration (the executor may not change
         // its command), and attesting without it would credit the fix unrun: the task goes back to routing with the reason
-        fire("lane", lane, "iteration_repro_blocked");
-        fire("task", task, "returned_by_iteration");
+        fire("lane", lane, "iteration_repro_blocked", facts);
+        fire("task", task, "returned_by_iteration", facts);
         task.last_branch = lane.branch;
         const why = `reproduction ${reproBlocked.map((b) => b.id).join(", ")} could not start on the host (${reproBlocked[0].reason})`;
         C.note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
         next = `returned to routing (${why}; fix the host runtime or the reproduction's command with disposition_repro, then route the task again)`;
       } else if (allPassed && !failing.length) {
-        fire("lane", lane, "iteration_passed", { failing });
+        fire("lane", lane, "iteration_passed", facts);
         next = "assign_lane_attest";
       } else if (emptyDiff && lastEmpty) {
-        fire("lane", lane, "iteration_empty");
-        fire("task", task, "returned_by_iteration");
+        fire("lane", lane, "iteration_empty", facts);
+        fire("task", task, "returned_by_iteration", facts);
         task.last_branch = lane.branch;
         const why = "the executor produced no change twice";
         C.note(task, s.wave, `lane ${lane.id} iterations ${r.iter - 1} and ${r.iter}: ${why}; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
         next = `returned to routing (${why}; re-plan the step, or resolve_task ${task.id} if the failing check is not this step's)`;
       } else if (lane.iterations >= s.lane_iter_cap) {
-        fire("lane", lane, "iteration_capped", { s });
-        fire("task", task, "returned_by_iteration");
+        fire("lane", lane, "iteration_capped", facts);
+        fire("task", task, "returned_by_iteration", facts);
         task.last_branch = lane.branch;
         C.note(task, s.wave, `lane ${lane.id} exhausted ${s.lane_iter_cap} iterations; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
         next = "returned to routing";
       } else {
-        fire("lane", lane, "iteration_failed");
+        fire("lane", lane, "iteration_failed", facts);
         next = "assign_lane_iteration";
       }
       H.pushEvent(s, `lane ${lane.id} iteration ${r.iter} recorded: ${failing.length ? `${failing.length} failing` : "all checks passed"} -> ${lane.status}`);
