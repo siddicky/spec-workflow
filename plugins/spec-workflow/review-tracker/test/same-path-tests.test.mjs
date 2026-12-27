@@ -108,11 +108,17 @@ async function proveInContainer(run, task, lane_id) {
   await proveClaims(run, { lane_id }, open.map(({ id }) => id));
 }
 
-/** A try of each named task, side by side. `work`: the files that its executor leaves. `status`: how the tracker records it. */
+/**
+ * A try of each named task. `work`: the files that its executor leaves. `status`: how the tracker records it.
+ * First tries run one after another, because parallel `git worktree add` calls in one repository can fail; later ones run side by side.
+ */
 async function tryAll(run, work, status) {
   const lanes = {};
   for (const task of Object.keys(work)) lanes[task] = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
-  await Promise.all(Object.entries(lanes).map(([task, { command }]) => D.runShellAsync(command, { SPEC_RALPH_EXECUTOR_CMD: workOn(task, work[task]) })));
+  const start = (task) => D.runShellAsync(lanes[task].command, { SPEC_RALPH_EXECUTOR_CMD: workOn(task, work[task]) });
+  const firstTries = Object.keys(lanes).filter((task) => !fs.existsSync(lanes[task].worktree));
+  for (const task of firstTries) await start(task);
+  await Promise.all(Object.keys(lanes).filter((task) => !firstTries.includes(task)).map(start));
   const tried = {};
   for (const [task, { lane_id, out_dir }] of Object.entries(lanes)) {
     if (status === "attesting") await proveInContainer(run, task, lane_id);

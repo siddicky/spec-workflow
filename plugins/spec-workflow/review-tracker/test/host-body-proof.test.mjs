@@ -175,17 +175,23 @@ async function proveInContainer(task, lane_id) {
   }
 }
 
-/** A try of each of `tasks`, side by side. Once an executor has left its work, the runners answer for `stage`. */
+/**
+ * A try of each of `tasks`. Once an executor has left its work, the runners answer for `stage`.
+ * First tries run one after another, because parallel `git worktree add` calls in one repository can fail; later ones run side by side.
+ */
 async function tryAll(stage, tasks = TASKS) {
   const lanes = {};
   for (const task of tasks) lanes[task] = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
-  await Promise.all(tasks.map((task) => {
+  const start = (task) => {
     const work = path.join(T.root, `work-${task}-${stage}`);
     write(path.join(work, "files", "src", `f${task.slice(2)}.txt`), `${lanes[task].out_dir}\n`);
     if (stage >= FIRST_TRY) write(path.join(work, "files", "src", "repair.txt"), "repaired\n");
     writeAnswers(path.join(work, "answers"), TESTS[task], stage);
     return D.runShellAsync(lanes[task].command, { SPEC_RALPH_EXECUTOR_CMD: `cp -R ${work}/files/. . && cp -R ${work}/answers/. ${ANSWERS}` });
-  }));
+  };
+  const firstTries = tasks.filter((task) => !fs.existsSync(lanes[task].worktree));
+  for (const task of firstTries) await start(task);
+  await Promise.all(tasks.filter((task) => !firstTries.includes(task)).map(start));
   const tried = {};
   for (const task of tasks) {
     const { lane_id, out_dir } = lanes[task];
