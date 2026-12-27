@@ -1417,27 +1417,6 @@ const RUNNER_SUMMARY = new RegExp(String.raw`(?<!\p{L} |\p{L} \p{L}+[:,] )(?:${[
 ].join("|")})`, "u");
 const PHPUNIT_COUNTS = /Tests:\s*\d+,\s*Assertions:\s*\d+/;
 
-const RUNNER_WORDS = new RegExp([
-  String.raw`::(?:notice|warning|error)\b[^:]*::|%0A.*|\|[^|\s]+\|(?= \S+ +\()`,
-  String.raw`\d+%(?= completed)`,
-  String.raw`(?<!\S)\S*[\p{L}\p{N}][.:/\\]+[\p{L}\p{N}]\S*`,
-  String.raw`\.\.\d+(?= #)`,
-  String.raw`(?<![\p{L}\p{N}_.\-])(?:${[
-    String.raw`there (?:was|were)`,
-    String.raw`some tests did not pass`,
-    String.raw`testing \S+: test complete`,
-    String.raw`expecto|for \S+(?= [-–])`,
-    String.raw`(?:is|are) (?:detected|expected)|(?:detected )?in (?:the )?test (?:module|suite|case|program)`,
-    String.raw`occurred outside of examples`,
-    String.raw`stopping after`,
-    String.raw`(?:un)?expected`,
-    String.raw`filtered out`,
-    String.raw`memory: [\d.]+ \w+`,
-    String.raw`ran|run|executed|completed?|finished|done|exited|not|out|fail|failed|failures?(?=!)|ℹ|tests?|files|total|errors?|results?|summary|time|duration|ms|seconds|phpunit`,
-  ].join("|")})(?![\p{L}\p{N}_\-])`,
-].join("|"), "giu");
-const ROW_LABEL = new RegExp(String.raw`^[^\p{L}\p{N}]*(?!(?:${OUTCOME}|failures?)\b)\p{Lu}[\p{L}\p{N}_.\-]*(?: \p{Lu}[\p{L}\p{N}_.\-]*)*(?::|\t| {2})(?=\s*\S)`, "u");
-
 const FAILURE_WORD = /^(?:fail|failed|failing|failures?)(?:\(s\))?$/i;
 const OUTCOME_WORD = new RegExp(String.raw`^${OUTCOME}(?:\(s\))?$`, "i");
 const TESTS_WORD = new RegExp(String.raw`^${TESTS}(?:\(s\))?$`, "i");
@@ -1528,7 +1507,7 @@ function readCounts(line) {
     }
   }
   text += line.slice(at);
-  return { counts, text, onlyCounts: isWithoutWords(text) };
+  return { counts, onlyCounts: isWithoutWords(text) };
 }
 
 const countsFailures = ({ owner, positive }) => positive && owner.some((word) => FAILURE_WORD.test(word)) && !EXPECTED_FAILURE.test(owner.join(" "));
@@ -1563,29 +1542,22 @@ const withoutJsonStrings = (line) => (JSON_TEXT.test(line) ? line.replace(JSON_S
 const decoded = (string) => stripAnsi(string.slice(1, -1).replace(JSON_ESCAPE, (_, code, char) => (code ? String.fromCharCode(parseInt(code, 16)) : ESCAPED_CONTROL[char] ?? char)));
 const readableLines = (text) => text.split(/\r\n?|\n/).filter((line) => !PASSING_RESULT_LINE.test(line));
 
-function isWholeFailureSummary(outputLine) {
-  const line = outputLine.replace(LINE_PREFIX, "").replace(JSON_STRING, '""');
-  return [line, line.replace(ROW_NAME, "").trim(), line.replace(ROW_LABEL, "").trim()].some((row) => {
-    const { counts, text } = readCounts(withLabelledNumbers(row));
-    if (!isWithoutWords(text.replace(RUNNER_WORDS, ""))) return false;
-    return RUNNER_SUMMARY.test(row) || isFailureSummary({ counts, onlyCounts: true }) || (counts.some(countsFailures) && counts.some(({ owner }) => owner.some((word) => TESTS_WORD.test(word) || word === "run")));
-  });
-}
-
-const stringReportsFailure = (string) => readableLines(decoded(string)).some((line) => /fail/i.test(line) && (isWholeFailureSummary(line) || jsonStrings(line).some(stringReportsFailure)));
-
 function hasRunnersFailureCount(line) {
   const counts = [...line.matchAll(FAILURE_COUNT)].filter(({ index }) => !matchesAt(OTHER_FIELDS_NUMBER, line, index));
   return counts.some(({ index }) => !matchesAt(APPLICATION_COUNT, line, index)) || (counts.length > 0 && RUNNER_ROW.test(line));
 }
 
-function reportsFailureCount(outputLine) {
+const isCountsOnlyFailure = (withoutPrefix) => isFailureSummary(readCounts(withLabelledNumbers(withoutPrefix)));
+
+const stringReportsFailure = (string) => readableLines(decoded(string)).some((line) => reportsFailureCount(line, isCountsOnlyFailure));
+
+function reportsFailureCount(outputLine, isFailure) {
   if (!/fail/i.test(outputLine)) return false;
   if (jsonStrings(outputLine).some(stringReportsFailure)) return true;
   const line = withoutJsonStrings(outputLine);
   if (hasRunnersFailureCount(line) || RUNNER_SUMMARY.test(line)) return true;
   const withoutPrefix = line.replace(LINE_PREFIX, "");
-  return !/^[{"]/.test(withoutPrefix) && isFailureLine(withoutPrefix);
+  return !/^[{"]/.test(withoutPrefix) && isFailure(withoutPrefix);
 }
 
 /**
@@ -1597,20 +1569,20 @@ function reportsFailureCount(outputLine) {
  * "1 failed request", "the sweep ran 26 failures", "emails_run claimed=1 failures=1". A line that also has a runner's own
  * marks (RUNNER_ROW), such as a number of passed tests, is never a script's text.
  *
- * JSON reports are judged by their own fields. A string on a line of JSON is decoded and read apart from that line, line by
- * line: it is a failure when one of its lines is a runner's summary from start to end, as in {"log":"1 failed in 0.02s\n"}.
- * With other text around the counts it is a title or a message: {"msg":"previous run: failed=2 passed=3"}.
+ * JSON reports are judged by their own fields. A string on a line of JSON is decoded and read apart from that line. Each of
+ * its lines is judged by the same rule: {"log":"api: 1 failed in 0.02s\n"} is a failure.
  *
  * Beyond that a line is a failure when it is a known runner's summary, holds nothing but counts, or also gives a number of
  * tests, assertions or the like: "passed=200 failed=5". There a count is "label=N", "label: N" or "N unit", and every
  * number has one owner. A label owns its number ("passed=205 failed=0" has no failure), unless an outcome stands directly
  * behind it: "Tests: 2 failed: 0 skipped" has two failures. A name is read whole: "mail.delivery.failed=1" is a script's
- * own field. A line of only "label=N" counts is a summary when two labels are outcomes: "ok=5 failed=1".
+ * own field. A line of only "label=N" counts is a summary when two labels are outcomes: "ok=5 failed=1". In a JSON string
+ * this last part reads only a line that holds nothing but counts, so {"msg":"previous run: failed=2 passed=3"} is a message.
  */
 export function reportedTestFailure(output) {
   const lines = readableLines(stripAnsi(String(output ?? "")));
   const text = lines.join("\n");
-  if (lines.some(reportsFailureCount)) return true;
+  if (lines.some((line) => reportsFailureCount(line, isFailureLine))) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {
     try {
