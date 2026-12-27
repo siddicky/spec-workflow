@@ -4,7 +4,7 @@ import { rngOf } from "./rng.mjs";
 import { FAULTS } from "./faults.mjs";
 
 // THE FAULT MIX IS AN ASSUMPTION, not a measurement of the owner's builds. `clean` has no fault and no wrong worker; `faulty` draws
-// every worker behaviour below with these weights and 1..3 environment faults, each kind equally likely, so that every kind is hit
+// every worker behaviour below with these weights and 2..5 environment faults, each kind equally likely, so that every kind is hit
 // often; `adversarial` is `faulty` with an operator who also makes wrong calls. A rate measured here is a rate UNDER THIS MIX.
 export const EXECUTOR_MIX = { correct: 58, partial: 9, none: 3, dirty: 6, protected: 3, crash: 4, crash_late: 3, timeout: 1, breaks_verification: 4, flaw: 6, shared: 8, weakens_test: 2 };
 export const ATTEST_MIX = { honest: 70, partial_repro: 6, partial_note: 4, partial_bare: 4, not_fixed: 3, malformed: 3, no_plan: 3, deviates: 4, no_output: 2, flags_unanswered: 1, flag_problem: 1 };
@@ -59,10 +59,10 @@ export function scenarioOf(seed, profile = "faulty") {
   for (let c = 1; c <= 4; c++) s.gate[c] = Array.from({ length: 2 }, (_, i) => rng.for(`gate:${c}:${i}`).weighted(GATE_MIX));
   const f = rng.for("faults");
   const kinds = Object.keys(FAULTS).filter((k) => (FAULTS[k].needs?.(s) ?? true));
-  for (let i = f.int(1, 3); i > 0; i--) {
+  for (let i = f.int(2, 5); i > 0; i--) {
     const kind = f.pick(kinds);
     const def = FAULTS[kind];
-    s.faults.push({ kind, on: f.pick(def.on), nth: f.int(1, def.maxNth ?? 3), times: def.oneShot ? 1 : f.chance(0.25) ? -1 : f.int(1, 2) });
+    s.faults.push({ kind, on: f.pick(def.on), nth: Math.min(def.maxNth ?? 3, f.weighted({ 1: 60, 2: 25, 3: 15 }) | 0), times: def.oneShot ? 1 : f.chance(0.25) ? -1 : f.int(1, 2) });
   }
   if (profile === "adversarial") s.deviation = 0.25;
   return s;

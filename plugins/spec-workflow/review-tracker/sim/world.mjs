@@ -52,14 +52,14 @@ ${FAULT_SH(sim)}
 if [ -n "$SPEC_IN_CONTAINER" ]; then fault suite-dns && { echo "$MSG" >&2; exit 1; }; fi
 case "$PWD" in */_merge*)
   fault merge-deps && { echo "$MSG"; exit 1; }
-  fault merge-flaky && { echo "TAP version 13"; echo "$MSG"; echo "# tests 7"; echo "# pass 6"; echo "# fail 1"; exit 1; }
+  fault merge-flaky && { echo "TAP version 13"; echo "$MSG"; echo "  Error: timeout of 2000ms exceeded"; echo "# tests 7"; echo "# pass 6"; echo "# fail 1"; exit 1; }
   fault merge-zero && { echo "TAP version 13"; echo "1..0"; echo "# tests 0"; echo "# pass 0"; echo "# fail 0"; exit 0; };;
 */worktrees/*) fault lane-flaky && { echo "$MSG"; exit 1; };;
 esac
 bad=0
 echo "TAP version 13"
-[ -f legacy.red ] && { echo "not ok 1 - legacy behaviour"; bad=1; } || echo "ok 1 - legacy behaviour"
-if [ -f src/broken.flag ]; then echo "not ok 2 - suite broken by $(cat src/broken.flag)"; bad=1; else echo "ok 2 - suite"; fi
+[ -f legacy.red ] && { echo "not ok 1 - legacy behaviour"; echo "  AssertionError: legacy value expected 1, got 2"; bad=1; } || echo "ok 1 - legacy behaviour"
+if [ -f src/broken.flag ]; then echo "not ok 2 - suite"; echo "  AssertionError: suite broken by $(cat src/broken.flag)"; bad=1; else echo "ok 2 - suite"; fi
 echo "1..2"
 exit $bad
 `;

@@ -267,8 +267,8 @@ export class Operator {
     if (/unpause_impl_run/.test(msg)) { this.decide("unpause"); return ok("unpause_impl_run", { run_id: this.runId }); }
     // 3. the machine: a refusal that comes from the environment is repaired once and the call made again
     if ((await this.w.repair()).length) return true;
-    // a call that raced or was interrupted: made again as it is
-    if (n === 1 && /again|retry/i.test(msg)) return true;
+    // nothing was found broken: a flake is over by now, so the call is made once more as it is
+    if (n === 1) return true;
     // 4. the record of a lane that cannot be recorded: the skill's interrupted-lane rule (reset, dispatch again)
     if (tool === "record_lane_iteration" && n >= 2) return ok("reset_lane", { run_id, lane_id: args.lane_id, reason: "its result cannot be recorded" });
     return false;
