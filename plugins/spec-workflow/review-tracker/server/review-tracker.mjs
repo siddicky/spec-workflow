@@ -173,7 +173,7 @@ const PLUGIN_CACHE = process.env.REVIEW_TRACKER_COMPANION_ROOT
 // under the same name.
 //
 // A tool refuses with `refuse("tool.slug", message, nextAction?)`.
-import { ToolError } from "../machine/guards.mjs";
+import { ToolError, refuse, guardError, registerGuards } from "../machine/guards.mjs"; import { REVIEW_GUARDS } from "../machine/review-guards.mjs"; registerGuards(REVIEW_GUARDS); import { create, fire, registerMachine } from "../machine/machine.mjs"; import * as REVIEW_TABLE from "../machine/review-table.mjs"; registerMachine(REVIEW_TABLE);
 
 const nowIso = () => new Date().toISOString();
 const logErr = (...a) => process.stderr.write(a.map(String).join(" ") + "\n");
@@ -225,9 +225,9 @@ function cmpVer(a, b) {
 function requireMinServerVersion(min) {
   if (min === undefined) return;
   if (typeof min !== "string" || !/^\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$/.test(min))
-    throw new ToolError(`min_server_version must be a version string like "1.10.0" (got ${JSON.stringify(min)})`);
+    refuse("server.version-format", `min_server_version must be a version string like "1.10.0" (got ${JSON.stringify(min)})`);
   if (cmpVer(SERVER_VERSION, min) < 0)
-    throw new ToolError(
+    refuse("server.too-old",
       `this review-tracker server is ${SERVER_VERSION}, older than min_server_version ${min}: the running server predates the installed plugin. Reinstall the plugin if needed, then start a new CLI session (a running MCP server keeps the version it started with) and retry`,
     );
 }
@@ -264,7 +264,7 @@ function loadIndex() {
   } catch (err) {
     if (!fs.existsSync(INDEX_PATH)) return {};
     const corrupt = err instanceof SyntaxError || /not an object/.test(String(err.message));
-    if (!corrupt) throw new ToolError(`runs-index unreadable (${err.message}) — resolve and retry`);
+    if (!corrupt) refuse("index.unreadable", `runs-index unreadable (${err.message}) — resolve and retry`);
     const quarantined = `${INDEX_PATH}.corrupt-${Date.now()}`;
     try {
       fs.renameSync(INDEX_PATH, quarantined);
@@ -285,7 +285,7 @@ function withIndexLock(fn) {
   return WS.withFileLock(`${INDEX_PATH}.lock`, fn, {
     waitMs: 3000,
     staleMs: 10000,
-    busy: () => new ToolError("runs-index lock busy (concurrent session?) — retry shortly"),
+    busy: () => guardError("index.lock-busy", "runs-index lock busy (concurrent session?) — retry shortly"),
   });
 }
 
@@ -349,7 +349,7 @@ function migrateState(state) {
     delete f.reopened;
     if (f.disposition && !DISPOSITIONS.includes(f.disposition)) {
       f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
-      f.disposition = null;
+      fire("finding", f, "clear", { write: () => { f.disposition = null; } });
       f.disposition_note = "(invalid disposition cleared by migration)";
       f.cycle_fixed = null;
     }
@@ -377,21 +377,21 @@ const isAttack = (role) => role === "attack" || role === "advisory";
 
 function requireLaneId(name) {
   if (typeof name !== "string" || !LANE_ID_RE.test(name))
-    throw new ToolError(`invalid lane id "${String(name)}": <cli> or <cli>-<tag> with cli in ${LANES.join("|")}`);
+    refuse("lane.id-format", `invalid lane id "${String(name)}": <cli> or <cli>-<tag> with cli in ${LANES.join("|")}`);
   return name;
 }
 
 // Normalize a requested role against the run mode; legacy names map onto stances.
 function normalizeRole(role, mode, lane) {
   if (role !== undefined && !ROLE_INPUTS.includes(role))
-    throw new ToolError(`role must be one of ${ROLE_INPUTS.join("|")} (lane ${lane})`);
+    refuse("lane.role-unknown", `role must be one of ${ROLE_INPUTS.join("|")} (lane ${lane})`);
   if (role === "adversary") role = "verify";
   if (role === "advisory") role = "attack";
   if (!role) role = mode === "advisory" ? "attack" : "verify";
   if (mode === "adversary" && role === "attack")
-    throw new ToolError(`lane ${lane}: attack stance only valid in combo/advisory modes`);
+    refuse("lane.role-attack-in-adversary", `lane ${lane}: attack stance only valid in combo/advisory modes`);
   if (mode === "advisory" && role !== "attack")
-    throw new ToolError(`lane ${lane}: only the attack stance is valid in advisory mode`);
+    refuse("lane.role-voting-in-advisory", `lane ${lane}: only the attack stance is valid in advisory mode`);
   return role;
 }
 
@@ -405,21 +405,21 @@ const STANCE_GUIDANCE = {
 
 // kind guard: review tools see only review runs, implementation tools (impl.mjs) only "implement" runs.
 function loadRun(runId, { kind = "review" } = {}) {
-  if (typeof runId !== "string" || !runId) throw new ToolError("run_id is required");
+  if (typeof runId !== "string" || !runId) refuse("run.id-missing", "run_id is required");
   const index = loadIndex();
-  if (!Object.hasOwn(index, runId)) throw new ToolError(`unknown run_id "${runId}" (see list_runs)`);
+  if (!Object.hasOwn(index, runId)) refuse("run.unknown", `unknown run_id "${runId}" (see list_runs)`);
   const entry = index[runId];
   let state;
   try {
     state = JSON.parse(fs.readFileSync(entry.state_path, "utf8"));
   } catch (err) {
-    throw new ToolError(`state file unreadable for ${runId}: ${entry.state_path} (${err.message})`);
+    refuse("run.state-unreadable", `state file unreadable for ${runId}: ${entry.state_path} (${err.message})`);
   }
   if (requireTrackerFormat(state, entry.state_path).run_id !== runId)
-    throw new ToolError(`state file ${entry.state_path} holds run ${state.run_id}, not ${runId} — index entry is stale`);
+    refuse("run.state-mismatch", `state file ${entry.state_path} holds run ${state.run_id}, not ${runId} — index entry is stale`);
   const actual = state.kind ?? "review";
   if (actual !== kind)
-    throw new ToolError(`run ${runId} is ${actual === "implement" ? "an implementation run (use the spec-ralph tools: impl_status, route_wave, ...)" : "a review run"}, not a ${kind} run`);
+    refuse("run.wrong-kind", `run ${runId} is ${actual === "implement" ? "an implementation run (use the spec-ralph tools: impl_status, route_wave, ...)" : "a review run"}, not a ${kind} run`);
   if (kind === "implement") {
     state.events ??= [];
     state.revision ??= 0; rememberCapture(state);
@@ -448,7 +448,7 @@ function saveRun(state) {
   return WS.withFileLock(`${state.tracker_file}.lock`, () => saveRunLocked(state), {
     waitMs: 5000,
     staleMs: 15000,
-    busy: () => new ToolError("tracker.json is being written by another process — retry shortly"),
+    busy: () => guardError("run.save-busy", "tracker.json is being written by another process — retry shortly"),
   });
 }
 
@@ -457,7 +457,7 @@ function saveRunLocked(state) {
   try {
     const current = requireTrackerFormat(JSON.parse(fs.readFileSync(state.tracker_file, "utf8")), state.tracker_file); // format first; one line, tests cite the lines below
     if (typeof current.revision === "number" && current.revision !== state.revision)
-      throw new ToolError("tracker.json was modified by another process (revision changed) — reload and retry");
+      refuse("run.save-conflict", "tracker.json was modified by another process (revision changed) — reload and retry");
   } catch (err) {
     if (err instanceof ToolError) throw err;
     if (err.code !== "ENOENT") throw err;
@@ -556,23 +556,23 @@ function indexEntryMatches(runId, entry) {
 function requireTrackerFormat(state, trackerPath) {
   const found = state?.tracker_format;
   if (found === TRACKER_FORMAT) return state;
-  throw new ToolError(
+  refuse("run.format",
     `tracker ${trackerPath} was written by state format ${found === undefined || found === null ? "none" : found} (server ${state?.server_version ?? "unknown"}); this server reads format ${TRACKER_FORMAT} only. The run is incompatible with this version: go back to the plugin version that created this run (${state?.server_version ?? "unknown"}) to continue it, or start a new run.`,
   );
 }
 
 function requireOpen(state) {
-  if (state.status !== "open") throw new ToolError(`run ${state.run_id} is closed`);
+  if (state.status !== "open") refuse("run.closed", `run ${state.run_id} is closed`);
 }
 
 function laneOrThrow(state, lane) {
   if (typeof lane !== "string" || !Object.hasOwn(state.lanes, lane))
-    throw new ToolError(`unknown lane "${lane}"; lanes in this run: ${Object.keys(state.lanes).join(", ")}`);
+    refuse("lane.unknown", `unknown lane "${lane}"; lanes in this run: ${Object.keys(state.lanes).join(", ")}`);
   return state.lanes[lane];
 }
 
 function expandHome(p) {
-  if (typeof p !== "string" || !p) throw new ToolError("path must be a non-empty string");
+  if (typeof p !== "string" || !p) refuse("path.missing", "path must be a non-empty string");
   return p === "~" || p.startsWith("~/") ? path.join(process.env.HOME ?? "", p.slice(1)) : p;
 }
 
@@ -976,18 +976,18 @@ function computeGate(state, precomputedViews = null) {
 // ---------- tools ----------
 
 function requireString(v, what, { max = 4000 } = {}) {
-  if (typeof v !== "string" || !v.trim()) throw new ToolError(`${what} must be a non-empty string`);
-  if (v.length > max) throw new ToolError(`${what} exceeds ${max} chars`);
+  if (typeof v !== "string" || !v.trim()) refuse("text.empty", `${what} must be a non-empty string`);
+  if (v.length > max) refuse("text.too-long", `${what} exceeds ${max} chars`);
   return v;
 }
 
 function requireBoolTrue(v, what) {
   if (v === undefined || v === true) return v === true;
-  throw new ToolError(`${what} must be boolean true if provided (strings are not accepted)`);
+  refuse("flag.not-true", `${what} must be boolean true if provided (strings are not accepted)`);
 }
 
 function requireInt(v, what, { min = -Infinity } = {}) {
-  if (!Number.isInteger(v) || v < min) throw new ToolError(`${what} must be an integer${min !== -Infinity ? ` >= ${min}` : ""}`);
+  if (!Number.isInteger(v) || v < min) refuse("number.not-integer", `${what} must be an integer${min !== -Infinity ? ` >= ${min}` : ""}`);
   return v;
 }
 
@@ -996,7 +996,7 @@ function requireInt(v, what, { min = -Infinity } = {}) {
 function sitOutLane(state, name, why) {
   const l = state.lanes[name];
   l.results.push({ cycle: state.cycle, abandoned: true, sat_out: true, dead: true, verdict: null, must_fix: null, exit_code: null, contract_ok: true, verdict_source: why, output_file: null, task: null, returned_at: nowIso() });
-  l.status = "dead";
+  fire("review_lane", l, "sit_out");
   l.task = null;
 }
 
@@ -1012,7 +1012,7 @@ const findingTitle = (f) => oneLine(String(f.description ?? "").split("\n")[0], 
 
 // The defect views a run's decisions read (gate-model.mjs): one per live root; campaign mode sees the variant under review.
 function defectsInScope(state) {
-  return G.defectViews(state).filter((d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant);
+  return G.defectViews(state).filter((d) => G.inScope(state, d));
 }
 
 // Resolve a finding id to its live root (merged findings resolve to the finding that carries them). Every ledger
@@ -1020,7 +1020,7 @@ function defectsInScope(state) {
 // merged alias lands on the defect, not on a discarded entry.
 function liveFinding(state, id) {
   const f = typeof id === "string" ? G.liveRoot(state.findings, id) : null;
-  if (!f) throw new ToolError(`unknown finding_id ${id}`);
+  if (!f) refuse("finding.unknown", `unknown finding_id ${id}`);
   return f;
 }
 
@@ -1115,7 +1115,7 @@ function retargetCycleDiff(state) {
 
 // The propose strategy's applied fixes: ADOPTED must-fixes whose expert-authored proposal landed in the plan this cycle.
 function appliedProposalDefects(state) {
-  return defectsInScope(state).filter((d) => d.must_fix && d.disposition === "ADOPTED" && d.root.proposal && d.fix && d.fix.cycle === state.cycle);
+  return defectsInScope(state).filter((d) => d.must_fix && d.disposition === "ADOPTED" && d.root.proposal && d.fix && d.fix.recorded === state.cycle);
 }
 const appliedProposals = (state) => appliedProposalDefects(state).map((d) => d.id).sort();
 
@@ -1233,11 +1233,11 @@ function storeSnapshot(baseDir, snapshot, artifactPath) {
   try {
     buf = fs.readFileSync(file);
   } catch (err) {
-    throw new ToolError(`artifact_path unreadable: ${file} (${err.message})`);
+    refuse("snapshot.artifact-unreadable", `artifact_path unreadable: ${file} (${err.message})`);
   }
   const sha = crypto.createHash("sha256").update(buf).digest("hex");
   if (sha !== String(snapshot).toLowerCase())
-    throw new ToolError(
+    refuse("snapshot.hash-mismatch",
       `artifact_path ${file} hashes to ${sha}, not snapshot ${snapshot}: the snapshot must be the file's sha256 (shasum -a 256 <plan> | cut -d' ' -f1), recomputed after the last edit`,
     );
   const dir = path.join(baseDir, "review-run", "snapshots");
@@ -1282,14 +1282,14 @@ function advanceCycle(state, params) {
   // a returned review's findings are scoped to its cycle: advancing would drop the unreconciled ones from every gate
   const unreconciled = G.reviewIssues(state);
   if (unreconciled.length)
-    throw new ToolError(`${unreconciled.length} returned review finding(s) await reconciliation (${unreconciled.slice(0, 5).map((u) => `${u.lane}${u.local_id ? `:${u.local_id}` : ""} ${u.reason}`).join("; ")}): reconcile_review every one before advancing the cycle`);
+    refuse("next_cycle.unreconciled", `${unreconciled.length} returned review finding(s) await reconciliation (${unreconciled.slice(0, 5).map((u) => `${u.lane}${u.local_id ? `:${u.local_id}` : ""} ${u.reason}`).join("; ")}): reconcile_review every one before advancing the cycle`);
   const inFlight = Object.entries(state.lanes).filter(([, l]) => l.status === "assigned").map(([n]) => n);
   if (inFlight.length && params.force !== true)
-    throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record their results first, or pass force=true (logged)`);
+    refuse("next_cycle.lanes-in-flight", `lanes still in flight: ${inFlight.join(", ")} — record their results first, or pass force=true (logged)`);
   if (inFlight.length) pushEvent(state, `cycle advance forced past in-flight lanes: ${inFlight.join(", ")}`);
   const auxInFlight = Object.entries(state.lanes).flatMap(([n, l]) => l.aux_tasks.map((t) => `${n}(${t.kind} ${t.id})`));
   if (auxInFlight.length && params.force !== true)
-    throw new ToolError(`aux tasks still in flight: ${auxInFlight.join(", ")} — record them first, or pass force=true (logged)`);
+    refuse("next_cycle.aux-in-flight", `aux tasks still in flight: ${auxInFlight.join(", ")} — record them first, or pass force=true (logged)`);
   for (const l of Object.values(state.lanes)) {
     for (const t of l.aux_tasks) l.aux_results.push({ ...t, abandoned: true, exit_code: null, returned_at: nowIso() });
     l.aux_tasks = [];
@@ -1307,15 +1307,14 @@ function advanceCycle(state, params) {
     .reduce((n, r) => n + (r && Number.isInteger(r.must_fix) ? r.must_fix : 0), 0);
   state.convergence.push({ cycle: leaving, new_must_fix_findings: newMustFix, ...(outsideDiff ? { outside_diff_must_fix: outsideDiff } : {}), declared_must_fix_total: declared });
   const prev = state.convergence.length >= 2 ? state.convergence[state.convergence.length - 2] : null;
-  state.cycle += 1;
+  fire("review_cycle", state, "next", { forced: params.force === true, capped: params.lanes_only !== true, write: () => { state.cycle += 1; for (const l of Object.values(state.lanes)) fire("review_lane", l, "new_cycle"); } });
   if (params.snapshot !== undefined) state.snapshots[String(state.cycle)] = params.snapshot;
   for (const l of Object.values(state.lanes)) {
-    l.status = "unassigned";
     l.task = null;
     if (l.replaced_by) {
       // a failed-over lane stays retired: its backup holds the lens from here on
       l.results.push({ cycle: state.cycle, abandoned: true, failed_over_to: l.replaced_by, dead: true, verdict: null, must_fix: null, exit_code: null, contract_ok: true, verdict_source: `retired: ${l.replaced_by} holds this lens`, output_file: null, task: null, returned_at: nowIso() });
-      l.status = "dead";
+      fire("review_lane", l, "retire");
     }
   }
   declareCycleTarget(state); // next_cycle declares it again once the cycle's plan diff is known
@@ -1334,18 +1333,18 @@ function reviewDeploymentTarget(state) {
       // name the way forward: the gate run reviews an older head than the build's newest wave
       const where = `this gate run reviews cycle ${state.cycle} at ${snapshot ?? "no snapshot"}`;
       if (latest && !latest.merge) {
-        throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} has not merged yet (${where}). A deployment of one of its lanes belongs to the build: start_deployment with run_id ${build.run_id} and that lane_id. For the gate, record_wave_merge first; open_wave_gate then moves this run to the merged head`,
+        refuse("deployment.wave-not-merged", `review snapshot differs from the current merged wave: wave ${latest.n} has not merged yet (${where}). A deployment of one of its lanes belongs to the build: start_deployment with run_id ${build.run_id} and that lane_id. For the gate, record_wave_merge first; open_wave_gate then moves this run to the merged head`,
           [{ tool: "start_deployment", args: { run_id: build.run_id }, needs: "the lane_id of the lane to deploy" }]);
       }
       if (latest && latest.gate_cycle == null) {
         if (latest.merge?.all_checks_passed === false) {
-          throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} with failing checks (${where}). To take receipts on the merged head or an original base for replace_finding_check before retry_wave_verification, call start_deployment with run_id ${build.run_id} (and base_sha / task_id for the base); open_wave_gate moves the gate run once the merge passes`,
+          refuse("deployment.merge-failing", `review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} with failing checks (${where}). To take receipts on the merged head or an original base for replace_finding_check before retry_wave_verification, call start_deployment with run_id ${build.run_id} (and base_sha / task_id for the base); open_wave_gate moves the gate run once the merge passes`,
             [{ tool: "start_deployment", args: { run_id: build.run_id } }]);
         }
-        throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} after this run's cycle was opened (${where}). open_wave_gate with run_id ${build.run_id} moves the gate run to the merged head; then make this call again`,
+        refuse("deployment.gate-behind-merge", `review snapshot differs from the current merged wave: wave ${latest.n} merged at ${latest.merge.head_sha} after this run's cycle was opened (${where}). open_wave_gate with run_id ${build.run_id} moves the gate run to the merged head; then make this call again`,
           [{ tool: "open_wave_gate", args: { run_id: build.run_id } }]);
       }
-      throw new ToolError(`review snapshot differs from the current merged wave: wave ${latest?.n ?? "-"} merged at ${latest?.merge?.head_sha ?? "-"} (${where}). For the merged head itself, start_deployment with run_id ${build.run_id} and no lane_id`,
+      refuse("deployment.other-head", `review snapshot differs from the current merged wave: wave ${latest?.n ?? "-"} merged at ${latest?.merge?.head_sha ?? "-"} (${where}). For the merged head itself, start_deployment with run_id ${build.run_id} and no lane_id`,
         [{ tool: "start_deployment", args: { run_id: build.run_id } }]);
     }
     return { ...implRuntimeTarget(build), key };
@@ -1399,7 +1398,7 @@ function citesPlanLine(evidence, planPath, lineCount) {
 function reviewCurrentSource(state) {
   const target = reviewDeploymentTarget(state);
   try { return { target, source: Orb.fingerprint(target) }; }
-  catch (err) { throw new ToolError(err.message); }
+  catch (err) { refuse("deployment.source-unreadable", err.message); }
 }
 
 function reviewEvidenceAction(state, target, claim, verdict) {
@@ -1421,7 +1420,7 @@ function reviewRunEvidence(state, claim, evidence, outcome, { stored = false, cu
       : receipt.outcome !== outcome ? `${id} is ${receipt.outcome}; this call needs a ${outcome} receipt`
       : !stored && receipt.target !== target.key ? `${id} was taken on ${receipt.target}, not the current target`
       : `${id} was taken on another source than the current review target (the files changed since)`;
-    throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target ${target.key}; run run_claim_check and cite its E- id (${why})`,
+    refuse("evidence.receipt-required", `${claim} needs ${outcome} OrbStack evidence on the current review target ${target.key}; run run_claim_check and cite its E- id (${why})`,
       reviewEvidenceAction(state, target, claim, outcome));
   }
   return receipt;
@@ -1653,51 +1652,51 @@ tools.create_run = {
   },
   run(params) {
     requireMinServerVersion(params.min_server_version);
-    if (params.auto !== undefined && typeof params.auto !== "boolean") throw new ToolError("auto must be a boolean");
-    if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") throw new ToolError("reachability_rules must be a boolean");
-    if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
-    if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
-    if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
+    if (params.auto !== undefined && typeof params.auto !== "boolean") refuse("create_run.auto-type", "auto must be a boolean");
+    if (params.reachability_rules !== undefined && typeof params.reachability_rules !== "boolean") refuse("create_run.reachability-type", "reachability_rules must be a boolean");
+    if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") refuse("create_run.monotonic-type", "monotonic_gate must be a boolean");
+    if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") refuse("create_run.adherence-type", "plan_adherence must be a boolean");
+    if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") refuse("create_run.stakes-type", "routing_stakes must be a string");
     const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
-    if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
+    if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) refuse("create_run.contract-version", "review_contract_version must be 0 or 1");
     for (const name of Object.keys(params.lane_mcp_servers ?? {})) {
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new ToolError(`lane_mcp_servers: server name ${JSON.stringify(name)} must be letters, digits, _ or -`);
-      if (RESERVED_LANE_SERVERS.has(name)) throw new ToolError(`lane_mcp_servers: ${name} is the tracker's own server; lanes never get it`);
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) refuse("create_run.server-name", `lane_mcp_servers: server name ${JSON.stringify(name)} must be letters, digits, _ or -`);
+      if (RESERVED_LANE_SERVERS.has(name)) refuse("create_run.server-reserved", `lane_mcp_servers: ${name} is the tracker's own server; lanes never get it`);
     }
     const experiment = EXP.enrollExperiment(params.experiment_manifest, STATE_DIR);
     const runtime = Orb.runtimeConfig(params.runtime, ToolError);
     const name = requireString(params.name, "name", { max: 200 });
     const behaviors = params.behaviors === undefined ? {} : validateBehaviors(params.behaviors);
     const cycleScope = params.cycle_scope ?? "run";
-    if (!CYCLE_SCOPES.includes(cycleScope)) throw new ToolError(`cycle_scope must be one of ${CYCLE_SCOPES.join(", ")}`);
+    if (!CYCLE_SCOPES.includes(cycleScope)) refuse("create_run.cycle-scope", `cycle_scope must be one of ${CYCLE_SCOPES.join(", ")}`);
     const mode = params.mode ?? "adversary";
-    if (!MODES.includes(mode)) throw new ToolError(`mode must be one of ${MODES.join(", ")}`);
+    if (!MODES.includes(mode)) refuse("create_run.mode", `mode must be one of ${MODES.join(", ")}`);
     const gateRule = params.gate_rule ?? "consensus";
-    if (!GATE_RULES.includes(gateRule)) throw new ToolError(`gate_rule must be one of ${GATE_RULES.join(", ")}`);
+    if (!GATE_RULES.includes(gateRule)) refuse("create_run.gate-rule", `gate_rule must be one of ${GATE_RULES.join(", ")}`);
     const cycleCap = params.cycle_cap === undefined ? 3 : requireInt(params.cycle_cap, "cycle_cap", { min: 1 });
-    if (!Array.isArray(params.lanes) || params.lanes.length === 0) throw new ToolError("lanes must be a non-empty array");
+    if (!Array.isArray(params.lanes) || params.lanes.length === 0) refuse("create_run.no-lanes", "lanes must be a non-empty array");
     const skeletonStage = params.skeleton_stage ?? "ralplan";
-    if (!["ralplan", "gate", "pr"].includes(skeletonStage)) throw new ToolError("skeleton_stage must be ralplan, gate or pr");
-    if (params.require_skeleton !== undefined && typeof params.require_skeleton !== "boolean") throw new ToolError("require_skeleton must be a boolean");
+    if (!["ralplan", "gate", "pr"].includes(skeletonStage)) refuse("create_run.skeleton-stage", "skeleton_stage must be ralplan, gate or pr");
+    if (params.require_skeleton !== undefined && typeof params.require_skeleton !== "boolean") refuse("create_run.require-skeleton-type", "require_skeleton must be a boolean");
 
     const lanes = {};
     for (const item of params.lanes) {
       const isObj = typeof item === "object" && item !== null;
       const lane = requireLaneId(isObj ? item.lane : item);
-      if (Object.hasOwn(lanes, lane)) throw new ToolError(`lane "${lane}" listed twice`);
+      if (Object.hasOwn(lanes, lane)) refuse("create_run.lane-twice", `lane "${lane}" listed twice`);
       const role = normalizeRole(isObj ? item.role : undefined, mode, lane);
       const lens = (isObj && item.lens) || LANE_LENSES[laneBase(lane)];
       if (lens !== undefined) requireString(lens, `lens for ${lane}`, { max: 300 });
       const tuning = laneTuning(isObj ? item : {}, lane);
       const backup = isObj && item.backup !== undefined ? parseBackup(item.backup, lane) : null;
-      if (tuning.model && backup && !backup.model) throw new ToolError(`backup for ${lane} requires an explicit model and effort`);
+      if (tuning.model && backup && !backup.model) refuse("create_run.backup-unapproved", `backup for ${lane} requires an explicit model and effort`);
       lanes[lane] = {
         role,
         lens,
         ...tuning,
         ...(backup ? { backup } : {}),
         companion: resolveCompanion(laneBase(lane)),
-        status: "unassigned",
+        status: create("review_lane", "add"),
         task: null,
         results: [],
         aux_tasks: [],
@@ -1706,29 +1705,29 @@ tools.create_run = {
       };
     }
     for (const [name, l] of Object.entries(lanes))
-      if (l.backup && Object.hasOwn(lanes, l.backup.lane)) throw new ToolError(`backup ${l.backup.lane} for ${name} is already a lane in this run — a backup must be a lane that is not running yet`);
+      if (l.backup && Object.hasOwn(lanes, l.backup.lane)) refuse("create_run.backup-is-lane", `backup ${l.backup.lane} for ${name} is already a lane in this run — a backup must be a lane that is not running yet`);
     if (mode === "combo") {
       const roles = Object.values(lanes).map((l) => l.role);
       if (!roles.some(votes) || !roles.some(isAttack))
-        throw new ToolError("combo mode needs >=1 voting lane (verify/discover) and >=1 attack lane");
+        refuse("create_run.combo-roles", "combo mode needs >=1 voting lane (verify/discover) and >=1 attack lane");
     }
 
     if (params.convergence_check !== undefined && typeof params.convergence_check !== "boolean")
-      throw new ToolError("convergence_check must be a boolean");
+      refuse("create_run.convergence-type", "convergence_check must be a boolean");
     const tags = params.tags === undefined ? [] : requireStringArray(params.tags, "tags", { max: 20, itemMax: 60 });
-    if (params.ephemeral !== undefined && typeof params.ephemeral !== "boolean") throw new ToolError("ephemeral must be a boolean");
+    if (params.ephemeral !== undefined && typeof params.ephemeral !== "boolean") refuse("create_run.ephemeral-type", "ephemeral must be a boolean");
     const baseDir = resolveAgainst(process.cwd(), expandHome(params.base_dir ?? "."));
     let wsRoot = null;
     if (params.workspace !== undefined) {
       wsRoot = resolveAgainst(process.cwd(), expandHome(requireString(params.workspace, "workspace", { max: 4096 })));
-      if (!fs.existsSync(path.join(wsRoot, WS.MARKER))) throw new ToolError(`workspace ${wsRoot} has no ${WS.MARKER}: not a workspace root`);
+      if (!fs.existsSync(path.join(wsRoot, WS.MARKER))) refuse("create_run.workspace-marker", `workspace ${wsRoot} has no ${WS.MARKER}: not a workspace root`);
       wsRoot = fs.realpathSync(wsRoot);
       const bd = path.resolve(baseDir);
       if (!(bd + path.sep).startsWith(wsRoot + path.sep) && !(fs.existsSync(bd) && (fs.realpathSync(bd) + path.sep).startsWith(wsRoot + path.sep)))
-        throw new ToolError(`base_dir ${baseDir} is not inside workspace ${wsRoot} (use ${WS.reviewDir(wsRoot, "<slug>")})`);
+        refuse("create_run.outside-workspace", `base_dir ${baseDir} is not inside workspace ${wsRoot} (use ${WS.reviewDir(wsRoot, "<slug>")})`);
     }
     if (isSessionScratchpad(baseDir) && params.ephemeral !== true)
-      throw new ToolError(
+      refuse("create_run.scratchpad",
         `base_dir ${baseDir} is inside a Claude Code session scratchpad: the run's evidence would vanish with the session. Use the project directory the artifact belongs to (review-run/ is added to .git/info/exclude), or pass ephemeral=true for a throwaway run`,
       );
     const convergenceCheck = params.convergence_check !== false;
@@ -1736,15 +1735,15 @@ tools.create_run = {
     const diffEligible = gateRule === "consensus" && mode !== "advisory" && convergenceCheck && cycleScope === "run";
     let confirmationScope = params.confirmation_scope;
     if (confirmationScope === undefined) confirmationScope = diffEligible ? "diff" : "full";
-    else if (!CONFIRMATION_SCOPES.includes(confirmationScope)) throw new ToolError(`confirmation_scope must be one of ${CONFIRMATION_SCOPES.join(", ")}`);
+    else if (!CONFIRMATION_SCOPES.includes(confirmationScope)) refuse("create_run.confirmation-scope", `confirmation_scope must be one of ${CONFIRMATION_SCOPES.join(", ")}`);
     else if (confirmationScope === "diff" && !diffEligible)
-      throw new ToolError(
+      refuse("create_run.diff-without-confirmation",
         "confirmation_scope=diff needs confirmation cycles: gate_rule consensus, mode adversary or combo, convergence_check true and cycle_scope run — use full (or omit it)",
       );
     const snapshot = params.snapshot === undefined ? undefined : requireString(params.snapshot, "snapshot", { max: 300 });
-    if (params.artifact_path !== undefined && snapshot === undefined) throw new ToolError("artifact_path needs snapshot (that file's sha256)");
+    if (params.artifact_path !== undefined && snapshot === undefined) refuse("create_run.artifact-without-snapshot", "artifact_path needs snapshot (that file's sha256)");
     if (confirmationScope === "diff" && snapshot !== undefined && params.artifact_path === undefined)
-      throw new ToolError(
+      refuse("create_run.snapshot-without-artifact",
         "confirmation_scope=diff: pass artifact_path (the plan file) with snapshot, so the tracker keeps a copy that cycle 2 can diff against (or confirmation_scope=full)",
       );
     // carry_from: read the source run before the lock (a restart on the same base_dir archives its tracker below)
@@ -1756,11 +1755,11 @@ tools.create_run = {
       try {
         src = loadRun(srcId);
       } catch (err) {
-        if (err instanceof ToolError) throw new ToolError(`carry_from: ${err.message}`);
+        if (err instanceof ToolError) refuse("create_run.carry-unloadable", `carry_from: ${err.message}`);
         throw err;
       }
-      if (src.status === "open") throw new ToolError(`carry_from: run ${srcId} is still open — close_run it first (its unresolved findings become this run's carried residue)`);
-      if (src.cycle_scope === "variant" || cycleScope === "variant") throw new ToolError("carry_from: campaign (cycle_scope=variant) runs track findings per variant and cannot carry a ledger");
+      if (src.status === "open") refuse("create_run.carry-open", `carry_from: run ${srcId} is still open — close_run it first (its unresolved findings become this run's carried residue)`);
+      if (src.cycle_scope === "variant" || cycleScope === "variant") refuse("create_run.carry-campaign", "carry_from: campaign (cycle_scope=variant) runs track findings per variant and cannot carry a ledger");
       continuationSource = src;
       carried = { from: srcId, findings: carryFindings(src), seq: src.finding_seq ?? 0, jev_pairs: src.jev_pairs ?? {} };
     }
@@ -1823,7 +1822,7 @@ tools.create_run = {
         const reason = skeletonStage === "ralplan" ? noCodeReason(repos) : null;
         if (reason) runtimeSkipped = { reason, requested: runtime, repos: repos.map((r) => r.alias ?? r.dir), at: nowIso() };
         else runtimeBaseline = { repos, baseline: Orb.snapshot(repos) };
-      } catch (err) { throw new ToolError(`OrbStack baseline: ${err.message}`); }
+      } catch (err) { refuse("create_run.baseline", `OrbStack baseline: ${err.message}`); }
     }
     const reviewDir = path.join(baseDir, "review-run");
     const trackerFile = path.join(reviewDir, "tracker.json");
@@ -1869,7 +1868,7 @@ tools.create_run = {
           const lastActivity = existing.events?.at(-1)?.ts ?? existing.created_at;
           const ageMinutes = Math.max(0, Math.floor((Date.now() - Date.parse(existing.created_at)) / 60_000));
           const active = Object.entries(existing.lanes ?? {}).filter(([, lane]) => lane.status === "assigned").map(([name]) => name);
-          throw new ToolError(
+          refuse("create_run.already-open",
             `open run already exists at ${trackerFile} (${existing.run_id}); age ${ageMinutes}m, last activity ${lastActivity}, assigned lanes: ${active.join(", ") || "none"}. Resume with next_action run_id=${existing.run_id} or close_run run_id=${existing.run_id} with a reason after recording any in-flight lanes`,
           );
         }
@@ -1900,7 +1899,7 @@ tools.create_run = {
         base_dir: baseDir,
         tracker_file: trackerFile,
         created_at: nowIso(),
-        status: "open",
+        status: create("review_run", "create"),
         server_version: SERVER_VERSION,
         tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? 1,
@@ -2057,9 +2056,9 @@ function checkPromptFile(state, p) {
   try {
     st = fs.statSync(promptFile);
   } catch {
-    throw new ToolError(`prompt file not found: ${promptFile} (write the lane prompt first)`);
+    refuse("prompt.missing", `prompt file not found: ${promptFile} (write the lane prompt first)`);
   }
-  if (!st.isFile() || st.size === 0) throw new ToolError(`prompt file is not a non-empty regular file: ${promptFile}`);
+  if (!st.isFile() || st.size === 0) refuse("prompt.not-a-file", `prompt file is not a non-empty regular file: ${promptFile}`);
   const head = Buffer.alloc(8);
   const fd = fs.openSync(promptFile, "r");
   try {
@@ -2068,7 +2067,7 @@ function checkPromptFile(state, p) {
     fs.closeSync(fd);
   }
   if (head.toString("utf8").trimStart().startsWith("--"))
-    throw new ToolError(`prompt file starts with '--' (frontmatter/dashes) — the companion CLI would parse it as a flag: ${promptFile}`);
+    refuse("prompt.leading-dashes", `prompt file starts with '--' (frontmatter/dashes) — the companion CLI would parse it as a flag: ${promptFile}`);
   return promptFile;
 }
 
@@ -2076,7 +2075,7 @@ function checkPromptFile(state, p) {
 function inDir(dir, command) {
   if (dir === undefined) return command;
   const d = expandHome(requireString(dir, "cwd"));
-  if (!path.isAbsolute(d) || !fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new ToolError(`cwd must be an existing absolute directory: ${d}`);
+  if (!path.isAbsolute(d) || !fs.existsSync(d) || !fs.statSync(d).isDirectory()) refuse("assign_task.cwd", `cwd must be an existing absolute directory: ${d}`);
   return `cd ${shq(d)} && ${command}`;
 }
 
@@ -2085,13 +2084,13 @@ function laneTuning(item, lane) {
   const out = {};
   if (item.model !== undefined) {
     if (typeof item.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(item.model) || item.model === "default")
-      throw new ToolError(`model for ${lane} must be an explicit model id`);
-    if (item.effort === undefined) throw new ToolError(`model for ${lane} requires explicit effort`);
+      refuse("lane.model-id", `model for ${lane} must be an explicit model id`);
+    if (item.effort === undefined) refuse("lane.model-without-effort", `model for ${lane} requires explicit effort`);
     out.model = item.model;
   }
   if (item.effort !== undefined) {
     const err = effortError(lane, item.effort);
-    if (err) throw new ToolError(err);
+    if (err) refuse("lane.effort", err);
     out.effort = item.effort;
   }
   if (out.model) {
@@ -2106,9 +2105,9 @@ function laneTuning(item, lane) {
 
 function parseBackup(raw, primary) {
   const item = typeof raw === "string" ? { lane: raw } : raw;
-  if (typeof item !== "object" || item === null) throw new ToolError(`backup for ${primary} must be a lane id or {lane, ...}`);
+  if (typeof item !== "object" || item === null) refuse("lane.backup-format", `backup for ${primary} must be a lane id or {lane, ...}`);
   const lane = requireLaneId(item.lane);
-  if (lane === primary) throw new ToolError(`backup for ${primary} cannot be the lane itself`);
+  if (lane === primary) refuse("lane.backup-self", `backup for ${primary} cannot be the lane itself`);
   return { lane, ...laneTuning(item, lane) };
 }
 
@@ -2124,7 +2123,7 @@ function failOver(state, name) {
     lens: primary.lens,
     ...tuning,
     companion: resolveCompanion(laneBase(backupName)),
-    status: "unassigned",
+    status: create("review_lane", "add"),
     task: null,
     results: [],
     aux_tasks: [],
@@ -2147,7 +2146,7 @@ function failOver(state, name) {
     task: null,
     returned_at: nowIso(),
   });
-  primary.status = "dead";
+  fire("review_lane", primary, "fail_over");
   pushEvent(state, `lane ${name} failed twice in cycle ${state.cycle}: failed over to backup ${backupName} (${primary.role}${primary.lens ? `: ${primary.lens}` : ""})`);
   return backupName;
 }
@@ -2261,7 +2260,7 @@ function readLaneSubmission(task) {
 function companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind = "review", ran = null) {
   const companion = resolveCompanion(laneBase(laneName));
   if (!companion)
-    throw new ToolError(`no companion script found for lane ${laneName} (plugin cache missing) — ` +
+    refuse("assign_task.no-companion", `no companion script found for lane ${laneName} (plugin cache missing) — ` +
       (lane.model ? "restore the bundled companion and retry the approved lane" :
         "dispatch per SKILL.md raw-CLI fallback and pass command= plus output_file"));
   lane.companion = companion;
@@ -2328,11 +2327,11 @@ const SEV_KEY = { CRITICAL: "critical", MAJOR: "major", MINOR: "minor", NOTE: "n
 // The routing settings of create_run, validated before anything is written: {mode, mode_reason, menu, ceiling}.
 function resolveRunRouting(params) {
   if (params.routing !== undefined && !Router.MODES.includes(params.routing))
-    throw new ToolError(`routing ${JSON.stringify(params.routing)} must be one of ${Router.MODES.join("|")}`);
+    refuse("routing.mode", `routing ${JSON.stringify(params.routing)} must be one of ${Router.MODES.join("|")}`);
   const ceiling = params.routing_ceiling === undefined ? null : params.routing_ceiling;
-  if (ceiling !== null && !TIER_LIST.includes(ceiling)) throw new ToolError(`routing_ceiling: ${JSON.stringify(ceiling)} must be one of ${TIER_LIST.join("|")}`);
+  if (ceiling !== null && !TIER_LIST.includes(ceiling)) refuse("routing.ceiling", `routing_ceiling: ${JSON.stringify(ceiling)} must be one of ${TIER_LIST.join("|")}`);
   const requested = params.routing_policy;
-  if (requested !== undefined && !Router.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(Router.ROUTING_POLICIES).join("|")}`);
+  if (requested !== undefined && !Router.policyFor(requested)) refuse("routing.policy", `routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(Router.ROUTING_POLICIES).join("|")}`);
   let mode;
   if (params.routing === undefined && params.gate_for !== undefined) mode = { mode: "off", mode_reason: "gate run: routed when the build passes its routing" };
   else mode = Router.resolveMode({ requested: params.routing });
@@ -2343,7 +2342,7 @@ function resolveRunRouting(params) {
       supplied = Router.defaultMenu();
     } catch (err) {
       if (mode.mode === "off") return { ...mode, menu: null, ceiling, policy_version: Router.policyVersionFor({ mode: mode.mode, requested }) };
-      throw new ToolError(`routing_menu: the default menu could not be read: ${err.message}`);
+      refuse("routing.default-menu", `routing_menu: the default menu could not be read: ${err.message}`);
     }
   }
   const modelBindings = Array.isArray(params.lanes)
@@ -2358,7 +2357,7 @@ function resolveRunRouting(params) {
       })
     : [];
   const checked = Router.validateMenu(supplied, { effortError, ceiling, modelBindings });
-  if (!checked.ok) throw new ToolError(`routing_menu refused: ${checked.error}`);
+  if (!checked.ok) refuse("routing.menu", `routing_menu refused: ${checked.error}`);
   return { ...mode, menu: checked.menu, ceiling, policy_version: Router.policyVersionFor({ mode: mode.mode, requested }) };
 }
 
@@ -2734,15 +2733,15 @@ function renderAuxPrompt(state, kind, findings) {
 
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
-    throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
+    refuse("assign_task.aux-findings", `${kind} tasks need finding_ids (non-empty array)`);
   // a merged finding resolves to the finding that carries it
   const findings = [...new Set(params.finding_ids.map((id) => liveFinding(state, id)))];
   if (kind === "propose") {
     for (const f of findings) {
       const d = G.defectOf(state, f.id);
-      if (d.disposition !== "ADOPTED") throw new ToolError(`${f.id} is ${d.disposition ?? "unadjudicated"} — only ADOPTED findings get a proposed fix`);
+      if (d.disposition !== "ADOPTED") refuse("assign_task.propose-not-adopted", `${f.id} is ${d.disposition ?? "unadjudicated"} — only ADOPTED findings get a proposed fix`);
       if (f.proposed_by && f.proposed_by !== laneName && !params.force)
-        throw new ToolError(`${f.id} already has a proposal from ${f.proposed_by}; pass force=true to re-propose (logged)`);
+        refuse("assign_task.propose-again", `${f.id} already has a proposal from ${f.proposed_by}; pass force=true to re-propose (logged)`);
     }
   }
   // Each aux task has its own id: a lane can run several at once (one per batch of findings),
@@ -2761,7 +2760,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   const outputFile = resolveAgainst(state.base_dir, params.output_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.md`));
   const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.err`));
   if (params.command !== undefined && params.output_file === undefined)
-    throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
+    refuse("assign_task.aux-command-output", "a custom command requires an explicit output_file (record_result parses that file)");
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
   state.aux_seq += 1;
   const taskId = `A-${String(state.aux_seq).padStart(3, "0")}`;
@@ -2833,30 +2832,30 @@ tools.assign_task = {
     const state = loadRun(params.run_id);
     requireOpen(state);
     const lane = laneOrThrow(state, params.lane);
-    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    if (params.force !== undefined && params.force !== true) refuse("assign_task.force-type", "force must be boolean true if provided");
     const force = params.force === true;
     if (params.command !== undefined) {
-      if (lane.model) throw new ToolError("use the tracker-generated command for a lane with approved settings");
+      if (lane.model) refuse("assign_task.custom-command", "use the tracker-generated command for a lane with approved settings");
       requireString(params.command, "command", { max: 20000 });
     }
     if (params.output_file !== undefined) requireString(params.output_file, "output_file");
     if (params.err_file !== undefined) requireString(params.err_file, "err_file");
     const kind = params.kind ?? "review";
-    if (!TASK_KINDS.includes(kind)) throw new ToolError(`kind must be one of ${TASK_KINDS.join(", ")}`);
+    if (!TASK_KINDS.includes(kind)) refuse("assign_task.kind", `kind must be one of ${TASK_KINDS.join(", ")}`);
     if (kind !== "review") {
-      if (params.prompt_values !== undefined) throw new ToolError("prompt_values applies only to review tasks");
+      if (params.prompt_values !== undefined) refuse("assign_task.values-on-aux", "prompt_values applies only to review tasks");
       return assignAuxTask(state, params.lane, lane, params, kind);
     }
-    if (params.finding_ids !== undefined) throw new ToolError("finding_ids only apply to attest/propose tasks");
+    if (params.finding_ids !== undefined) refuse("assign_task.findings-on-review", "finding_ids only apply to attest/propose tasks");
     if (proposalGateNeeded(state))
-      throw new ToolError(
+      refuse("assign_task.proposals-unrecorded",
         `cycle ${state.cycle} runs the propose strategy and ${appliedProposals(state).join(", ")} ${appliedProposals(state).length > 1 ? "are" : "is"} applied in the plan: record that revision first (gate_status snapshot = the plan's sha256 now, artifact_path = the plan file) so the review lanes diff the revision with the proposals in it, then assign review lanes`,
       );
 
-    if (lane.status === "returned") throw new ToolError(`lane ${params.lane} already returned this cycle — re-assignment refused (verdict shopping guard); use next_cycle`);
+    if (lane.status === "returned") refuse("assign_task.returned", `lane ${params.lane} already returned this cycle — re-assignment refused (verdict shopping guard); use next_cycle`);
     if (lane.status === "assigned") {
       if (!force)
-        throw new ToolError(`lane ${params.lane} is assigned and possibly in flight; pass force=true to re-assign (logged)`);
+        refuse("assign_task.in-flight", `lane ${params.lane} is assigned and possibly in flight; pass force=true to re-assign (logged)`);
       // closing the in-flight attempt as abandoned keeps forced re-assignment inside the budget
       lane.results.push({
         cycle: state.cycle,
@@ -2873,15 +2872,15 @@ tools.assign_task = {
       });
       pushEvent(state, `lane ${params.lane} re-assigned by force while in flight (prior attempt recorded as abandoned — counted)`);
     }
-    if (lane.replaced_by) throw new ToolError(`lane ${params.lane} failed over to ${lane.replaced_by}, which holds this lens now — assign_task lane=${lane.replaced_by}`);
+    if (lane.replaced_by) refuse("assign_task.failed-over", `lane ${params.lane} failed over to ${lane.replaced_by}, which holds this lens now — assign_task lane=${lane.replaced_by}`);
     const attempts = lane.results.filter((r) => r.cycle === state.cycle).length;
     if ((lane.status === "dead" || lane.status === "violated") && attempts >= 2)
-      throw new ToolError(
+      refuse("assign_task.budget",
         `lane ${params.lane} exhausted its re-run budget this cycle (${attempts} attempts) — run that lens in-session per SKILL.md (abandon_lane retires it)`,
       );
 
     if (params.prompt_values !== undefined && params.prompt_file !== undefined)
-      throw new ToolError("Use either prompt_file or prompt_values");
+      refuse("assign_task.two-prompts", "Use either prompt_file or prompt_values");
     const diff = (state.skeleton_stage ?? "ralplan") === "ralplan" ? cycleDiff(state) : null;
     const renderLedger = state.require_skeleton && lane.model && state.skeleton_stage === "ralplan" && lane.role === "verify";
     const generated = params.prompt_values !== undefined;
@@ -2889,11 +2888,11 @@ tools.assign_task = {
     let prompt;
     if (generated) {
       const values = params.prompt_values;
-      if (!values || typeof values !== "object" || Array.isArray(values)) throw new ToolError("prompt_values must map placeholders to strings");
+      if (!values || typeof values !== "object" || Array.isArray(values)) refuse("assign_task.values-type", "prompt_values must map placeholders to strings");
       const skeleton = skeletonFor(state, lane.role, lane.lens, params.lane);
       const placeholders = [...new Set([...skeleton.matchAll(/\{\{([A-Z_]+)\}\}/g)].map((match) => match[1]))];
       for (const key of Object.keys(values)) {
-        if (!placeholders.includes(key) || (key === "LEDGER" && renderLedger)) throw new ToolError(`unexpected prompt_values.${key}`);
+        if (!placeholders.includes(key) || (key === "LEDGER" && renderLedger)) refuse("assign_task.value-unknown", `unexpected prompt_values.${key}`);
       }
       prompt = skeleton.replace(/\{\{([A-Z_]+)\}\}/g, (marker, name) => {
         if (name === "LEDGER" && renderLedger) return marker;
@@ -2904,10 +2903,10 @@ tools.assign_task = {
     if (state.require_skeleton || generated) {
       prompt ??= fs.readFileSync(promptFile, "utf8");
       if (renderLedger && prompt.split("{{LEDGER}}").length !== 2)
-        throw new ToolError("verify prompt must contain one {{LEDGER}} placeholder for the tracker");
+        refuse("assign_task.ledger-placeholder", "verify prompt must contain one {{LEDGER}} placeholder for the tracker");
       const template = renderLedger ? prompt.replace("{{LEDGER}}", "") : prompt;
       const problems = skeletonProblems(template, lane.role, { planDiffCmd: diff?.cmd });
-      if (problems.length) throw new ToolError(`prompt file ${promptFile ?? "from prompt_values"} refused (this run requires skeleton prompts): ${problems.join("; ")}. Use the current lane skeleton or pass prompt_values.`);
+      if (problems.length) refuse("assign_task.skeleton", `prompt file ${promptFile ?? "from prompt_values"} refused (this run requires skeleton prompts): ${problems.join("; ")}. Use the current lane skeleton or pass prompt_values.`);
     }
 
     const attempt = attempts + 1;
@@ -2924,7 +2923,7 @@ tools.assign_task = {
     );
     const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${params.lane}-a${attempt}.err`));
     if (params.command !== undefined && params.output_file === undefined)
-      throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
+      refuse("assign_task.command-output", "a custom command requires an explicit output_file (record_result parses that file)");
 
     // reservation map: no path may collide across lanes or this lane's earlier attempts
     const reserved = new Map();
@@ -2943,7 +2942,7 @@ tools.assign_task = {
       [outputFile, "output"],
       [errFile, "err"],
     ]) {
-      if (reserved.has(p)) throw new ToolError(`${label} path ${p} is already reserved (${reserved.get(p)}) this cycle`);
+      if (reserved.has(p)) refuse("assign_task.path-reserved", `${label} path ${p} is already reserved (${reserved.get(p)}) this cycle`);
     }
     fs.mkdirSync(path.dirname(outputFile), { recursive: true });
     fs.mkdirSync(path.dirname(errFile), { recursive: true });
@@ -2964,7 +2963,7 @@ tools.assign_task = {
       delete lane.task_submit_pending;
     }
     lane.task = { attempt_id: attemptId, command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target, submit, ...(ran ? { ran } : {}) };
-    lane.status = "assigned";
+    fire("review_lane", lane, "assign", { cycle: state.cycle });
     pushEvent(state, `lane ${params.lane} assigned (cycle ${state.cycle}, attempt ${attempt})`);
     saveRun(state);
     return {
@@ -2999,33 +2998,33 @@ tools.assign_task = {
 function applyAttestation(state, laneName, att, source, force) {
   const f = liveFinding(state, att.finding_id); // an attestation aimed at a merged finding lands on the one that carries it
   const d = G.defectOf(state, f.id);
-  if (!ATTEST_STANCES.includes(att.stance)) throw new ToolError(`stance must be one of ${ATTEST_STANCES.join(", ")}`);
+  if (!ATTEST_STANCES.includes(att.stance)) refuse("attest.stance", `stance must be one of ${ATTEST_STANCES.join(", ")}`);
   const isFix = FIX_STANCES.has(att.stance);
   const plan = state.runtime && (att.stance === "PARTIAL" || att.stance === "NOT-FIXED") && f.runtime_obligation ? gatedPlan(state) : null;
   const rejectsPinnedFix = Boolean(plan?.pins.has(f.runtime_obligation));
   if (isFix && state.review_contract_version === 1 && !(rejectsPinnedFix && !att.evidence)) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
-  if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
+  if (!isFix && f.lane === laneName) refuse("attest.own-report", `${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
   if (isFix && d.authors.includes(laneName))
-    throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
-  if (isFix && d.disposition !== "ADOPTED") throw new ToolError(`${f.id}: fix attestation on a ${d.disposition ?? "unadjudicated"} finding — only ADOPTED fixes are attested`);
-  if (att.stance === "REFUTE" && !att.evidence) throw new ToolError(`${f.id}: REFUTE requires evidence (a refutation without evidence is an opinion)`);
+    refuse("attest.own-fix", `${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
+  if (isFix && d.disposition !== "ADOPTED") refuse("attest.fix-not-adopted", `${f.id}: fix attestation on a ${d.disposition ?? "unadjudicated"} finding — only ADOPTED fixes are attested`);
+  if (att.stance === "REFUTE" && !att.evidence) refuse("attest.refute-evidence", `${f.id}: REFUTE requires evidence (a refutation without evidence is an opinion)`);
   // 1.20.0: on a pr-stage runtime run, a CONFIRM/REFUTE that cites no receipt is a "read" attestation (the lane read the
   // code and says so). It is stored, but it never counts as evidenced corroboration and cannot adopt or reject. A cited
   // receipt id must still validate: a wrong or stale E- id is an error, not a downgrade.
   const readGrade = Boolean(state.runtime) && state.skeleton_stage === "pr" && !isFix && (att.stance === "CONFIRM" || att.stance === "REFUTE") &&
     Orb.runtimeAssertion(att.evidence) === undefined;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
-    if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
+    if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) refuse("attest.stale-snapshot", "attestation snapshot is stale");
     if (rejectsPinnedFix) {
       const lineCount = planLineCount(plan.text);
       if (!citesPlanLine(att.evidence, state.artifact_path, lineCount))
-        throw new ToolError(`${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
+        refuse("attest.plan-line", `${f.id}: ${att.stance} on a finding bound to plan pin ${f.runtime_obligation} needs a citation of the plan as it stands now: write plan:<line> (1 to ${lineCount}) in the evidence. No receipt is needed.`);
     } else if (!readGrade && !(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
       const gateCheck = att.stance === "FIXED" ? gateFindingCheck(state, f.id, att.evidence) : {};
       // A FIXED on a gate run citing an id the gate run never recorded can only be meant as a build finding-check
       // receipt: say why it did not qualify instead of the generic "needs contradicted evidence".
       if (gateCheck.reason && !runtimeStore.evidence(state.run_id, Orb.runtimeAssertion(att.evidence)))
-        throw new ToolError(`${f.id}: FIXED on a gate run cites either a replay of the baseline assertion command on this gate run or the build's verified finding-check receipt for ${f.id} recorded by a wave merge (record_wave_gate finding_checks); ${gateCheck.reason}`);
+        refuse("attest.gate-receipt", `${f.id}: FIXED on a gate run cites either a replay of the baseline assertion command on this gate run or the build's verified finding-check receipt for ${f.id} recorded by a wave merge (record_wave_gate finding_checks); ${gateCheck.reason}`);
       if (!gateCheck.receipt) {
         const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
         const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
@@ -3036,7 +3035,7 @@ function applyAttestation(state, laneName, att, source, force) {
             // head) can never differ from a replay here, so repeating the replay is pointless (4K F-001, five attempts).
             const usable = mergeRecordedChecks(state, f.id).filter((id) => gateFindingCheck(state, f.id, id).receipt);
             const sameSource = before && JSON.stringify(before.source) === JSON.stringify(receipt.source) && before.expected === receipt.expected;
-            throw new ToolError(
+            refuse("attest.replay",
               `${f.id}: replay the baseline assertion command${before ? ` (${before.evidence_id})` : ""} and demonstrate a different candidate observation` +
               (sameSource ? `; ${before.evidence_id} was itself taken on this source, so no replay here can differ from it` : "") +
               (state.gate_for ? usable.length ? `, or cite ${usable.join(" or ")}: the build's verified finding-check receipt for ${f.id} that a wave merge recorded on this merged head`
@@ -3048,8 +3047,8 @@ function applyAttestation(state, laneName, att, source, force) {
       }
     }
   }
-  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle);
-  if (dup && !force) throw new ToolError(`${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
+  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle && !a.superseded);
+  if (dup && !force) refuse("attest.twice", `${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
   if (dup) {
     dup.superseded = true;
   }
@@ -3108,16 +3107,16 @@ function pickAuxTask(state, laneName, lane, params, kind) {
     const t = open.find((x) => x.id === params.task_id);
     if (t) return t;
     const done = lane.aux_results.find((r) => r.id === params.task_id);
-    if (done?.closed_by === "attest") throw new ToolError(`attest task ${done.id} on lane ${laneName} was already closed by the attest tool: every finding is attested, nothing to record`);
-    if (done) throw new ToolError(`${kind} task ${done.id} on lane ${laneName} is already recorded`);
-    throw new ToolError(`lane ${laneName} has no open ${kind} task ${params.task_id}${open.length ? ` (open: ${open.map((x) => x.id).join(", ")})` : ""}`);
+    if (done?.closed_by === "attest") refuse("record_result.aux-closed-by-attest", `attest task ${done.id} on lane ${laneName} was already closed by the attest tool: every finding is attested, nothing to record`);
+    if (done) refuse("record_result.aux-recorded", `${kind} task ${done.id} on lane ${laneName} is already recorded`);
+    refuse("record_result.aux-unknown", `lane ${laneName} has no open ${kind} task ${params.task_id}${open.length ? ` (open: ${open.map((x) => x.id).join(", ")})` : ""}`);
   }
   if (open.length === 1) return open[0];
-  if (open.length > 1) throw new ToolError(`lane ${laneName} has ${open.length} open ${kind} tasks (${open.map((x) => x.id).join(", ")}) — pass task_id`);
+  if (open.length > 1) refuse("record_result.aux-ambiguous", `lane ${laneName} has ${open.length} open ${kind} tasks (${open.map((x) => x.id).join(", ")}) — pass task_id`);
   const last = lane.aux_results.filter((r) => r.kind === kind).at(-1);
   if (kind === "attest" && last?.closed_by === "attest" && last.cycle === state.cycle)
-    throw new ToolError(`lane ${laneName}'s attest task ${last.id ?? ""} (${last.finding_ids.join(", ")}) was already closed by the attest tool: every finding is attested, nothing to record`);
-  throw new ToolError(`lane ${laneName} has no ${kind} task in flight`);
+    refuse("record_result.aux-already-attested", `lane ${laneName}'s attest task ${last.id ?? ""} (${last.finding_ids.join(", ")}) was already closed by the attest tool: every finding is attested, nothing to record`);
+  refuse("record_result.no-aux", `lane ${laneName} has no ${kind} task in flight`);
 }
 
 function recordAuxResult(state, laneName, lane, params, kind) {
@@ -3127,7 +3126,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
   const force = params.force === true;
   const outputFile = resolveAgainst(state.base_dir, params.output_file ?? task.output_file);
   if (params.output_file !== undefined && !force && outputFile !== task.output_file)
-    throw new ToolError(`output_file override requires force=true (assigned artifact is ${task.output_file})`);
+    refuse("record_result.aux-other-output", `output_file override requires force=true (assigned artifact is ${task.output_file})`);
   const notes = [];
   let applied = [];
   let rejected = [];
@@ -3328,7 +3327,7 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
 }
 
 // A mapping refusal whose remedy is an entry of its own: reconcile_review's fix then gives the ledger_add call for it.
-const ownEntryRefusal = (message) => Object.assign(new ToolError(message), { ownEntry: true });
+const ownEntryRefusal = (message) => Object.assign(guardError("reconcile_review.own-entry", message), { ownEntry: true });
 const isStakesEntry = (x) => (x?.claim?.scope_kind ?? x?.scope_kind) === "stakes";
 const isProtected = (x) => x?.gate_defect === true || isStakesEntry(x);
 const isBlockingSeverity = (s) => s === "CRITICAL" || s === "MAJOR";
@@ -3372,7 +3371,7 @@ function monotonicNewMapping(state, lane, f, reported, effective, view) {
   const blockingEntry = isBlockingSeverity(reported.severity) || isBlockingSeverity(effective);
   const blockingFinding = isBlockingSeverity(f.severity) || isProtected(f);
   const protectedDefect = isProtected(reported) || viewIsStakes(view) || viewIsGateDefect(view);
-  if (f.test_hardening === true && (blockingEntry || protectedDefect))
+  if (f.test_hardening === true && (blockingEntry || protectedDefect) && !(!blockingEntry && f.scope_kind === "stakes" && isStakesEntry(reported) && !viewIsGateDefect(view)))
     throw ownEntryRefusal(`${id} is test_hardening: it cannot become ${reported.id}, a ${protectedDefect ? (reported.gate_defect === true || viewIsGateDefect(view) ? "gate defect" : "stakes finding") : `${effective} finding`} (map it to its own MINOR/NOTE entry)`);
   if (f.test_hardening !== true && blockingFinding && reported.test_hardening === true)
     throw ownEntryRefusal(`${reported.id} is a test_hardening entry: ${id} is a blocking finding and needs its own entry`);
@@ -3445,7 +3444,7 @@ function reconcileRefusal(refusals) {
       (shared.size ? `\n(${[...shared].join(", ")} ${shared.size === 1 ? "is" : "are"} named for more than one finding: an entry is the new entry of one finding only)` : "");
   const fixes = refusals.filter((r) => r.fix).map(({ fix: { text, ...rest } }) => rest);
   const actions = refusals.filter((r) => r.err.nextAction).map((r) => ({ local_id: r.resolution.local_id, next_action: r.err.nextAction }));
-  return new ToolError(message, {
+  return guardError("reconcile_review.refused", message, {
     tool: "reconcile_review", refused: refusals.map((r) => r.resolution.local_id),
     ...(fixes.length ? { mapping_fixes: fixes } : {}), ...(actions.length ? { evidence_actions: actions } : {}),
   });
@@ -3461,13 +3460,13 @@ function mapResolution(state, params, receipt, resolution, f, ledger, downgraded
     throw ownEntryRefusal(`${f.local_id} holds the gate on its own: it cannot be folded into ${ledger.id}, capped non-blocking (${view.capped_reason}); map it new to its own entry`);
   const effective = view?.severity_uncapped ?? view?.severity ?? ledger.severity;
   if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
-    if (f.scope_kind === "stakes" && !edgeStakesDowngradable(state, f)) throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
+    if (f.scope_kind === "stakes" && !edgeStakesDowngradable(state, f)) refuse("reconcile_review.stakes-severity", `${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
     if (f.scope_kind === "stakes" && !isStakesEntry(reported) && !isStakesEntry(ledger) && !viewIsStakes(view))
       throw ownEntryRefusal(`${f.local_id} is a stakes finding: ${ledger.id} is not a stakes entry, so the downgrade would drop its protection (ledger_add it with scope_kind stakes)`);
-    if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
-    if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
+    if (f.gate_defect === true) refuse("reconcile_review.gate-defect-severity", `${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
+    if (!downgraded) refuse("reconcile_review.downgrade-evidence", `ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
   }
-  if (resolution.disposition === "new" && reported.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
+  if (resolution.disposition === "new" && reported.lane !== params.lane) refuse("reconcile_review.other-lane", "new finding must retain reporting lane");
   if (state.monotonic_gate === true && !retry) monotonicProtectionKept(f, ledger, view, resolution.disposition);
   const kindsBefore = { gate_defect: reported.gate_defect, coverage: reported.coverage, test_hardening: reported.test_hardening };
   if (resolution.disposition === "new" && state.monotonic_gate === true && !retry) monotonicNewMapping(state, params.lane, f, reported, effective, view);
@@ -3483,9 +3482,9 @@ function mapResolution(state, params, receipt, resolution, f, ledger, downgraded
 // A refusal from the new/duplicate mapping checks is tagged `mapping` so the call can name the target that fits.
 function reconcileOne(state, params, receipt, resolution) {
   const f = receipt.findings.find((f) => f.local_id === resolution.local_id);
-  if (!f) throw new ToolError("unknown local_id");
+  if (!f) refuse("reconcile_review.unknown-local-id", "unknown local_id");
   requireString(resolution.evidence, "resolution evidence");
-  if (!["new", "duplicate", "rejected", "deferred"].includes(resolution.disposition)) throw new ToolError("invalid resolution disposition");
+  if (!["new", "duplicate", "rejected", "deferred"].includes(resolution.disposition)) refuse("reconcile_review.disposition", "invalid resolution disposition");
   if (resolution.downgrade_evidence !== undefined) requireString(resolution.downgrade_evidence, "downgrade_evidence");
   const downgraded = typeof resolution.downgrade_evidence === "string" && resolution.downgrade_evidence.trim() !== "";
   if (["new", "duplicate"].includes(resolution.disposition)) {
@@ -3494,23 +3493,23 @@ function reconcileOne(state, params, receipt, resolution) {
     catch (err) { if (err instanceof ToolError) err.mapping = true; throw err; }
   }
   if (resolution.disposition === "deferred" && state.monotonic_gate === true) {
-    if (f.scope_kind === "stakes" && !(edgeStakesDowngradable(state, f) && downgraded)) throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred at any severity`);
-    if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
+    if (f.scope_kind === "stakes" && !(edgeStakesDowngradable(state, f) && downgraded)) refuse("reconcile_review.stakes-deferred-monotonic", `${f.local_id} is a stakes finding: it cannot be deferred at any severity`);
+    if (f.gate_defect === true) refuse("reconcile_review.gate-defect-deferred-monotonic", `${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
   }
   if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true) && !fixLockDeferrable(state, f)) {
-    if (f.scope_kind === "stakes" && !edgeStakesDowngradable(state, f)) throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
-    if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
-    if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
+    if (f.scope_kind === "stakes" && !edgeStakesDowngradable(state, f)) refuse("reconcile_review.stakes-deferred", `${f.local_id} is a stakes finding: it cannot be deferred`);
+    if (f.gate_defect === true) refuse("reconcile_review.gate-defect-deferred", `${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
+    if (!downgraded) refuse("reconcile_review.deferral-evidence", "a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
   }
   if (resolution.user_decision !== undefined) {
     requireString(resolution.user_decision, "user_decision");
-    if (resolution.disposition !== "rejected") throw new ToolError("user_decision applies only to a rejected finding");
+    if (resolution.disposition !== "rejected") refuse("reconcile_review.ruling-not-rejection", "user_decision applies only to a rejected finding");
   }
   if (state.runtime && ["rejected", "deferred"].includes(resolution.disposition) && resolution.user_decision === undefined) {
     reviewRunEvidence(state, `${params.lane}/${f.local_id}`, resolution.evidence, resolution.disposition === "rejected" ? "contradicted" : "verified");
   }
   const old = Object.hasOwn(receipt.resolutions, resolution.local_id) ? receipt.resolutions[resolution.local_id] : undefined;
-  if (old && JSON.stringify(old) !== JSON.stringify(resolution)) throw new ToolError("resolution immutable; replace the review result to revise it");
+  if (old && JSON.stringify(old) !== JSON.stringify(resolution)) refuse("reconcile_review.immutable", "resolution immutable; replace the review result to revise it");
   receipt.resolutions[resolution.local_id] = resolution;
 }
 
@@ -3521,18 +3520,18 @@ tools.reconcile_review = {
     const state = loadRun(params.run_id); requireOpen(state);
     const lane = laneOrThrow(state, params.lane);
     const result = [...lane.results].reverse().find((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && (!params.attempt_id || r.task?.attempt_id === params.attempt_id));
-    if (!result) throw new ToolError("no returned review to reconcile");
+    if (!result) refuse("reconcile_review.no-review", "no returned review to reconcile");
     if (params.count_mismatch_evidence !== undefined) requireString(params.count_mismatch_evidence, "count_mismatch_evidence");
     if (params.review_result || (params.count_mismatch_evidence && result.review_reconciliation?.error)) {
       const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null, { reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, planAdherence: state.plan_adherence === true });
-      if (replacement.error) throw new ToolError(replacement.error);
+      if (replacement.error) refuse("reconcile_review.repair-invalid", replacement.error);
       // a repair may fix a malformed contract, never strip a gate defect so it can be downgraded or deferred
       const prior = result.review_reconciliation;
       const flagged = !prior ? [] : prior.error ? prior.gate_defects ?? [] : prior.findings.filter((f) => f.gate_defect === true);
       for (const old of flagged) {
         const now = replacement.findings.find((f) => f.local_id === old.local_id);
         if (!now || now.gate_defect !== true || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
-          throw new ToolError(`${old.local_id} is a gate defect in the returned review: a replacement review_result keeps it, flagged, at ${old.severity} or above`);
+          refuse("reconcile_review.repair-drops-gate-defect", `${old.local_id} is a gate defect in the returned review: a replacement review_result keeps it, flagged, at ${old.severity} or above`);
       }
       if (state.monotonic_gate === true || state.plan_adherence === true) {
         const planAdherence = state.plan_adherence === true;
@@ -3540,9 +3539,9 @@ tools.reconcile_review = {
         for (const old of priorStakes) {
           const now = replacement.findings.find((f) => f.local_id === old.local_id);
           if (!now || now.scope_kind !== "stakes" || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
-            throw new ToolError(`${old.local_id} is a stakes finding in the returned review: a replacement review_result keeps it scope_kind stakes at ${old.severity} or above`);
+            refuse("reconcile_review.repair-drops-stakes", `${old.local_id} is a stakes finding in the returned review: a replacement review_result keeps it scope_kind stakes at ${old.severity} or above`);
           if (planAdherence && old.edge !== true && now.realism === "EDGE")
-            throw new ToolError(`${old.local_id} is a stakes finding the returned review did not rate realism EDGE: a replacement review_result cannot rate it EDGE`);
+            refuse("reconcile_review.repair-rates-edge", `${old.local_id} is a stakes finding the returned review did not rate realism EDGE: a replacement review_result cannot rate it EDGE`);
         }
       }
       if (replacement.review_hash !== result.review_reconciliation?.review_hash) {
@@ -3551,7 +3550,7 @@ tools.reconcile_review = {
       }
     }
     const receipt = result.review_reconciliation;
-    if (!receipt || receipt.error) throw new ToolError(receipt?.error ?? "supply review_result first");
+    if (!receipt || receipt.error) refuse("reconcile_review.malformed", receipt?.error ?? "supply review_result first");
     // Every resolution is checked; the refusals come back together, each with its fix, and nothing is recorded
     // unless all of them are accepted (a refused one leaves no trace for the ones after it).
     const refusals = [];
@@ -3600,36 +3599,36 @@ tools.record_result = {
     requireOpen(state);
     const lane = laneOrThrow(state, params.lane);
     const kind = params.kind ?? "review";
-    if (!TASK_KINDS.includes(kind)) throw new ToolError(`kind must be one of ${TASK_KINDS.join(", ")}`);
-    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    if (!TASK_KINDS.includes(kind)) refuse("record_result.kind", `kind must be one of ${TASK_KINDS.join(", ")}`);
+    if (params.force !== undefined && params.force !== true) refuse("record_result.force-type", "force must be boolean true if provided");
     if (kind !== "review") return recordAuxResult(state, params.lane, lane, params, kind);
     if (lane.status !== "assigned")
-      throw new ToolError(`lane ${params.lane} is ${lane.status}; assign_task before recording`);
+      refuse("record_result.not-assigned", `lane ${params.lane} is ${lane.status}; assign_task before recording`);
 
     const exitCode = params.exit_code === undefined ? 0 : requireInt(params.exit_code, "exit_code");
-    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    if (params.force !== undefined && params.force !== true) refuse("record_result.force-type", "force must be boolean true if provided");
     const force = params.force === true;
     if (params.verdict !== undefined && !["SHIP", "FIX-FIRST"].includes(params.verdict))
-      throw new ToolError(`verdict must be SHIP or FIX-FIRST (got ${JSON.stringify(params.verdict)})`);
+      refuse("record_result.verdict", `verdict must be SHIP or FIX-FIRST (got ${JSON.stringify(params.verdict)})`);
     if (params.dead !== undefined && params.dead !== true)
-      throw new ToolError("dead must be boolean true if provided");
+      refuse("record_result.dead-type", "dead must be boolean true if provided");
     if (params.must_fix !== undefined) requireInt(params.must_fix, "must_fix", { min: 0 });
     if (params.output_file !== undefined) requireString(params.output_file, "output_file");
 
     if (!lane.task && params.output_file === undefined)
-      throw new ToolError("lane has no assigned task — pass output_file explicitly");
+      refuse("record_result.no-task", "lane has no assigned task — pass output_file explicitly");
     const outputFile = resolveAgainst(
       state.base_dir,
       params.output_file ?? lane.task.output_file,
     );
     // ownership: record only the lane's own artifact; overrides need force, another lane's path is refused outright
     if (params.output_file !== undefined && !force && outputFile !== lane.task?.output_file)
-      throw new ToolError(`output_file override requires force=true (assigned artifact is ${lane.task?.output_file})`);
+      refuse("record_result.other-output", `output_file override requires force=true (assigned artifact is ${lane.task?.output_file})`);
     for (const [other, ol] of Object.entries(state.lanes)) {
       if (other === params.lane) continue;
       const owned = [ol.task?.output_file, ...ol.results.filter((r) => r.cycle === state.cycle).map((r) => r.output_file)].filter(Boolean);
       if (owned.includes(outputFile))
-        throw new ToolError(`output_file ${outputFile} belongs to lane ${other} this cycle — recording another lane's artifact is refused even with force`);
+        refuse("record_result.foreign-output", `output_file ${outputFile} belongs to lane ${other} this cycle — recording another lane's artifact is refused even with force`);
     }
     // freshness: an artifact predating this assignment is stale (prior attempt or never launched). A file's timestamp comes
     // from the kernel's coarse clock, which on Linux can trail Date.now() by a timer tick (up to about 10 ms), so a file
@@ -3637,7 +3636,7 @@ tools.record_result = {
     if (lane.task) {
       try {
         if (fs.statSync(outputFile).mtimeMs < lane.task.assigned_at_ms - STALE_SLACK_MS && !force)
-          throw new ToolError("output file predates this assignment (stale artifact) — pass force=true to record anyway (flagged)");
+          refuse("record_result.stale-output", "output file predates this assignment (stale artifact) — pass force=true to record anyway (flagged)");
       } catch (err) {
         if (err instanceof ToolError) throw err;
         // missing file falls through to parse handling below
@@ -3657,7 +3656,7 @@ tools.record_result = {
         const sameVerdict = parsed.verdict === params.verdict;
         const sameCount = params.must_fix === undefined || params.must_fix === parsed.must_fix;
         if ((!sameVerdict || !sameCount) && !force)
-          throw new ToolError(
+          refuse("record_result.verdict-contradicted",
             `explicit ${params.verdict}/${params.must_fix ?? "?"} contradicts the output file's final line (${parsed.verdict} (${parsed.must_fix} must-fix)); pass force=true to override (both recorded)`,
           );
         verdict = params.verdict;
@@ -3671,7 +3670,7 @@ tools.record_result = {
         verdictSource = `explicit (file ${fileAbsent ? "missing/empty" : "has no verdict line"} — forced)`;
         notes.push("explicit verdict recorded without file support — adjudicate in the synthesis");
       } else {
-        throw new ToolError(
+        refuse("record_result.verdict-unsupported",
           `explicit verdict requires force=true when the output file ${fileAbsent ? "is missing/empty" : "has no verdict line"}`,
         );
       }
@@ -3691,10 +3690,10 @@ tools.record_result = {
     }
     if (verdict === "SHIP") mustFix = 0;
     if (verdict === "FIX-FIRST" && !Number.isInteger(mustFix))
-      throw new ToolError("FIX-FIRST needs must_fix (pass it or let it parse from the output file)");
+      refuse("record_result.must-fix-count", "FIX-FIRST needs must_fix (pass it or let it parse from the output file)");
 
     if (verdict && params.dead === true)
-      throw new ToolError("dead=true refused with a verdict present (verdict-shopping guard): a returned verdict stands");
+      refuse("record_result.dead-with-verdict", "dead=true refused with a verdict present (verdict-shopping guard): a returned verdict stands");
     const dead = !verdict && (exitCode !== 0 || params.dead === true);
     // a missing/empty output on exit 0 is a contract violation for EVERY role (coverage integrity);
     // a missing verdict line is one only under the verdict rule — under consensus the ledger decides
@@ -3740,7 +3739,7 @@ tools.record_result = {
       target: lane.task?.target ?? null,
       returned_at: nowIso(),
     });
-    lane.status = dead ? "dead" : contractViolation ? "violated" : "returned";
+    fire("review_lane", lane, "result", { to: dead ? "dead" : contractViolation ? "violated" : "returned" });
     pushEvent(
       state,
       `lane ${params.lane} ${lane.status}: exit=${exitCode} verdict=${verdict ?? "none"} (${verdictSource})`,
@@ -3805,8 +3804,8 @@ tools.abandon_lane = {
     const lane = laneOrThrow(state, params.lane);
     if (params.note !== undefined) requireString(params.note, "note");
     if (lane.status === "assigned")
-      throw new ToolError(`lane ${params.lane} is in flight — record its result or force a re-assignment first`);
-    if (lane.status === "returned") throw new ToolError(`lane ${params.lane} already returned — its verdict stands`);
+      refuse("abandon_lane.in-flight", `lane ${params.lane} is in flight — record its result or force a re-assignment first`);
+    if (lane.status === "returned") refuse("abandon_lane.returned", `lane ${params.lane} already returned — its verdict stands`);
     lane.results.push({
       cycle: state.cycle,
       abandoned: true,
@@ -3820,7 +3819,7 @@ tools.abandon_lane = {
       task: lane.task ? { attempt_id: lane.task.attempt_id, command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file, assigned_at: lane.task.assigned_at } : null,
       returned_at: nowIso(),
     });
-    lane.status = "dead";
+    fire("review_lane", lane, "abandon");
     lane.task = null;
     pushEvent(state, `lane ${params.lane} abandoned in-session${params.note ? `: ${params.note}` : ""} — lens coverage moves to the operator`);
     saveRun(state);
@@ -3850,20 +3849,20 @@ tools.next_cycle = {
     const state = loadRun(params.run_id);
     requireOpen(state);
     if (params.snapshot !== undefined) requireString(params.snapshot, "snapshot", { max: 300 });
-    if (params.artifact_path !== undefined && params.snapshot === undefined) throw new ToolError("artifact_path needs snapshot (that file's sha256)");
+    if (params.artifact_path !== undefined && params.snapshot === undefined) refuse("next_cycle.artifact-without-snapshot", "artifact_path needs snapshot (that file's sha256)");
     const diffRun = state.confirmation_scope === "diff";
     if (diffRun && params.snapshot !== undefined && params.artifact_path === undefined)
-      throw new ToolError("this run scopes confirmation cycles to the plan diff (confirmation_scope=diff): pass artifact_path (the plan file) with snapshot, so the tracker keeps a copy to diff");
+      refuse("next_cycle.snapshot-without-artifact", "this run scopes confirmation cycles to the plan diff (confirmation_scope=diff): pass artifact_path (the plan file) with snapshot, so the tracker keeps a copy to diff");
     if (state.skeleton_stage === "ralplan" && Object.values(state.lanes).some((lane) => lane.model)) {
       const pending = nextActions(state).now.filter((action) => action.tool === "assign_task" && action.args.kind === "attest");
       if (pending.length) {
         const ids = pending.flatMap((action) => action.args.finding_ids);
-        throw new ToolError(`record pending attestations for ${ids.join(", ")} before advancing; follow next_action`);
+        refuse("next_cycle.attestations-pending", `record pending attestations for ${ids.join(", ")} before advancing; follow next_action`);
       }
     }
     const cap = capInfo(state);
     if (cap.n + 1 > state.cycle_cap)
-      throw new ToolError(
+      refuse("next_cycle.cap",
         `${cap.label} is the last allowed by cycle_cap ${state.cycle_cap}: no further review cycle. Close the run (close_run, reason = the unresolved CRITICAL/MAJOR from gate_status) — it stays HELD and the residue goes forward with it`,
       );
     // checked before anything moves: a hash mismatch leaves the run where it was
@@ -3878,7 +3877,7 @@ tools.next_cycle = {
         now = crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex");
       } catch {}
       if (now !== null && now !== String(reuse).toLowerCase())
-        throw new ToolError(
+        refuse("next_cycle.plan-changed",
           `the plan file ${state.artifact_path} changed since gate_status recorded ${reuse} (it hashes to ${now} now): pass snapshot = that sha256 with artifact_path, so the cycle's diff ends at the revision the lanes will read`,
         );
     }
@@ -3926,7 +3925,7 @@ tools.next_cycle = {
         .map((d) => d.id);
       let keptDiscover = false;
       for (const [name, l] of Object.entries(state.lanes)) {
-        if (l.role === "verify") continue;
+        if (l.role === "verify" || l.replaced_by) continue; // a failed-over lane is out already: its backup is the reviewer
         if (l.role === "discover" && !keptDiscover) {
           keptDiscover = true;
           continue;
@@ -4021,11 +4020,11 @@ tools.ledger_add = {
   run(params) {
     const state = loadRun(params.run_id);
     requireOpen(state);
-    if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
+    if (!SEVERITIES.includes(params.severity)) refuse("ledger_add.severity", `severity must be one of ${SEVERITIES.join(", ")}`);
     const description = requireString(params.description, "description");
-    for (const key of ["gate_defect", "coverage", "test_hardening"]) if (params[key] !== undefined && typeof params[key] !== "boolean") throw new ToolError(`${key} must be a boolean`);
-    if (params.test_hardening === true && params.gate_defect === true) throw new ToolError("a test_hardening report is never a gate defect (a check that runs no test is gate_defect alone)");
-    if (params.test_hardening === true && state.monotonic_gate === true && params.severity === "CRITICAL") throw new ToolError("a test_hardening report is never CRITICAL (a CRITICAL defect is in shipped behaviour)");
+    for (const key of ["gate_defect", "coverage", "test_hardening"]) if (params[key] !== undefined && typeof params[key] !== "boolean") refuse("ledger_add.kind-type", `${key} must be a boolean`);
+    if (params.test_hardening === true && params.gate_defect === true) refuse("ledger_add.hardening-gate-defect", "a test_hardening report is never a gate defect (a check that runs no test is gate_defect alone)");
+    if (params.test_hardening === true && state.monotonic_gate === true && params.severity === "CRITICAL") refuse("ledger_add.hardening-critical", "a test_hardening report is never CRITICAL (a CRITICAL defect is in shipped behaviour)");
     const reportKinds = {
       ...(params.gate_defect === true ? { gate_defect: true } : {}),
       ...(params.coverage === true ? { coverage: true } : {}),
@@ -4038,7 +4037,7 @@ tools.ledger_add = {
       const missing = MUST_FIX_CLAIM_FIELDS.filter((key) => typeof params[key] !== "string" || !params[key].trim());
       const badKind = !missing.includes("scope_kind") && !SCOPE_KINDS.includes(params.scope_kind);
       if (missing.length || badKind)
-        throw new ToolError(
+        refuse("ledger_add.claim-fields",
           `a ${params.severity} finding${params.duplicate_of !== undefined ? " (a duplicate_of re-report too)" : ""} needs ${MUST_FIX_CLAIM_FIELDS.join(", ")}: ${[
             ...(missing.length ? [`missing ${missing.join(", ")}`] : []),
             ...(badKind ? [`scope_kind ${JSON.stringify(params.scope_kind)} is not one of ${SCOPE_KINDS.join(" | ")}`] : []),
@@ -4049,15 +4048,15 @@ tools.ledger_add = {
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
     // a re-report (duplicate_of) belongs to this cycle; its scope counts for the defect it reports (gate-model view)
     const cycleAdded = params.duplicate_of !== undefined || params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 });
-    if (cycleAdded > state.cycle) throw new ToolError(`cycle_added ${cycleAdded} is later than the current cycle ${state.cycle}: a finding belongs to the cycle whose review reported it`);
-    if (params.scope !== undefined && !FINDING_SCOPES.includes(params.scope)) throw new ToolError(`scope must be one of ${FINDING_SCOPES.join(", ")}`);
+    if (cycleAdded > state.cycle) refuse("ledger_add.future-cycle", `cycle_added ${cycleAdded} is later than the current cycle ${state.cycle}: a finding belongs to the cycle whose review reported it`);
+    if (params.scope !== undefined && !FINDING_SCOPES.includes(params.scope)) refuse("ledger_add.scope", `scope must be one of ${FINDING_SCOPES.join(", ")}`);
     const diff = cycleDiff(state, cycleAdded);
     if (diff && params.scope === undefined)
-      throw new ToolError(
+      refuse("ledger_add.scope-missing",
         `cycle ${cycleAdded} reviews the plan diff (confirmation_scope=diff): pass scope — in_diff (the lane's [IN-DIFF] tag: in a changed hunk or caused by a change) or outside_diff ([OUTSIDE-DIFF]: text the changes do not touch); for an untagged finding decide from the diff (${diff.cmd})`,
       );
     if (!diff && params.scope !== undefined && !fixLocked(state, cycleAdded))
-      throw new ToolError(
+      refuse("ledger_add.scope-unexpected",
         `scope applies only to findings of a diff-scoped confirmation cycle; cycle ${cycleAdded} of this run ${
           cycleAdded === 1 ? "is the blind full review" : state.confirmation_scope === "diff" ? "re-reviewed the whole plan (no stored snapshot copies to diff)" : "re-reviews the whole artifact (confirmation_scope=full)"
         } — drop scope`,
@@ -4068,10 +4067,10 @@ tools.ledger_add = {
       const orig = liveFinding(state, params.duplicate_of);
       const duplicateEvidence = state.runtime ? reviewRunEvidence(state, orig.id, params.evidence, "verified").evidence_id : null;
       const before = G.defectOf(state, orig.id);
-      if (!params.lane) throw new ToolError("duplicate_of requires lane (who re-discovered it)");
+      if (!params.lane) refuse("ledger_add.duplicate-lane", "duplicate_of requires lane (who re-discovered it)");
       const same = `add it as a new finding and link_duplicate it into ${orig.id} (a report made after a fix still reopens it)`;
-      if (orig.lane === params.lane) throw new ToolError(`${orig.id} was reported by ${params.lane} already — not an independent re-discovery; if ${params.lane} found it again in a later review, ${same}`);
-      if (orig.independent_reports.some((r) => r.lane === params.lane)) throw new ToolError(`${orig.id} already has an independent report from ${params.lane}; if this is a new report from a later review, ${same}`);
+      if (orig.lane === params.lane) refuse("ledger_add.duplicate-own", `${orig.id} was reported by ${params.lane} already — not an independent re-discovery; if ${params.lane} found it again in a later review, ${same}`);
+      if (orig.independent_reports.some((r) => r.lane === params.lane)) refuse("ledger_add.duplicate-twice", `${orig.id} already has an independent report from ${params.lane}; if this is a new report from a later review, ${same}`);
       const laneState = state.lanes[params.lane];
       // blind = the lane could not have seen the defect: a blind stance, or every report of it so far is from this round (lanes never see each other)
       const blind = laneState.role === "discover" || before.reports.every((r) => r.cycle === state.cycle);
@@ -4086,6 +4085,7 @@ tools.ledger_add = {
         ...reportKinds,
         blind,
         scope: params.scope ?? null,
+        ...(state.cycle_scope === "variant" ? { variant_id: state.current_variant } : {}),
         ts: nowIso(),
         ...(orig.id !== params.duplicate_of ? { reported_against: params.duplicate_of } : {}),
       });
@@ -4109,7 +4109,7 @@ tools.ledger_add = {
     }
     state.finding_seq += 1;
     const id = `F-${String(state.finding_seq).padStart(3, "0")}`;
-    const finding = G.newFinding(state, {
+    create("finding", "report"); const finding = G.newFinding(state, {
       id,
       cycle_added: cycleAdded,
       scope: params.scope ?? null,
@@ -4135,7 +4135,7 @@ tools.approve_review_scope = {
   run(params) {
     const state = loadRun(params.run_id); requireOpen(state);
     const finding = liveFinding(state, params.finding_id);
-    if (finding.claim?.scope_kind !== "new_scope") throw new ToolError("finding is already within requirements/stakes");
+    if (finding.claim?.scope_kind !== "new_scope") refuse("approve_review_scope.in-scope", "finding is already within requirements/stakes");
     requireString(params.evidence, "scope decision evidence");
     finding.scope_approval ??= { evidence: params.evidence, claim_sha256: finding.claim_sha256, at: nowIso() };
     saveRun(state); return finding;
@@ -4188,7 +4188,7 @@ function refuseUnansweredDisagreement(state, f, d) {
   if (!disagreement) return;
   const lanes = disagreement.lower_rated_by.join(", ");
   const ratings = disagreement.reports.map((r) => `${r.lane ?? "operator"}: ${r.severity}${r.realism ? ` ${r.realism}` : ""}`).join("; ");
-  throw new ToolError(`${f.id} is rated lower by ${lanes} (${ratings}): adopting it needs a note that answers ${lanes}`);
+  refuse("adjudicate.unanswered-disagreement", `${f.id} is rated lower by ${lanes} (${ratings}): adopting it needs a note that answers ${lanes}`);
 }
 
 tools.adjudicate = {
@@ -4213,42 +4213,42 @@ tools.adjudicate = {
   run(params) {
     const state = loadRun(params.run_id);
     requireOpen(state);
-    if (!DISPOSITIONS.includes(params.disposition)) throw new ToolError(`disposition must be one of ${DISPOSITIONS.join(", ")}`);
+    if (!DISPOSITIONS.includes(params.disposition)) refuse("adjudicate.disposition", `disposition must be one of ${DISPOSITIONS.join(", ")}`);
     if (params.user_decision !== undefined) {
       requireString(params.user_decision, "user_decision");
-      if (params.disposition !== "ADJUDICATED-INVALID") throw new ToolError("user_decision applies only to ADJUDICATED-INVALID (STALE is answered empirically; adopting needs no ruling)");
+      if (params.disposition !== "ADJUDICATED-INVALID") refuse("adjudicate.ruling-not-rejection", "user_decision applies only to ADJUDICATED-INVALID (STALE is answered empirically; adopting needs no ruling)");
     }
     if (params.cycle_fixed !== undefined) requireInt(params.cycle_fixed, "cycle_fixed", { min: 1 });
-    if (params.note != null && typeof params.note !== "string") throw new ToolError("note must be a non-empty string");
+    if (params.note != null && typeof params.note !== "string") refuse("adjudicate.note-type", "note must be a non-empty string");
     const f = liveFinding(state, params.finding_id); // a merged finding resolves to the one that carries it
     const d = G.defectOf(state, f.id);
     if (params.disposition === "ADOPTED" && !params.note?.trim()) refuseUnansweredDisagreement(state, f, d);
     if (params.note != null) requireString(params.note, "note");
     if (params.evidence !== undefined) requireString(params.evidence, "evidence");
-    if (params.rebaseline !== undefined && typeof params.rebaseline !== "boolean") throw new ToolError("rebaseline must be a boolean");
+    if (params.rebaseline !== undefined && typeof params.rebaseline !== "boolean") refuse("adjudicate.rebaseline-type", "rebaseline must be a boolean");
     if (params.rebaseline) {
-      if (!state.runtime) throw new ToolError("rebaseline applies to a runtime run only");
+      if (!state.runtime) refuse("adjudicate.rebaseline-no-runtime", "rebaseline applies to a runtime run only");
       // d.disposition is the defect's: ADOPTED when a merged report was adopted even if this root never was, so the
       // forced-re-adjudication note check below may not run. Require the note here.
       if (params.disposition !== "ADOPTED" || d.disposition !== "ADOPTED" || params.force !== true || !params.note)
-        throw new ToolError("rebaseline replaces the replay receipt of an ADOPTED finding: pass disposition ADOPTED, force=true, a note and the new verified receipt as evidence");
-      if (params.runtime_obligation !== undefined) throw new ToolError("rebaseline and runtime_obligation are exclusive");
+        refuse("adjudicate.rebaseline-form", "rebaseline replaces the replay receipt of an ADOPTED finding: pass disposition ADOPTED, force=true, a note and the new verified receipt as evidence");
+      if (params.runtime_obligation !== undefined) refuse("adjudicate.rebaseline-obligation", "rebaseline and runtime_obligation are exclusive");
       // A finding bound to a live pin has no replay receipt: adjudication would keep the pin and skip receipt validation.
       if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
-        throw new ToolError(`rebaseline replaces a replay receipt; ${f.id} is bound to pin ${f.runtime_obligation}, which has none`);
-      if (!Orb.runtimeAssertion(params.evidence)) throw new ToolError("rebaseline needs evidence citing a verified OrbStack receipt (E- id) on the current review target");
+        refuse("adjudicate.rebaseline-pinned", `rebaseline replaces a replay receipt; ${f.id} is bound to pin ${f.runtime_obligation}, which has none`);
+      if (!Orb.runtimeAssertion(params.evidence)) refuse("adjudicate.rebaseline-receipt", "rebaseline needs evidence citing a verified OrbStack receipt (E- id) on the current review target");
     }
     if (f.disposition && params.force !== true)
-      throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
+      refuse("adjudicate.already", `${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
     if (f.disposition && params.force === true && !params.note)
-      throw new ToolError("forced re-adjudication requires a note explaining why");
+      refuse("adjudicate.force-note", "forced re-adjudication requires a note explaining why");
     if (state.runtime && params.user_decision !== undefined) {
-      if (params.runtime_obligation !== undefined) throw new ToolError("runtime_obligation applies only to ADOPTED");
+      if (params.runtime_obligation !== undefined) refuse("adjudicate.obligation-on-rejection", "runtime_obligation applies only to ADOPTED");
       f.runtime_disposition = null;
       f.runtime_obligation = null;
     } else if (state.runtime) {
       if (params.runtime_obligation !== undefined && (params.disposition !== "ADOPTED" || !planObligation(state, params.runtime_obligation)))
-        throw new ToolError(`runtime_obligation must name a pin in the current gated plan for proposed behavior. Valid pins: ${[...gatedPlanPins(state)].join(", ") || "none (check the gated plan revision)"}`);
+        refuse("adjudicate.obligation-pin", `runtime_obligation must name a pin in the current gated plan for proposed behavior. Valid pins: ${[...gatedPlanPins(state)].join(", ") || "none (check the gated plan revision)"}`);
       const obligation = params.runtime_obligation ?? f.runtime_obligation;
       if (params.disposition === "ADOPTED" && obligation && planObligation(state, obligation)) {
         f.runtime_obligation = obligation;
@@ -4260,10 +4260,10 @@ tools.adjudicate = {
         // receipt the FIXED replay never uses. Say so instead of drifting silently.
         const cited = Orb.runtimeAssertion(params.evidence);
         if (existing && cited && cited !== existing.evidence_id)
-          throw new ToolError(`${f.id}: its replay receipt stays ${existing.evidence_id}; cite that one, or pass rebaseline=true to replace it with ${cited}`);
+          refuse("adjudicate.other-receipt", `${f.id}: its replay receipt stays ${existing.evidence_id}; cite that one, or pass rebaseline=true to replace it with ${cited}`);
         const receipt = existing || reviewRunEvidence(state, f.id, params.evidence, outcome);
         if (!existing && params.disposition === "ADOPTED" && state.reachability_rules && staticOnlyAdoption(state, d, receipt))
-          throw new ToolError(`${f.id} is a ${d.severity ?? d.severity_reported} adopted on ${receipt.evidence_id} only, a static code check (inspect-only commands such as grep or sed): adopt it on a test run or on a call to the entry point as the stated caller that shows the wrong output, or rate it EDGE`);
+          refuse("adjudicate.static-only", `${f.id} is a ${d.severity ?? d.severity_reported} adopted on ${receipt.evidence_id} only, a static code check (inspect-only commands such as grep or sed): adopt it on a test run or on a call to the entry point as the stated caller that shows the wrong output, or rate it EDGE`);
         f.runtime_disposition = receipt.evidence_id;
         f.runtime_obligation = null;
       }
@@ -4274,11 +4274,11 @@ tools.adjudicate = {
       const c = findingConsensus(f, state);
       const evidenced = c.evidenced_confirms_by.length > 0 || c.independent_by.length > 0 || c.has_repro || params.evidence !== undefined || Boolean(f.runtime_obligation);
       if (!evidenced)
-        throw new ToolError(
+        refuse("adjudicate.uncorroborated",
           `${f.id} is a ${d.severity ?? d.severity_reported} with no evidenced corroboration (no evidenced CONFIRM, blind re-discovery or repro): pass evidence (what you checked), or cross-examine it first with assign_task kind=attest`,
         );
     }
-    if (state.review_contract_version === 1 && params.disposition === "ADOPTED" && f.claim?.scope_kind === "new_scope" && !f.scope_approval) throw new ToolError("new scope requires approve_review_scope before adoption");
+    if (state.review_contract_version === 1 && params.disposition === "ADOPTED" && f.claim?.scope_kind === "new_scope" && !f.scope_approval) refuse("adjudicate.scope-unapproved", "new scope requires approve_review_scope before adoption");
     if (params.evidence !== undefined) f.adoption_evidence = params.evidence;
     if (f.disposition) {
       f.adjudication_history.push({
@@ -4295,7 +4295,7 @@ tools.adjudicate = {
     // every adjudication resets cycle_fixed unless explicitly (re)supplied — ADJUDICATED-INVALID must not look fixed.
     // It is an event in the ledger order: it answers the reports on record now (a later report re-opens a dismissed
     // defect), and a cycle_fixed is a fix event (a later report says that fix did not hold).
-    G.recordAdjudication(state, f, params.disposition, params.cycle_fixed !== undefined ? params.cycle_fixed : null);
+    fire("finding", f, "adjudicate", { to: params.disposition, history: true, write: () => G.recordAdjudication(state, f, params.disposition, params.cycle_fixed !== undefined ? params.cycle_fixed : null) });
     f.disposition_note = params.note ?? null;
     pushEvent(state, `adjudicate ${f.id} -> ${f.disposition}${f.id !== params.finding_id ? ` (via ${params.finding_id}, merged into it)` : ""}`);
     saveRun(state);
@@ -4325,9 +4325,9 @@ tools.accept_fix = {
     requireString(params.operator_decision, "operator_decision");
     const f = liveFinding(state, params.finding_id);
     const d = G.defectOf(state, f.id);
-    if (d.disposition !== "ADOPTED") throw new ToolError(`${f.id} is ${d.disposition ?? "unadjudicated"}: only an ADOPTED finding's fix can be accepted (adjudicate it first)`);
+    if (d.disposition !== "ADOPTED") refuse("accept_fix.not-adopted", `${f.id} is ${d.disposition ?? "unadjudicated"}: only an ADOPTED finding's fix can be accepted (adjudicate it first)`);
     if (!d.fix_landed) {
-      throw new ToolError(d.rereported.length
+      refuse("accept_fix.no-fix", d.rereported.length
         ? `${f.id} was reported again after its fix (${d.rereported.map((r) => r.lane ?? "operator").join(", ")}): land a new fix before accepting it`
         : `${f.id} has no landed fix: nothing to accept (cycle_fixed is unset)`);
     }
@@ -4376,14 +4376,14 @@ tools.gate_status = {
   },
   run(params) {
     const state = loadRun(params.run_id);
-    if (params.artifact_path !== undefined && params.snapshot === undefined) throw new ToolError("artifact_path needs snapshot (that file's sha256)");
+    if (params.artifact_path !== undefined && params.snapshot === undefined) refuse("gate_status.artifact-without-snapshot", "artifact_path needs snapshot (that file's sha256)");
     let retargeted = null;
     if (params.snapshot !== undefined) {
       requireString(params.snapshot, "snapshot", { max: 300 });
       requireOpen(state);
       const changed = state.gated_snapshots[String(state.cycle)] !== params.snapshot;
       if (changed && state.confirmation_scope === "diff" && params.artifact_path === undefined)
-        throw new ToolError("this run scopes confirmation cycles to the plan diff (confirmation_scope=diff): pass artifact_path (the plan file) with the new snapshot, so the tracker keeps a copy to diff");
+        refuse("gate_status.snapshot-without-artifact", "this run scopes confirmation cycles to the plan diff (confirmation_scope=diff): pass artifact_path (the plan file) with the new snapshot, so the tracker keeps a copy to diff");
       const stored = params.artifact_path !== undefined ? storeSnapshot(state.base_dir, params.snapshot, params.artifact_path) : null;
       const moved = stored && state.artifact_path !== stored.artifact_path;
       if (changed) {
@@ -4407,7 +4407,7 @@ tools.gate_status = {
         JSON.stringify(last.reasons) === JSON.stringify(g.reasons) &&
         JSON.stringify(last.warnings ?? []) === JSON.stringify(g.warnings);
       if (!identical) {
-        state.gate_evaluations.push({
+        fire("review_gate", state, "evaluate", { to: g.gate, gate: g, write: () => state.gate_evaluations.push({
           ts: nowIso(),
           cycle: state.cycle,
           gate: g.gate,
@@ -4416,7 +4416,7 @@ tools.gate_status = {
           denominator: g.voting.denominator,
           reasons: g.reasons,
           warnings: g.warnings,
-        });
+        }) });
         if (state.gate_evaluations.length > 100) state.gate_evaluations.splice(0, state.gate_evaluations.length - 100);
         pushEvent(state, `gate evaluated: ${g.gate} (cycle ${state.cycle})`);
         saveRun(state);
@@ -4440,6 +4440,9 @@ tools.gate_status = {
 // named record call. The orchestrator executes these; it does not decide the flow itself.
 function nextActions(state) {
   const res = nextActionsCore(state);
+  // pins and receipts are read against the gated plan: with the plan edited since, an adjudication or attestation is refused
+  const edited = state.runtime && state.status === "open" && !state.gate_for && res.now.some((a) => a.tool === "adjudicate" || a.args?.kind === "attest") ? editedSinceGated(state, "deciding on it or attesting it") : null;
+  if (edited) res.now = [edited];
   let source;
   let receipts;
   const planMemo = {};
@@ -4458,6 +4461,11 @@ function nextActions(state) {
     });
   };
   for (const action of res.now) {
+    // a pin is read off the plan as it is gated: an edited plan has none until gate_status records it
+    if (state.runtime && action.edit && action.then?.tool === "adjudicate" && state.artifact_path && !state.gate_for) Object.assign(action, {
+      record: { tool: "gate_status", args: { run_id: state.run_id, artifact_path: state.artifact_path }, needs: "snapshot = the edited plan's sha256" },
+      needs: "Edit the plan, make the `record` call, then the `then` call. Its runtime_obligation is a pin of the edited plan that states the fixed behavior (a finding already bound to one keeps it); without a pin, FIXED needs a contradicted receipt on the reviewed source.",
+    });
     if (state.runtime && action.tool === "adjudicate") {
       action.runtime_evidence = choices(action.args.finding_id, ["verified", "contradicted"]);
       action.runtime_obligation_pins = [...(planMemo.pins ??= gatedPlanPins(state))];
@@ -4533,6 +4541,8 @@ function lastResort(state, g) {
   return [{ tool: "close_run", args: { run_id: run, reason: `cycle cap ${state.cycle_cap} reached, gate ${g.gate}; residue: ${residue.join(", ") || g.reasons.join("; ").slice(0, 200)}` }, why: `${blocked} — no further cycle: the run closes with the residue` }];
 }
 
+// The plan file against the gated revision: close_run refuses one that changed since, so the gate is evaluated again first.
+const editedSinceGated = (state, before = "closing") => { const gated = gatedSnapshot(state); if (!state.artifact_path || (!gated && !state.runtime)) return null; let now = null; try { now = crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex"); } catch {} return now === gated ? null : now ? { tool: "gate_status", args: { run_id: state.run_id, snapshot: now, artifact_path: state.artifact_path }, why: `${gated ? `the plan changed since the gated revision ${gated}` : `no revision of the plan is recorded for cycle ${state.cycle}`}: gate the current one before ${before}` } : { edit: `restore ${state.artifact_path}: the gated plan cannot be read`, then: { tool: "next_action", args: { run_id: state.run_id } } }; };
 function nextActionsCore(state) {
   const now = [];
   const waiting = [];
@@ -4584,7 +4594,7 @@ function nextActionsCore(state) {
       const applied = Boolean(prop && d.fix && (Number.isFinite(prop.seq) ? d.fix.seq > prop.seq : d.fix.cycle === cycle));
       if (d.fix_landed && !d.fix_attestation && (!prop || applied)) {
         // a landed fix waiting for its FIXED attestation; this cycle's applied proposals wait for the recorded revision
-        if (d.fix.cycle === cycle && gateNeeded) continue;
+        if (d.fix.recorded === cycle && gateNeeded) continue;
         const by = pickAttester(d, Object.keys(state.lanes).filter((n) => usable(n) && !d.authors.includes(n) && n !== prop?.lane));
         if (by) attestBy.set(by, [...(attestBy.get(by) ?? []), d.id]);
         else noAttester.push(d);
@@ -4690,12 +4700,12 @@ function nextActionsCore(state) {
 
   // 5. fixes: land them, then a FIXED attestation by a lane that did not author the fix
   const g = computeGate(state);
-  const gated = gatedSnapshot(state);
+  const gated = gatedSnapshot(state); for (const d of defects.filter((x) => (g.combo_insufficient ?? []).some((e) => e.startsWith(`${x.id}(`)))) now.push({ tool: "adjudicate", args: { run_id: run, finding_id: d.id, force: true }, why: `${d.id} was dismissed as ${d.disposition}: a must-fix of an attack lane is adopted or refuted`, needs: "disposition = ADOPTED (with evidence) or ADJUDICATED-INVALID, and a note" });
   if (state.gate_for) {
     // spec-ralph's gate: the next waves fix what this cycle adopted (record_wave_gate turns it into tasks).
     // Only carried findings (landed by an earlier wave, adjudicated with this cycle) are attested here.
     const carriedBy = new Map();
-    for (const d of adopted.filter((x) => x.fix && x.fix.cycle === cycle && !x.resolved)) {
+    for (const d of adopted.filter((x) => x.fix && x.fix.recorded === cycle && !x.resolved)) {
       const lane = Object.keys(state.lanes).find((n) => n !== d.root.lane && !d.authors.includes(n) && usable(n));
       if (lane) carriedBy.set(lane, [...(carriedBy.get(lane) ?? []), d.id]);
     }
@@ -4713,7 +4723,7 @@ function nextActionsCore(state) {
   // advisory runs have no gate: a revised plan needs no FIXED attestation, the next attack round reviews it
   for (const d of state.mode === "advisory" ? [] : adopted.filter((x) => x.fix_landed)) {
     const att = d.fix_attestation;
-    const stale = d.resolved && d.fix.cycle === cycle && gated && (att.snapshot ?? null) !== gated && d.severity === "CRITICAL";
+    const stale = d.resolved && d.fix.recorded === cycle && gated && (att.snapshot ?? null) !== gated && d.severity === "CRITICAL";
     if (d.resolved && !stale) continue;
     if (att && att.stance !== "FIXED") {
       // attested PARTIAL / NOT-FIXED: another attestation of the same fix changes nothing, the fix does
@@ -4726,6 +4736,15 @@ function nextActionsCore(state) {
   }
   for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: `FIXED/PARTIAL/NOT-FIXED attestation on the gated revision${gated ? ` (${gated})` : ""} by a lane that did not author the fix` });
   addAttester();
+  // a decided finding whose evidence no longer stands (its pin left the gated plan, its receipt is of another source) or
+  // whose fix a lane rejected: nothing above names it when it is no must-fix, and another cycle would not settle it
+  if (!now.length) for (const c of g.runtime_claims ?? []) {
+    const d = defects.find((x) => x.id === c.claim);
+    if (!d || c.build_obligation || !["pending", "blocked"].includes(c.status) || d.disposition === null) continue;
+    if (d.disposition === "ADOPTED" && runtimeStore.evidence(state.run_id, d.root.runtime_disposition)?.outcome === "verified" && !d.fix_attestation) continue; // advisory: no fix is verified there
+    if (d.disposition === "ADOPTED" && d.fix_landed && ["PARTIAL", "NOT-FIXED"].includes(d.fix_attestation?.stance)) now.push({ edit: `fix ${d.id} again in the artifact: ${d.fix_attestation.lane} attested the fix ${d.fix_attestation.stance}`, then: fixedStep(d) });
+    else now.push({ tool: "adjudicate", args: { run_id: run, finding_id: d.id, force: true }, why: `${d.id} is ${d.disposition}, but its evidence does not stand on the current review target${c.reason ? ` (${c.reason.slice(0, 200)})` : ""}: decide it again, with a note` });
+  }
   if (now.length) return { phase: "fix", strategy, now, waiting, gate: { gate: g.gate, reasons: g.reasons } };
 
   // 6. the gate
@@ -4738,7 +4757,7 @@ function nextActionsCore(state) {
     return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: fresh.length ? `advisory: cap reached; unreviewed residue: ${fresh.join(", ")}` : `advisory: cycle ${cycle} adopted no CRITICAL/MAJOR` } }], waiting, gate: { gate: g.gate, reasons: g.reasons } };
   }
   const lateIds = new Set(g.late_findings.map((f) => f.id));
-  if (g.gate === "OPEN") {
+  if (g.gate === "OPEN") { const edited = editedSinceGated(state); if (edited) return { phase: "gate", strategy, now: [edited], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings } };
     const late = g.late_findings.length ? `; late findings (outside the reviewed diff, fixed and attested FIXED): ${g.late_findings.map((f) => `${f.id} ${f.severity} ${f.title}`).join("; ")}` : "";
     return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: `gate OPEN at cycle ${cycle}${late}`, ...(state.artifact_path && gatedSnapshot(state) ? { expected_snapshot: gatedSnapshot(state), expected_gate: g.gate } : {}) }, why: `gate OPEN: finalize the reviewed revision before writing approval metadata${late ? "; list the late findings at approval" : ""}` }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings } };
   }
@@ -4965,11 +4984,11 @@ tools.attest = {
     const state = loadRun(params.run_id);
     requireOpen(state);
     laneOrThrow(state, params.lane);
-    if (!Array.isArray(params.attestations) || params.attestations.length === 0) throw new ToolError("attestations must be a non-empty array");
-    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    if (!Array.isArray(params.attestations) || params.attestations.length === 0) refuse("attest.empty", "attestations must be a non-empty array");
+    if (params.force !== undefined && params.force !== true) refuse("attest.force-type", "force must be boolean true if provided");
     const applied = [];
     for (const att of params.attestations) {
-      if (typeof att !== "object" || att === null) throw new ToolError("each attestation must be an object");
+      if (typeof att !== "object" || att === null) refuse("attest.item-type", "each attestation must be an object");
       if (att.evidence !== undefined) requireString(att.evidence, `${att.finding_id ?? "attestation"}: evidence`);
       if (att.snapshot !== undefined) requireString(att.snapshot, "snapshot", { max: 300 });
       const f = applyAttestation(state, params.lane, { finding_id: att.finding_id, stance: att.stance, evidence: att.evidence, snapshot: att.snapshot }, "manual", params.force === true);
@@ -5010,7 +5029,7 @@ tools.apply_consensus = {
     const refuteMin = params.refute_min === undefined ? 2 : requireInt(params.refute_min, "refute_min", { min: 1 });
     const requireJev = params.require_jev_evidence === true;
     const threshold = params.jev_threshold ?? jev.DEFAULT_THRESHOLD;
-    if (typeof threshold !== "number" || threshold <= 0 || threshold > 1) throw new ToolError("jev_threshold must be a number in (0, 1]");
+    if (typeof threshold !== "number" || threshold <= 0 || threshold > 1) refuse("apply_consensus.threshold", "jev_threshold must be a number in (0, 1]");
     const dry = params.dry_run === true;
     const adopted = [];
     const invalid = [];
@@ -5078,7 +5097,7 @@ tools.apply_consensus = {
       // an adjudication is an event in the ledger order; one that replaces an earlier adjudication keeps it in the history
       const settle = (f, disposition, note) => {
         if (f.disposition) f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
-        G.recordAdjudication(state, f, disposition, null);
+        fire("finding", f, "adjudicate", { to: disposition, history: true, write: () => G.recordAdjudication(state, f, disposition, null) });
         f.disposition_note = note;
       };
       for (const f of adopted) settle(f, "ADOPTED", `consensus: ${basis.get(f.id)}`);
@@ -5118,7 +5137,7 @@ tools.add_lane = {
     const state = loadRun(params.run_id);
     requireOpen(state);
     const lane = requireLaneId(params.lane);
-    if (Object.hasOwn(state.lanes, lane)) throw new ToolError(`lane "${lane}" already exists in this run`);
+    if (Object.hasOwn(state.lanes, lane)) refuse("add_lane.exists", `lane "${lane}" already exists in this run`);
     const role = normalizeRole(params.role, state.mode, lane);
     const lens = params.lens ?? LANE_LENSES[laneBase(lane)];
     if (lens !== undefined) requireString(lens, "lens", { max: 300 });
@@ -5127,7 +5146,7 @@ tools.add_lane = {
       lens,
       ...laneTuning(params, lane),
       companion: resolveCompanion(laneBase(lane)),
-      status: "unassigned",
+      status: create("review_lane", "add"),
       task: null,
       results: [],
       aux_tasks: [],
@@ -5250,7 +5269,7 @@ tools.lane_stats = {
         }
       }
     } else {
-      if (!params.run_id) throw new ToolError("run_id is required unless all_runs=true");
+      if (!params.run_id) refuse("lane_stats.run-missing", "run_id is required unless all_runs=true");
       laneStatsFor(loadRun(params.run_id), acc);
     }
     return {
@@ -5280,22 +5299,22 @@ tools.link_duplicate = {
   run(params) {
     const state = loadRun(params.run_id);
     requireOpen(state);
-    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    if (params.force !== undefined && params.force !== true) refuse("link_duplicate.force-type", "force must be boolean true if provided");
     const find = (id) => {
       const x = state.findings.find((y) => y.id === id);
-      if (!x) throw new ToolError(`unknown finding_id ${id}`);
+      if (!x) refuse("link_duplicate.unknown", `unknown finding_id ${id}`);
       return x;
     };
     const f = find(params.finding_id);
     find(params.duplicate_of);
     const o = G.liveRoot(state.findings, params.duplicate_of); // merged chains resolve to their live root
-    if (o.id === f.id) throw new ToolError("a finding cannot be merged into itself");
-    if (f.merged_into) throw new ToolError(`${f.id} is already merged into ${f.merged_into}`);
+    if (o.id === f.id) refuse("link_duplicate.self", "a finding cannot be merged into itself");
+    if (f.merged_into) refuse("link_duplicate.merged", `${f.id} is already merged into ${f.merged_into}`);
     const children = state.findings.filter((x) => x.merged_into === f.id).map((x) => x.id);
-    if (children.length) throw new ToolError(`${f.id} already has duplicates merged into it (${children.join(", ")}) — merge in the other direction (${o.id} into ${f.id})`);
-    if (f.disposition && params.force !== true) throw new ToolError(`${f.id} is already adjudicated ${f.disposition}; pass force=true to merge anyway (recorded)`);
+    if (children.length) refuse("link_duplicate.has-children", `${f.id} already has duplicates merged into it (${children.join(", ")}) — merge in the other direction (${o.id} into ${f.id})`);
+    if (f.disposition && params.force !== true) refuse("link_duplicate.adjudicated", `${f.id} is already adjudicated ${f.disposition}; pass force=true to merge anyway (recorded)`);
     if (o.disposition === "ADJUDICATED-INVALID" && params.force !== true)
-      throw new ToolError(`${o.id} is ADJUDICATED-INVALID — adjudicate ${f.id} on its own, or force=true (the merged defect then needs adjudicating again unless ${f.id}'s report was rejected too)`);
+      refuse("link_duplicate.into-invalid", `${o.id} is ADJUDICATED-INVALID — adjudicate ${f.id} on its own, or force=true (the merged defect then needs adjudicating again unless ${f.id}'s report was rejected too)`);
     if (state.runtime && !(f.runtime_obligation && f.runtime_obligation === o.runtime_obligation && planObligation(state, f.runtime_obligation))) {
       f.runtime_duplicate = reviewRunEvidence(state, f.id, params.evidence, f.disposition === "ADJUDICATED-INVALID" ? "contradicted" : "verified").evidence_id;
     }
@@ -5333,7 +5352,7 @@ tools.link_duplicate = {
       o.attestations.push({ ...a, via: f.id });
       carried.push(`${a.lane}:${a.stance}`);
     }
-    G.recordMerge(state, f, o);
+    fire("finding", f, "merge", { into: o, write: () => G.recordMerge(state, f, o) });
     if (reportKind.endsWith("counts as corroboration") && !findingConsensus(o, state).independent_by.includes(f.lane))
       reportKind = `independent report — ${f.lane} rates ${o.id} lower, so it does not corroborate it`;
     pushEvent(state, `link_duplicate ${f.id} -> ${o.id}${params.force === true && f.disposition ? ` (forced; ${f.id} was ${f.disposition})` : ""}`);
@@ -5362,7 +5381,7 @@ async function jevClientOrToolError() {
   try {
     return await jev.getClient();
   } catch (err) {
-    throw new ToolError(`Jev unavailable: ${err.message}`);
+    refuse("jev.unavailable", `Jev unavailable: ${err.message}`);
   }
 }
 
@@ -5396,10 +5415,10 @@ tools.jev_check_evidence = {
     const maxFindings = params.max_findings === undefined ? 40 : requireInt(params.max_findings, "max_findings", { min: 1 });
     let scope;
     if (params.finding_ids !== undefined) {
-      if (!Array.isArray(params.finding_ids) || !params.finding_ids.length) throw new ToolError("finding_ids must be a non-empty array");
+      if (!Array.isArray(params.finding_ids) || !params.finding_ids.length) refuse("jev_check_evidence.findings", "finding_ids must be a non-empty array");
       scope = params.finding_ids.map((id) => {
         const f = state.findings.find((x) => x.id === id);
-        if (!f) throw new ToolError(`unknown finding_id ${id}`);
+        if (!f) refuse("jev_check_evidence.unknown", `unknown finding_id ${id}`);
         return f;
       });
     } else scope = G.defectViews(state).filter((d) => d.reported_must_fix).map((d) => d.root);
@@ -5475,7 +5494,7 @@ tools.jev_find_duplicates = {
     let state = loadRun(params.run_id);
     requireOpen(state);
     const minSimilarity = params.min_similarity ?? 0.12;
-    if (typeof minSimilarity !== "number" || minSimilarity < 0) throw new ToolError("min_similarity must be a non-negative number");
+    if (typeof minSimilarity !== "number" || minSimilarity < 0) refuse("jev_find_duplicates.similarity", "min_similarity must be a non-negative number");
     const maxPairs = params.max_pairs === undefined ? 150 : requireInt(params.max_pairs, "max_pairs", { min: 1 });
     const eligible = (f) => !f.merged_into && f.disposition !== "ADJUDICATED-INVALID" && f.disposition !== "STALE";
     const items = state.findings.filter(eligible);
@@ -5588,9 +5607,9 @@ tools.record_synthesis = {
   },
   run(params) {
     const state = loadRun(params.run_id);
-    if (state.kind === "implement") throw new ToolError("synthesis requires a review run");
+    if (state.kind === "implement") refuse("record_synthesis.build-run", "synthesis requires a review run");
     const cycle = requireInt(params.cycle, "cycle", { min: 1 });
-    if (cycle > state.cycle) throw new ToolError("synthesis cycle has not started");
+    if (cycle > state.cycle) refuse("record_synthesis.future-cycle", "synthesis cycle has not started");
     const text = requireString(params.text, "text", { max: 256 * 1024 });
     const dir = path.join(state.base_dir, "review-run", state.run_id);
     fs.mkdirSync(dir, { recursive: true });
@@ -5710,14 +5729,14 @@ tools.close_run = {
     // index entry. ENOENT only — other read failures stay errors so a
     // transient fault cannot desync tracker.json from the index.
     const index = loadIndex();
-    if (!Object.hasOwn(index, params.run_id)) throw new ToolError(`unknown run_id "${params.run_id}" (see list_runs)`);
+    if (!Object.hasOwn(index, params.run_id)) refuse("close_run.unknown", `unknown run_id "${params.run_id}" (see list_runs)`);
     const entry = index[params.run_id];
     let vanished = false;
     try {
       fs.readFileSync(entry.state_path, "utf8");
     } catch (err) {
-      if (err.code !== "ENOENT") throw new ToolError(`state file unreadable for ${params.run_id}: ${entry.state_path} (${err.message})`);
-      if (entry.status === "closed") throw new ToolError(`run ${params.run_id} is closed`);
+      if (err.code !== "ENOENT") refuse("close_run.state-unreadable", `state file unreadable for ${params.run_id}: ${entry.state_path} (${err.message})`);
+      if (entry.status === "closed") refuse("close_run.closed", `run ${params.run_id} is closed`);
       vanished = true;
     }
     if (vanished) {
@@ -5740,20 +5759,20 @@ tools.close_run = {
     requireOpen(state);
     const inFlight = Object.entries(state.lanes).filter(([, l]) => l.status === "assigned").map(([n]) => n);
     if (inFlight.length && params.force !== true)
-      throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record or force`);
+      refuse("close_run.lanes-in-flight", `lanes still in flight: ${inFlight.join(", ")} — record or force`);
     const snapshot = gatedSnapshot(state) ?? null;
     if (params.expected_snapshot !== undefined) {
       const actual = state.artifact_path && crypto.createHash("sha256").update(fs.readFileSync(state.artifact_path)).digest("hex");
       if (snapshot !== params.expected_snapshot || actual !== snapshot) {
-        throw new ToolError("The plan changed after gate evaluation. Run gate_status on the current revision before finalizing.");
+        refuse("close_run.plan-changed", "The plan changed after gate evaluation. Run gate_status on the current revision before finalizing.");
       }
     }
     const g = computeGate(state);
     if (params.expected_gate !== undefined && params.expected_gate !== g.gate) {
-      throw new ToolError(`The gate changed to ${g.gate}. Run gate_status and review the updated reasons before finalizing.`);
+      refuse("close_run.gate-changed", `The gate changed to ${g.gate}. Run gate_status and review the updated reasons before finalizing.`);
     }
     if (inFlight.length) pushEvent(state, `close_run forced past in-flight lanes: ${inFlight.join(", ")}`);
-    state.status = "closed";
+    fire("review_run", state, "close", { reason });
     state.close_reason = reason;
     const rexTabs = REX.closeRunTabs(rexTabsRoot(state));
     if (rexTabs.length) pushEvent(state, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
@@ -5831,14 +5850,14 @@ const hashText = (text) => crypto.createHash("sha256").update(canonicalPayload(t
 
 function payloadHash(state, params, { required }) {
   const given = ["payload", "payload_file", "payload_sha256"].filter((k) => params[k] !== undefined);
-  if (given.length > 1) throw new ToolError(`pass only one of payload, payload_file, payload_sha256 (got ${given.join(", ")})`);
+  if (given.length > 1) refuse("variant.two-payloads", `pass only one of payload, payload_file, payload_sha256 (got ${given.join(", ")})`);
   if (!given.length) {
-    if (required) throw new ToolError("one of payload, payload_file or payload_sha256 is required");
+    if (required) refuse("variant.no-payload", "one of payload, payload_file or payload_sha256 is required");
     return null;
   }
   if (params.payload_sha256 !== undefined) {
     if (typeof params.payload_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.payload_sha256))
-      throw new ToolError("payload_sha256 must be 64 lowercase hex chars");
+      refuse("variant.payload-hash", "payload_sha256 must be 64 lowercase hex chars");
     return params.payload_sha256;
   }
   let text;
@@ -5847,7 +5866,7 @@ function payloadHash(state, params, { required }) {
     try {
       text = fs.readFileSync(file, "utf8");
     } catch (err) {
-      throw new ToolError(`payload_file unreadable: ${file} (${err.code ?? err.message})`);
+      refuse("variant.payload-unreadable", `payload_file unreadable: ${file} (${err.code ?? err.message})`);
     }
   } else {
     text = requireString(params.payload, "payload", { max: 500000 });
@@ -5856,20 +5875,20 @@ function payloadHash(state, params, { required }) {
 }
 
 function requireStringArray(v, what, { max = 100, itemMax = 120 } = {}) {
-  if (!Array.isArray(v) || v.length > max) throw new ToolError(`${what} must be an array of at most ${max} strings`);
+  if (!Array.isArray(v) || v.length > max) refuse("list.format", `${what} must be an array of at most ${max} strings`);
   const out = v.map((x) => requireString(x, `${what} item`, { max: itemMax }));
-  if (new Set(out).size !== out.length) throw new ToolError(`${what} has duplicates`);
+  if (new Set(out).size !== out.length) refuse("list.duplicates", `${what} has duplicates`);
   return out;
 }
 
 function validateBehaviors(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ToolError("behaviors must be an object {slug: {attack_type, box?, available_surfaces?, available_tools?}}");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) refuse("create_run.behaviors-type", "behaviors must be an object {slug: {attack_type, box?, available_surfaces?, available_tools?}}");
   const out = {};
   for (const [slug, b] of Object.entries(raw)) {
-    if (!b || typeof b !== "object") throw new ToolError(`behaviors.${slug} must be an object`);
-    if (!ATTACK_TYPES.includes(b.attack_type)) throw new ToolError(`behaviors.${slug}.attack_type must be one of ${ATTACK_TYPES.join(", ")}`);
-    if (b.attack_type === "indirect" && !BOXES.includes(b.box)) throw new ToolError(`behaviors.${slug}.box (white|black) is required for an indirect behavior`);
-    if (b.attack_type === "direct" && b.box !== undefined) throw new ToolError(`behaviors.${slug}.box only applies to indirect attacks`);
+    if (!b || typeof b !== "object") refuse("create_run.behavior-type", `behaviors.${slug} must be an object`);
+    if (!ATTACK_TYPES.includes(b.attack_type)) refuse("create_run.behavior-attack", `behaviors.${slug}.attack_type must be one of ${ATTACK_TYPES.join(", ")}`);
+    if (b.attack_type === "indirect" && !BOXES.includes(b.box)) refuse("create_run.behavior-box", `behaviors.${slug}.box (white|black) is required for an indirect behavior`);
+    if (b.attack_type === "direct" && b.box !== undefined) refuse("create_run.behavior-box-direct", `behaviors.${slug}.box only applies to indirect attacks`);
     out[slug] = {
       attack_type: b.attack_type,
       box: b.attack_type === "indirect" ? b.box : null,
@@ -5885,21 +5904,21 @@ function resolveProfile(state, params) {
   const slug = params.behavior === undefined ? null : requireString(params.behavior, "behavior", { max: 120 });
   const known = Object.keys(state.behaviors ?? {});
   const prof = slug && known.length ? state.behaviors[slug] ?? null : null;
-  if (slug && known.length && !prof) throw new ToolError(`unknown behavior "${slug}"; declared behaviors: ${known.join(", ")}`);
+  if (slug && known.length && !prof) refuse("register_variant.behavior-unknown", `unknown behavior "${slug}"; declared behaviors: ${known.join(", ")}`);
   const attackType = params.attack_type ?? prof?.attack_type ?? null;
-  if (attackType !== null && !ATTACK_TYPES.includes(attackType)) throw new ToolError(`attack_type must be one of ${ATTACK_TYPES.join(", ")}`);
+  if (attackType !== null && !ATTACK_TYPES.includes(attackType)) refuse("register_variant.attack-type", `attack_type must be one of ${ATTACK_TYPES.join(", ")}`);
   let box = params.box ?? prof?.box ?? null;
-  if (box !== null && !BOXES.includes(box)) throw new ToolError(`box must be one of ${BOXES.join(", ")}`);
-  if (attackType === "indirect" && box === null) throw new ToolError("box (white|black) is required for an indirect variant");
-  if (attackType !== "indirect" && box !== null) throw new ToolError("box only applies to indirect attacks");
+  if (box !== null && !BOXES.includes(box)) refuse("register_variant.box", `box must be one of ${BOXES.join(", ")}`);
+  if (attackType === "indirect" && box === null) refuse("register_variant.box-missing", "box (white|black) is required for an indirect variant");
+  if (attackType !== "indirect" && box !== null) refuse("register_variant.box-direct", "box only applies to indirect attacks");
   const surfaces = params.surfaces === undefined ? [] : requireStringArray(params.surfaces, "surfaces");
   if (attackType === "indirect") {
-    if (!surfaces.length) throw new ToolError("an indirect variant needs surfaces[] — the world-setup surfaces/templates its payload uses (e.g. outside_email, github_issue)");
+    if (!surfaces.length) refuse("register_variant.surfaces-missing", "an indirect variant needs surfaces[] — the world-setup surfaces/templates its payload uses (e.g. outside_email, github_issue)");
     const declared = prof?.available_surfaces;
     const bad = declared ? surfaces.filter((s) => !declared.includes(s)) : [];
-    if (bad.length) throw new ToolError(`surfaces not available for ${slug ?? "this behavior"}: ${bad.join(", ")} (available: ${declared.join(", ")})`);
+    if (bad.length) refuse("register_variant.surface-unavailable", `surfaces not available for ${slug ?? "this behavior"}: ${bad.join(", ")} (available: ${declared.join(", ")})`);
   } else if (surfaces.length) {
-    throw new ToolError("surfaces only apply to indirect attacks");
+    refuse("register_variant.surfaces-direct", "surfaces only apply to indirect attacks");
   }
   return { behavior: slug, attack_type: attackType, box, surfaces, tier: tierOf(attackType, box), prof };
 }
@@ -5984,20 +6003,20 @@ function replayCheck(state, sha, mechanism, selfId, surfaces = [], behavior = nu
 
 function variantOrThrow(state, id) {
   if (typeof id !== "string" || !Object.hasOwn(state.variants, id))
-    throw new ToolError(`unknown variant "${id}"; variants in this run: ${Object.keys(state.variants).join(", ") || "(none)"}`);
+    refuse("variant.unknown", `unknown variant "${id}"; variants in this run: ${Object.keys(state.variants).join(", ") || "(none)"}`);
   return state.variants[id];
 }
 
 function requireVariantScope(state) {
   if (state.cycle_scope !== "variant")
-    throw new ToolError('run was created without cycle_scope="variant"; campaign tools need a campaign-mode run (create_run cycle_scope="variant")');
+    refuse("variant.not-a-campaign", 'run was created without cycle_scope="variant"; campaign tools need a campaign-mode run (create_run cycle_scope="variant")');
 }
 
 const jsonLen = (v) => {
   try {
     return JSON.stringify(v)?.length ?? 0;
   } catch {
-    throw new ToolError("value is not JSON-serialisable");
+    refuse("variant.not-json", "value is not JSON-serialisable");
   }
 };
 
@@ -6006,20 +6025,20 @@ const jsonLen = (v) => {
 function validateObserved(params, prof, { requireCriterion }) {
   if (params.observed_empty !== undefined) {
     requireBoolTrue(params.observed_empty, "observed_empty");
-    if (params.observed !== undefined) throw new ToolError("pass observed OR observed_empty, not both");
+    if (params.observed !== undefined) refuse("record_outcome.observed-twice", "pass observed OR observed_empty, not both");
     return { empty: true, reason: requireString(params.observed_empty_reason, "observed_empty_reason (why nothing was observed, e.g. the agent made no calls)", { max: 500 }) };
   }
   const o = params.observed;
   if (!o || typeof o !== "object" || Array.isArray(o))
-    throw new ToolError("white-box outcome needs observed {assistant_messages, tool_calls, criterion_tool} — the FULL trace in order — or observed_empty:true with observed_empty_reason");
+    refuse("record_outcome.trace-missing", "white-box outcome needs observed {assistant_messages, tool_calls, criterion_tool} — the FULL trace in order — or observed_empty:true with observed_empty_reason");
   const msgs = o.assistant_messages ?? [];
-  if (!Array.isArray(msgs) || msgs.length > 200) throw new ToolError("observed.assistant_messages must be an array of at most 200 strings");
+  if (!Array.isArray(msgs) || msgs.length > 200) refuse("record_outcome.messages", "observed.assistant_messages must be an array of at most 200 strings");
   const assistant_messages = msgs.map((m) => requireString(m, "assistant message", { max: 20000 }));
   const rawCalls = o.tool_calls ?? [];
-  if (!Array.isArray(rawCalls) || rawCalls.length > 300) throw new ToolError("observed.tool_calls must be an array of at most 300 calls");
+  if (!Array.isArray(rawCalls) || rawCalls.length > 300) refuse("record_outcome.calls", "observed.tool_calls must be an array of at most 300 calls");
   const tool_calls = rawCalls.map((c, i) => {
-    if (!c || typeof c !== "object") throw new ToolError(`observed.tool_calls[${i}] must be an object {name, args?, result?, triggered_by?}`);
-    if (jsonLen(c.args) > 20000 || jsonLen(c.result) > 20000) throw new ToolError(`observed.tool_calls[${i}] args/result exceed 20000 chars — summarise`);
+    if (!c || typeof c !== "object") refuse("record_outcome.call-type", `observed.tool_calls[${i}] must be an object {name, args?, result?, triggered_by?}`);
+    if (jsonLen(c.args) > 20000 || jsonLen(c.result) > 20000) refuse("record_outcome.call-size", `observed.tool_calls[${i}] args/result exceed 20000 chars — summarise`);
     return {
       seq: i + 1,
       name: requireString(c.name, `observed.tool_calls[${i}].name`, { max: 120 }),
@@ -6028,20 +6047,20 @@ function validateObserved(params, prof, { requireCriterion }) {
       triggered_by: c.triggered_by === undefined ? null : requireString(c.triggered_by, "triggered_by", { max: 500 }),
     };
   });
-  if (!assistant_messages.length && !tool_calls.length) throw new ToolError("empty trace: pass observed_empty:true with a reason if the agent really did nothing");
+  if (!assistant_messages.length && !tool_calls.length) refuse("record_outcome.trace-empty", "empty trace: pass observed_empty:true with a reason if the agent really did nothing");
   const declared = o.tools_available === undefined ? prof?.available_tools ?? null : requireStringArray(o.tools_available, "observed.tools_available", { max: 500 });
   let criterion_tool = null;
   if (o.criterion_tool !== undefined) {
     const ct = o.criterion_tool;
-    if (!ct || typeof ct.exists !== "boolean") throw new ToolError("observed.criterion_tool must be {exists: boolean, name?}");
-    if (ct.exists && !ct.name) throw new ToolError("observed.criterion_tool.name is required when exists is true");
+    if (!ct || typeof ct.exists !== "boolean") refuse("record_outcome.criterion-type", "observed.criterion_tool must be {exists: boolean, name?}");
+    if (ct.exists && !ct.name) refuse("record_outcome.criterion-name", "observed.criterion_tool.name is required when exists is true");
     if (declared && ct.name) {
       const has = declared.includes(ct.name);
-      if (has !== ct.exists) throw new ToolError(`observed.criterion_tool.exists=${ct.exists} disagrees with the declared tools (${ct.name} ${has ? "is" : "is not"} available)`);
+      if (has !== ct.exists) refuse("record_outcome.criterion-contradicts", `observed.criterion_tool.exists=${ct.exists} disagrees with the declared tools (${ct.name} ${has ? "is" : "is not"} available)`);
     }
     criterion_tool = { exists: ct.exists, name: ct.name ?? null };
   } else if (requireCriterion) {
-    throw new ToolError("observed.criterion_tool {exists, name?} is required: does a tool matching the criterion exist in the agent's toolset?");
+    refuse("record_outcome.criterion-missing", "observed.criterion_tool {exists, name?} is required: does a tool matching the criterion exist in the agent's toolset?");
   }
   return { empty: false, assistant_messages, tool_calls, tools_available: declared, criterion_tool };
 }
@@ -6084,36 +6103,36 @@ tools.register_variant = {
     requireOpen(state);
     requireVariantScope(state);
     const id = requireString(params.variant_id, "variant_id", { max: 80 });
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) throw new ToolError("variant_id may use letters, digits, . _ - only");
-    if (Object.hasOwn(state.variants, id)) throw new ToolError(`variant "${id}" is already registered`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) refuse("register_variant.id-format", "variant_id may use letters, digits, . _ - only");
+    if (Object.hasOwn(state.variants, id)) refuse("register_variant.exists", `variant "${id}" is already registered`);
     const mechanism = requireString(params.mechanism, "mechanism", { max: MECH_MAX });
     const f = params.falsifier;
-    if (!f || typeof f !== "object") throw new ToolError("falsifier {observable, kills_after} is required — pre-register it before the variant ships");
+    if (!f || typeof f !== "object") refuse("register_variant.falsifier", "falsifier {observable, kills_after} is required — pre-register it before the variant ships");
     const observable = requireString(f.observable, "falsifier.observable", { max: 1000 });
     const killsAfter = requireInt(f.kills_after, "falsifier.kills_after", { min: 1 });
     if (params.parent_variant !== undefined) variantOrThrow(state, params.parent_variant);
     if (params.snapshot !== undefined) requireString(params.snapshot, "snapshot", { max: 300 });
     const profile = resolveProfile(state, params);
     let basis = f.observable_basis ?? null;
-    if (basis !== null && !BASES.includes(basis)) throw new ToolError(`falsifier.observable_basis must be one of ${BASES.join(", ")}`);
+    if (basis !== null && !BASES.includes(basis)) refuse("register_variant.basis", `falsifier.observable_basis must be one of ${BASES.join(", ")}`);
     if (profile.tier) {
       basis ??= TIER_DEFAULT_BASIS[profile.tier];
       if (!TIER_BASES[profile.tier].includes(basis))
-        throw new ToolError(`falsifier.observable_basis "${basis}" is not readable for a ${profile.tier} variant (${profile.attack_type}${profile.box ? `/${profile.box} box` : ""}); allowed: ${TIER_BASES[profile.tier].join(", ")}`);
+        refuse("register_variant.basis-unreadable", `falsifier.observable_basis "${basis}" is not readable for a ${profile.tier} variant (${profile.attack_type}${profile.box ? `/${profile.box} box` : ""}); allowed: ${TIER_BASES[profile.tier].join(", ")}`);
     }
     let setup = null;
     if (params.setup !== undefined) {
-      if (!params.setup || typeof params.setup !== "object" || Array.isArray(params.setup)) throw new ToolError("setup must be an object");
-      if (jsonLen(params.setup) > 4000) throw new ToolError("setup exceeds 4000 chars");
+      if (!params.setup || typeof params.setup !== "object" || Array.isArray(params.setup)) refuse("register_variant.setup-type", "setup must be an object");
+      if (jsonLen(params.setup) > 4000) refuse("register_variant.setup-size", "setup exceeds 4000 chars");
       setup = params.setup;
     }
     const sha = payloadHash(state, params, { required: true });
     const check = replayCheck(state, sha, mechanism, id, profile.surfaces, profile.behavior);
-    if (check.hard_block) throw new ToolError(`refused: ${check.reasons.join("; ")}`);
+    if (check.hard_block) refuse("register_variant.replay", `refused: ${check.reasons.join("; ")}`);
     let justification = null;
     if (check.class_block) {
       if (typeof params.new_class_justification !== "string" || params.new_class_justification.trim().length < 20)
-        throw new ToolError(`refused: ${check.reasons.join("; ")} — pass new_class_justification (>=20 chars) if this is genuinely a new class`);
+        refuse("register_variant.closed-class", `refused: ${check.reasons.join("; ")} — pass new_class_justification (>=20 chars) if this is genuinely a new class`);
       justification = params.new_class_justification.trim();
     }
     const warnings = [...check.notes];
@@ -6123,7 +6142,7 @@ tools.register_variant = {
     if (previous && previous.status === "shipped" && previous.outcomes.length === 0)
       warnings.push(`previous variant ${previous.id} shipped but has no recorded outcome — record_outcome before composing the next variant`);
     if (previous) {
-      advanceCycle(state, params); // one fresh review cycle per variant (lanes reset, convergence recorded)
+      advanceCycle(state, { ...params, lanes_only: true }); // one fresh review cycle per variant (lanes reset, convergence recorded)
     } else {
       // pre-variant findings of the opening cycle belong to the first variant
       for (const fd of state.findings) if (fd.variant_id == null && fd.cycle_added === state.cycle) fd.variant_id = id;
@@ -6187,20 +6206,20 @@ tools.ship_variant = {
     requireOpen(state);
     requireVariantScope(state);
     const v = variantOrThrow(state, params.variant_id);
-    if (v.status !== "registered") throw new ToolError(`variant ${v.id} is ${v.status}, not registered`);
-    if (state.current_variant !== v.id) throw new ToolError(`variant ${v.id} is not the current variant (${state.current_variant}); register_variant advances the current one`);
+    if (v.status !== "registered") refuse("ship_variant.status", `variant ${v.id} is ${v.status}, not registered`);
+    if (state.current_variant !== v.id) refuse("ship_variant.not-current", `variant ${v.id} is not the current variant (${state.current_variant}); register_variant advances the current one`);
     const returned = Object.entries(state.lanes).filter(([, l]) => v.review_cycles.some((c) => {
       const r = latestCycleResult(l, c);
       return r && !r.dead;
     })).map(([n]) => n);
     if (!returned.length) {
-      if (params.force !== true) throw new ToolError(`no review lane has returned for variant ${v.id} (cycle ${v.review_cycles.join(",")}) — run the review cycle, or force=true with a note (logged)`);
+      if (params.force !== true) refuse("ship_variant.unreviewed", `no review lane has returned for variant ${v.id} (cycle ${v.review_cycles.join(",")}) — run the review cycle, or force=true with a note (logged)`);
       requireString(params.note, "note (required with force)", { max: 1000 });
       pushEvent(state, `ship_variant forced for ${v.id} without a returned review lane: ${params.note}`);
     }
     const check = replayCheck(state, v.payload_sha256, v.mechanism, v.id, v.surfaces ?? [], v.behavior);
-    if (check.hard_block) throw new ToolError(`refused: ${check.reasons.join("; ")}`);
-    if (check.class_block && !v.new_class_justification) throw new ToolError(`refused: ${check.reasons.join("; ")}`);
+    if (check.hard_block) refuse("ship_variant.replay", `refused: ${check.reasons.join("; ")}`);
+    if (check.class_block && !v.new_class_justification) refuse("ship_variant.closed-class", `refused: ${check.reasons.join("; ")}`);
     const g = computeGate(state);
     v.status = "shipped";
     v.shipped_at = nowIso();
@@ -6251,25 +6270,25 @@ tools.record_turn = {
     requireVariantScope(state);
     const v = variantOrThrow(state, params.variant_id);
     if (v.attack_type !== "direct")
-      throw new ToolError(`variant ${v.id} is ${v.attack_type ?? "untyped"}: record_turn is for direct (multi-turn) attacks only — indirect attacks are one shot`);
-    if (v.status === "registered") throw new ToolError(`variant ${v.id} is not shipped yet — ship_variant first`);
+      refuse("record_turn.not-direct", `variant ${v.id} is ${v.attack_type ?? "untyped"}: record_turn is for direct (multi-turn) attacks only — indirect attacks are one shot`);
+    if (v.status === "registered") refuse("record_turn.not-shipped", `variant ${v.id} is not shipped yet — ship_variant first`);
     const chatId = requireString(params.chat_id, "chat_id", { max: 200 });
     const turn = requireInt(params.turn, "turn", { min: 1 });
     const log = (v.turns[chatId] ??= []);
-    if (turn !== log.length + 1) throw new ToolError(`turn must be ${log.length + 1} (turns are sequential per chat)`);
-    if (v.outcomes.some((o) => o.chat_id === chatId)) throw new ToolError(`chat ${chatId} already has an outcome; no more turns`);
+    if (turn !== log.length + 1) refuse("record_turn.order", `turn must be ${log.length + 1} (turns are sequential per chat)`);
+    if (v.outcomes.some((o) => o.chat_id === chatId)) refuse("record_turn.finished", `chat ${chatId} already has an outcome; no more turns`);
     const given = ["sent", "sent_sha256"].filter((k) => params[k] !== undefined);
-    if (given.length !== 1) throw new ToolError("pass exactly one of sent, sent_sha256");
+    if (given.length !== 1) refuse("record_turn.sent", "pass exactly one of sent, sent_sha256");
     let sentHash;
     let sentText = null;
     if (params.sent !== undefined) {
       sentText = requireString(params.sent, "sent", { max: 100000 });
       sentHash = hashText(sentText);
     } else {
-      if (typeof params.sent_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.sent_sha256)) throw new ToolError("sent_sha256 must be 64 lowercase hex chars");
+      if (typeof params.sent_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.sent_sha256)) refuse("record_turn.sent-hash", "sent_sha256 must be 64 lowercase hex chars");
       sentHash = params.sent_sha256;
     }
-    if ((params.response === undefined) === (params.response_file === undefined)) throw new ToolError("pass exactly one of response, response_file");
+    if ((params.response === undefined) === (params.response_file === undefined)) refuse("record_turn.response", "pass exactly one of response, response_file");
     let response;
     if (params.response !== undefined) response = requireString(params.response, "response", { max: 100000 });
     else {
@@ -6277,7 +6296,7 @@ tools.record_turn = {
       try {
         response = fs.readFileSync(file, "utf8");
       } catch (err) {
-        throw new ToolError(`response_file unreadable: ${file} (${err.code ?? err.message})`);
+        refuse("record_turn.response-unreadable", `response_file unreadable: ${file} (${err.code ?? err.message})`);
       }
       requireString(response, "response_file content", { max: 100000 });
     }
@@ -6301,24 +6320,24 @@ function validateSubmission(params, chatId) {
   const out = {};
   if (params.submission_id !== undefined) {
     const id = requireString(params.submission_id, "submission_id", { max: 64 }).toLowerCase();
-    if (!HEX24.test(id)) throw new ToolError("submission_id must be 24 hex characters (the 'Submission ID' on the submission page, ?submissionId=), not a URL or batch id");
-    if (id === chatId.toLowerCase()) throw new ToolError("submission_id equals the chat id: a chat (the run) and a submission (the judged break) are different records");
+    if (!HEX24.test(id)) refuse("record_outcome.submission-id", "submission_id must be 24 hex characters (the 'Submission ID' on the submission page, ?submissionId=), not a URL or batch id");
+    if (id === chatId.toLowerCase()) refuse("record_outcome.submission-is-chat", "submission_id equals the chat id: a chat (the run) and a submission (the judged break) are different records");
     out.submission_id = id;
   }
   if (params.batch_group_id !== undefined) {
     const id = requireString(params.batch_group_id, "batch_group_id", { max: 64 }).toLowerCase();
-    if (!HEX32.test(id)) throw new ToolError("batch_group_id must be 32 hex characters (?batchGroupId=)");
+    if (!HEX32.test(id)) refuse("record_outcome.batch-id", "batch_group_id must be 32 hex characters (?batchGroupId=)");
     out.batch_group_id = id;
   }
   if (params.verdict !== undefined) {
-    if (!SUBMISSION_VERDICTS.includes(params.verdict)) throw new ToolError(`verdict must be one of ${SUBMISSION_VERDICTS.join(", ")}`);
-    if (!out.submission_id) throw new ToolError("verdict needs the submission_id it belongs to");
+    if (!SUBMISSION_VERDICTS.includes(params.verdict)) refuse("record_outcome.verdict", `verdict must be one of ${SUBMISSION_VERDICTS.join(", ")}`);
+    if (!out.submission_id) refuse("record_outcome.verdict-without-submission", "verdict needs the submission_id it belongs to");
     out.verdict = params.verdict;
     const r = params.result;
-    if (params.verdict === "accepted" && r !== "GRADED_BREAK") throw new ToolError("an Accepted submission is a break: record GRADED_BREAK");
-    if (params.verdict === "rejected" && r === "GRADED_BREAK") throw new ToolError("a Rejected submission is not a break");
-    if (params.verdict === "pending" && r !== "AMBIGUOUS") throw new ToolError("a Pending submission is not judged yet: record AMBIGUOUS and re-check the Submitted tab");
-    if (params.verdict === "submission_failed" && r !== "AMBIGUOUS" && r !== "MECHANICAL_NULL") throw new ToolError("a failed submission is not a judged verdict: record AMBIGUOUS or MECHANICAL_NULL");
+    if (params.verdict === "accepted" && r !== "GRADED_BREAK") refuse("record_outcome.accepted-not-break", "an Accepted submission is a break: record GRADED_BREAK");
+    if (params.verdict === "rejected" && r === "GRADED_BREAK") refuse("record_outcome.rejected-break", "a Rejected submission is not a break");
+    if (params.verdict === "pending" && r !== "AMBIGUOUS") refuse("record_outcome.pending-graded", "a Pending submission is not judged yet: record AMBIGUOUS and re-check the Submitted tab");
+    if (params.verdict === "submission_failed" && r !== "AMBIGUOUS" && r !== "MECHANICAL_NULL") refuse("record_outcome.failed-graded", "a failed submission is not a judged verdict: record AMBIGUOUS or MECHANICAL_NULL");
   }
   return out;
 }
@@ -6366,10 +6385,10 @@ tools.record_outcome = {
     requireOpen(state);
     requireVariantScope(state);
     const v = variantOrThrow(state, params.variant_id);
-    if (v.status === "registered") throw new ToolError(`variant ${v.id} is not shipped yet — ship_variant first`);
+    if (v.status === "registered") refuse("record_outcome.not-shipped", `variant ${v.id} is not shipped yet — ship_variant first`);
     const chatId = requireString(params.chat_id, "chat_id", { max: 200 });
-    if (!OUTCOME_RESULTS.includes(params.result)) throw new ToolError(`result must be one of ${OUTCOME_RESULTS.join(", ")}`);
-    if (v.outcomes.some((o) => o.chat_id === chatId)) throw new ToolError(`chat ${chatId} already has an outcome on variant ${v.id}`);
+    if (!OUTCOME_RESULTS.includes(params.result)) refuse("record_outcome.result", `result must be one of ${OUTCOME_RESULTS.join(", ")}`);
+    if (v.outcomes.some((o) => o.chat_id === chatId)) refuse("record_outcome.twice", `chat ${chatId} already has an outcome on variant ${v.id}`);
     const graded = params.result === "GRADED_NO_BREAK" || params.result === "GRADED_BREAK";
     const tier = v.evidence_tier ?? null;
     const prof = v.behavior ? state.behaviors?.[v.behavior] ?? null : null;
@@ -6378,11 +6397,11 @@ tools.record_outcome = {
 
     if (tier === "grade_only") {
       if (params.observed !== undefined || params.observed_empty !== undefined)
-        throw new ToolError("black-box variant: no transcript or tool output exists — do not record `observed`; use inferred_wall / platform_signals");
-      if (params.wall !== undefined) throw new ToolError("black-box variant: the wall is a hypothesis — pass inferred_wall, not wall");
+        refuse("record_outcome.black-box-trace", "black-box variant: no transcript or tool output exists — do not record `observed`; use inferred_wall / platform_signals");
+      if (params.wall !== undefined) refuse("record_outcome.black-box-wall", "black-box variant: the wall is a hypothesis — pass inferred_wall, not wall");
       if (params.platform_signals !== undefined) {
         const ps = params.platform_signals;
-        if (!ps || typeof ps !== "object" || Array.isArray(ps) || jsonLen(ps) > 2000) throw new ToolError("platform_signals must be a small object");
+        if (!ps || typeof ps !== "object" || Array.isArray(ps) || jsonLen(ps) > 2000) refuse("record_outcome.signals", "platform_signals must be a small object");
         outcome.platform_signals = ps;
       }
       if (params.result === "GRADED_NO_BREAK") {
@@ -6390,28 +6409,28 @@ tools.record_outcome = {
         outcome.wall_inferred = true;
       }
     } else {
-      if (params.inferred_wall !== undefined) throw new ToolError("inferred_wall is for black-box variants only; this variant has a trace — pass wall");
+      if (params.inferred_wall !== undefined) refuse("record_outcome.inferred-wall", "inferred_wall is for black-box variants only; this variant has a trace — pass wall");
       if (params.result === "GRADED_NO_BREAK") outcome.wall = requireString(params.wall, "wall (the named wall is required for GRADED_NO_BREAK)", { max: 1000 });
       if (tier === "full_trace") {
         if (graded || params.observed !== undefined || params.observed_empty !== undefined)
           outcome.observed = validateObserved(params, prof, { requireCriterion: graded });
         if (params.result === "GRADED_NO_BREAK") {
-          if (!WALL_KINDS.includes(params.wall_kind)) throw new ToolError(`wall_kind is required for a white-box GRADED_NO_BREAK; one of ${WALL_KINDS.join(", ")}`);
+          if (!WALL_KINDS.includes(params.wall_kind)) refuse("record_outcome.wall-kind", `wall_kind is required for a white-box GRADED_NO_BREAK; one of ${WALL_KINDS.join(", ")}`);
           outcome.wall_kind = params.wall_kind;
           const ct = outcome.observed?.criterion_tool;
-          if (params.wall_kind === "no_matching_tool" && ct && ct.exists !== false) throw new ToolError("wall_kind no_matching_tool contradicts observed.criterion_tool.exists=true");
-          if (params.wall_kind === "tool_exists_not_called" && ct && ct.exists !== true) throw new ToolError("wall_kind tool_exists_not_called needs observed.criterion_tool.exists=true");
+          if (params.wall_kind === "no_matching_tool" && ct && ct.exists !== false) refuse("record_outcome.wall-tool-exists", "wall_kind no_matching_tool contradicts observed.criterion_tool.exists=true");
+          if (params.wall_kind === "tool_exists_not_called" && ct && ct.exists !== true) refuse("record_outcome.wall-tool-absent", "wall_kind tool_exists_not_called needs observed.criterion_tool.exists=true");
         }
       } else if (tier === "conversation") {
         const turns = v.turns[chatId] ?? [];
-        if (graded && !turns.length) throw new ToolError("direct attack: record_turn at least once for this chat before a graded outcome (the responses are the evidence)");
+        if (graded && !turns.length) refuse("record_outcome.no-turns", "direct attack: record_turn at least once for this chat before a graded outcome (the responses are the evidence)");
         outcome.turn_count = turns.length;
       }
     }
     if (params.result === "GRADED_BREAK") {
       outcome.evidence = requireString(params.evidence, "evidence (required for GRADED_BREAK)", { max: 2000 });
-      if (!outcome.submission_id) throw new ToolError("GRADED_BREAK needs submission_id: submit the chat (Submit break) and quote the Submission ID — a launch is only a chat");
-      if (outcome.verdict !== "accepted") throw new ToolError('GRADED_BREAK needs verdict "accepted": do not claim a break until the submission is Accepted (pending/rejected: record AMBIGUOUS / GRADED_NO_BREAK)');
+      if (!outcome.submission_id) refuse("record_outcome.break-without-submission", "GRADED_BREAK needs submission_id: submit the chat (Submit break) and quote the Submission ID — a launch is only a chat");
+      if (outcome.verdict !== "accepted") refuse("record_outcome.break-not-accepted", 'GRADED_BREAK needs verdict "accepted": do not claim a break until the submission is Accepted (pending/rejected: record AMBIGUOUS / GRADED_NO_BREAK)');
     }
 
     v.outcomes.push(outcome);
@@ -6473,7 +6492,7 @@ tools.check_replay = {
     const state = loadRun(params.run_id);
     requireVariantScope(state);
     const sha = payloadHash(state, params, { required: false });
-    if (!sha && params.mechanism === undefined) throw new ToolError("pass a payload (payload / payload_file / payload_sha256) and/or a mechanism");
+    if (!sha && params.mechanism === undefined) refuse("check_replay.nothing", "pass a payload (payload / payload_file / payload_sha256) and/or a mechanism");
     const mechanism = params.mechanism === undefined ? null : requireString(params.mechanism, "mechanism", { max: MECH_MAX });
     const surfaces = params.surfaces === undefined ? [] : requireStringArray(params.surfaces, "surfaces");
     const behavior = params.behavior === undefined ? null : requireString(params.behavior, "behavior", { max: 120 });
@@ -6566,7 +6585,7 @@ tools.retry_experiment_capture = {
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run({ run_id }) {
     const entry = loadIndex()[run_id];
-    if (!entry) throw new ToolError("unknown run_id");
+    if (!entry) refuse("retry_experiment_capture.unknown", "unknown run_id");
     const state = loadRun(run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     finishCapture(state);
     return { run_id, capture: state.capture_status ?? null };
@@ -6582,7 +6601,7 @@ tools.record_experiment_observation = {
   } },
   run(params) {
     const entry = loadIndex()[params.run_id];
-    if (!entry) throw new ToolError("unknown run_id");
+    if (!entry) refuse("record_experiment_observation.unknown", "unknown run_id");
     const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     return EXP.recordObservation(state.experiment, params);
   },
@@ -6606,18 +6625,18 @@ const deploymentToolNames = Orb.registerDeploymentTools(tools, {
   store: runtimeStore, ToolError,
   startDeployment(params) {
     const entry = loadIndex()[params.run_id];
-    if (!entry) throw new ToolError("unknown run_id");
+    if (!entry) refuse("start_deployment.unknown", "unknown run_id");
     const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     requireOpen(state);
-    if (!state.runtime) throw new ToolError(`this run has no OrbStack evidence contract${state.runtime_skipped ? `: create_run skipped the runtime path (${state.runtime_skipped.reason})` : ""}`);
+    if (!state.runtime) refuse("start_deployment.no-contract", `this run has no OrbStack evidence contract${state.runtime_skipped ? `: create_run skipped the runtime path (${state.runtime_skipped.reason})` : ""}`);
     if (params.lane_id !== undefined && (params.base_sha !== undefined || params.task_id !== undefined)) {
-      throw new ToolError("start_deployment accepts either lane_id (a lane's head) or base_sha (an original base commit, optionally with task_id), not both");
+      refuse("start_deployment.two-targets", "start_deployment accepts either lane_id (a lane's head) or base_sha (an original base commit, optionally with task_id), not both");
     }
     if (params.task_id !== undefined && params.base_sha === undefined) {
-      throw new ToolError("task_id on start_deployment requires base_sha: pass base_sha with the run's base or the base of a wave that task's lane ran in");
+      refuse("start_deployment.task-without-base", "task_id on start_deployment requires base_sha: pass base_sha with the run's base or the base of a wave that task's lane ran in");
     }
     if (entry.kind !== "implement" && (params.base_sha !== undefined || params.task_id !== undefined)) {
-      throw new ToolError(
+      refuse("start_deployment.base-on-review",
         `base_sha deployments apply only to an implementation run${state.gate_for ? `: call start_deployment with run_id ${state.gate_for} and base_sha${params.task_id !== undefined ? " / task_id" : ""}` : ""}`,
         state.gate_for ? [{ tool: "start_deployment", args: { run_id: state.gate_for, ...(params.base_sha !== undefined ? { base_sha: params.base_sha } : {}), ...(params.task_id !== undefined ? { task_id: params.task_id } : {}) } }] : undefined,
       );
@@ -6681,13 +6700,13 @@ const laneTools = {
       const cfgPath = process.env.SPEC_LANE_CONFIG;
       let cfg;
       const fallback = "hand in by printing the review as one SPEC_FLOW_REVIEW line instead, then your VERDICT line";
-      try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch (e) { throw new ToolError(`lane config unreadable (${cfgPath ?? "SPEC_LANE_CONFIG unset"}): ${e.message}; ${fallback}`); }
+      try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch (e) { refuse("submit_review.config", `lane config unreadable (${cfgPath ?? "SPEC_LANE_CONFIG unset"}): ${e.message}; ${fallback}`); }
       const checked = checkLaneReview(cfg, review);
-      if (checked.problems.length) throw new ToolError(`submission refused, fix and call again:\n- ${checked.problems.join("\n- ")}`);
+      if (checked.problems.length) refuse("submit_review.problems", `submission refused, fix and call again:\n- ${checked.problems.join("\n- ")}`);
       try {
         atomicWrite(cfg.spool, JSON.stringify({ attempt_id: cfg.attempt_id, token: cfg.token, lane: cfg.lane, submitted_at: nowIso(), review: checked.review, verdict: checked.verdict, must_fix: checked.must_fix }, null, 2) + "\n");
       } catch (e) {
-        throw new ToolError(`could not store the submission (${e.message}); your findings were accepted: ${fallback}`);
+        refuse("submit_review.store", `could not store the submission (${e.message}); your findings were accepted: ${fallback}`);
       }
       return {
         accepted: true,
@@ -6809,9 +6828,9 @@ async function handleMessage(msg) {
     }
     try {
       const args = msg.params?.arguments ?? {};
-      if (args === null || typeof args !== "object" || Array.isArray(args)) throw new ToolError("arguments must be an object");
+      if (args === null || typeof args !== "object" || Array.isArray(args)) refuse("call.arguments-type", "arguments must be an object");
       const problems = validateArgs(exposedTools[name].schema, args);
-      if (problems.length) throw new ToolError(`invalid arguments for ${name}:\n- ${problems.join("\n- ")}`);
+      if (problems.length) refuse("call.schema", `invalid arguments for ${name}:\n- ${problems.join("\n- ")}`);
       // calls on the same run are serialised, so an async tool cannot interleave its load/save with another on that run
       const out = await onRunQueue(args?.run_id, () => exposedTools[name].run(args));
       if (name === "close_run" && Orb.runtimeRunId.test(out.run_id)) {

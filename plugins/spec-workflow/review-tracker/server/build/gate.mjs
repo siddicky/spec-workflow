@@ -71,6 +71,17 @@ export function installGate(C) {
     const waiting = gs ? carriedFindings(s, gs, gs.snapshots?.[String(gs.cycle)] ?? wave.merge.head_sha) : [];
     return !waiting.length && judgedAlready(s, wave, gs) && !pendingDiscoveries(s).length && !(s.review_policy === "adaptive-v1" && adaptiveEmptyWaveReason(s, wave));
   };
+  const lostGateRun = (s) => {
+    const tf = path.join(C.od(s, "gate"), "review-run", "tracker.json");
+    if (!fs.existsSync(tf)) return null;
+    let g = null;
+    try {
+      g = JSON.parse(fs.readFileSync(tf, "utf8"));
+    } catch {}
+    if (!g) return null;
+    H.requireTrackerFormat(g, tf);
+    return g.name === `spec-ralph-gate-${s.run_id}` ? g.run_id : null;
+  };
   // Why the gate opened for this wave does not judge what its merge left, or null. open_wave_gate opens a new cycle then.
   const gateOutdated = (s, wave, gs) => {
     if (wave.gate_scope?.scope === "none") return nothingToReview(s, wave, gs) ? null : `wave ${wave.n} was found to have nothing to review, and that no longer holds`;
@@ -363,6 +374,13 @@ export function installGate(C) {
       if (!wave.merge) refuse("open_wave_gate.not_merged", "record_wave_merge first");
       if (wave.verification_retry) refuse("open_wave_gate.retry_due", `wave ${wave.n}'s failed checks are due for a verification retry: retry_wave_verification first, then gate what it leaves`, retryFirst(s));
       const head = wave.merge.head_sha;
+      // a call cut short before it saved the build: its gate run is on disk, and nothing below may open a second one or a new cycle
+      const recovered = s.gate_run_id ? null : lostGateRun(s);
+      if (recovered) {
+        s.gate_run_id = recovered;
+        H.pushEvent(s, `adopted gate run ${recovered}`);
+        H.saveRun(s);
+      }
       // the gate run lives as long as its build: one closed on its own is opened again, its ledger kept
       const linked = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
       if (linked?.status === "closed") {
@@ -451,59 +469,41 @@ export function installGate(C) {
       }
 
       const expected = Math.max(0, wave.retry_gate_cycle_floor ?? 0, ...s.waves.map((w) => w.gate_cycle ?? 0)) + 1;
-      let how = "advanced";
+      let how = recovered ? "adopted" : "advanced";
       if (!s.gate_run_id) {
-        let adopted = null;
-        const tf = path.join(gateBase, "review-run", "tracker.json");
-        if (fs.existsSync(tf)) {
-          let g = null;
-          try {
-            g = JSON.parse(fs.readFileSync(tf, "utf8"));
-          } catch {}
-          if (g) {
-            H.requireTrackerFormat(g, tf);
-            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
-          }
-        }
-        if (adopted) {
-          s.gate_run_id = adopted;
-          how = "adopted";
-          H.pushEvent(s, `adopted open gate run ${adopted}`);
-        } else {
-          const res = await tools.create_run.run({
-            name: `spec-ralph-gate-${s.run_id}`,
-            mode: gateMode(gateRoster(s)),
-            gate_rule: "consensus",
-            lanes: gateRoster(s),
-            base_dir: gateBase,
-            cycle_cap: s.review_contract_version === 0 ? s.wave_cap : s.wave_cap * 3,
-            snapshot: head,
-            skeleton_stage: "gate",
-            require_skeleton: true,
-            // one cycle per wave over a different diff each time: the convergence and confirmation-cycle rules do not apply
-            convergence_check: false,
-            review_contract_version: s.review_contract_version ?? 0,
-            gate_for: s.run_id,
-            ...(s.auto !== undefined ? { auto: s.auto } : {}),
-            reachability_rules: s.reachability_rules === true,
-            monotonic_gate: s.monotonic_gate === true,
-            plan_adherence: s.plan_adherence === true,
-            // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
-            ...(s.routing ? {
-              routing: s.routing.mode,
-              ...(s.routing.menu ? { routing_menu: ROUTER.isLegacyMenu(s.routing.menu) ? ROUTER.migrateLegacyMenu(s.routing.menu) : s.routing.menu } : {}),
-              ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
-              // the gate run decides under the build's policy, whatever the default for its mode would be
-              routing_policy: (ROUTER.policyFor(s.routing.policy_version) ?? ROUTER.ROUTING_POLICY).version,
-              routing_stakes: (s.stakes_lines ?? []).join("\n"),
-            } : {}),
-            ...(s.runtime ? { runtime: s.runtime } : {}),
-            ...(s.experiment ? { experiment_manifest: path.join(s.experiment.root, "manifest.json") } : {}),
-          });
-          s.gate_run_id = res.run_id;
-          how = "created";
-          H.pushEvent(s, `gate run ${res.run_id} created`);
-        }
+        const res = await tools.create_run.run({
+          name: `spec-ralph-gate-${s.run_id}`,
+          mode: gateMode(gateRoster(s)),
+          gate_rule: "consensus",
+          lanes: gateRoster(s),
+          base_dir: gateBase,
+          cycle_cap: s.review_contract_version === 0 ? s.wave_cap : s.wave_cap * 3,
+          snapshot: head,
+          skeleton_stage: "gate",
+          require_skeleton: true,
+          // one cycle per wave over a different diff each time: the convergence and confirmation-cycle rules do not apply
+          convergence_check: false,
+          review_contract_version: s.review_contract_version ?? 0,
+          gate_for: s.run_id,
+          ...(s.auto !== undefined ? { auto: s.auto } : {}),
+          reachability_rules: s.reachability_rules === true,
+          monotonic_gate: s.monotonic_gate === true,
+          plan_adherence: s.plan_adherence === true,
+          // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
+          ...(s.routing ? {
+            routing: s.routing.mode,
+            ...(s.routing.menu ? { routing_menu: ROUTER.isLegacyMenu(s.routing.menu) ? ROUTER.migrateLegacyMenu(s.routing.menu) : s.routing.menu } : {}),
+            ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
+            // the gate run decides under the build's policy, whatever the default for its mode would be
+            routing_policy: (ROUTER.policyFor(s.routing.policy_version) ?? ROUTER.ROUTING_POLICY).version,
+            routing_stakes: (s.stakes_lines ?? []).join("\n"),
+          } : {}),
+          ...(s.runtime ? { runtime: s.runtime } : {}),
+          ...(s.experiment ? { experiment_manifest: path.join(s.experiment.root, "manifest.json") } : {}),
+        });
+        s.gate_run_id = res.run_id;
+        how = "created";
+        H.pushEvent(s, `gate run ${res.run_id} created`);
         H.saveRun(s); // persist the id the moment it exists (F-001, F-009)
       }
       let gs = H.loadRun(s.gate_run_id);
