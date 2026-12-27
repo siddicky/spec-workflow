@@ -117,3 +117,35 @@ test("attest twice with force: only the lane's last verdict of the cycle counts"
   assert.deepEqual(consensus.refuted_by, []);
   assert.deepEqual((await call("apply_consensus", { run_id: r.run_id })).adopted, [id]);
 });
+
+test("runtime run: a plan edited since it was gated is gated again before an attestation of its pins is asked for", async () => {
+  const code = initGitRepo(path.join(env.root, "code2")).dir;
+  const r = await start({ runtime: {}, runtime_repo: code }, "# Plan\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | step 1 | `true` |\n\n## Pins\n- P-1.1 the thing holds\n");
+  await r.review("claude", [finding("D1", { gate_defect: true })]);
+  await r.review("codex");
+  const id = await enter(r, "claude");
+  await call("adjudicate", { run_id: r.run_id, finding_id: id, disposition: "ADOPTED", runtime_obligation: "P-1.1", cycle_fixed: 1 });
+  assert.equal((await r.next()).now[0].args.kind, "attest");
+  fs.appendFileSync(r.plan, "\nreworded\n");
+  const [step] = (await r.next()).now;
+  assert.equal(step.tool, "gate_status");
+  await call("gate_status", step.args);
+  assert.equal((await r.next()).now[0].args.kind, "attest");
+});
+
+test("runtime run: a MINOR finding whose fix a lane rejected holds the gate, and next_action says to fix it again", async () => {
+  const code = initGitRepo(path.join(env.root, "code3")).dir;
+  const r = await start({ runtime: {}, runtime_repo: code, cycle_cap: 1 }, "# Plan\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | step 1 | `true` |\n\n## Pins\n- P-1.1 the thing holds\n");
+  await r.review("claude", [finding("D1", { severity: "MINOR" })]);
+  await r.review("codex");
+  const id = (await call("ledger_add", { run_id: r.run_id, lane: "claude", severity: "MINOR", description: "defect D1", evidence: "plan.md:1" })).id;
+  await call("reconcile_review", { run_id: r.run_id, lane: "claude", resolutions: [{ local_id: "D1", disposition: "new", finding_id: id, evidence: "plan.md:1" }] });
+  await call("adjudicate", { run_id: r.run_id, finding_id: id, disposition: "ADOPTED", runtime_obligation: "P-1.1", cycle_fixed: 1 });
+  await call("attest", { run_id: r.run_id, lane: "codex", attestations: [{ finding_id: id, stance: "NOT-FIXED", evidence: "plan:1" }] });
+  assert.equal((await r.next()).gate.gate, "OPEN"); // bound to a pin, it is the build's to show
+  fs.writeFileSync(r.plan, "# Plan\n\nno pins\n");
+  await call("gate_status", { run_id: r.run_id, snapshot: sha(fs.readFileSync(r.plan)), artifact_path: r.plan });
+  const res = await r.next();
+  assert.equal(res.gate.gate, "HELD");
+  assert.match(res.now[0].edit, new RegExp(`fix ${id} again`));
+});

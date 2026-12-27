@@ -475,10 +475,11 @@ export function trial(api, env, seed, { config } = {}) {
     w.create();
     wander(w, { steps: r.int(40), p: r.pick([0, 0.1, 0.3, 0.6]) });
     const saved = snapFiles(w.base); const mem = structuredClone({ issues: w.issues, truth: w.truth, seq: w.seq }); const idx = fs.readFileSync(index);
-    const out = follow(w);
+    const mark = w.log.length; const out = follow(w); out.log = w.log.slice(mark);
+    out.cycle = w.state().cycle;
     if (!["OPEN", "N/A"].includes(out.end)) {
       restoreFiles(w.base, saved); Object.assign(w, mem); fs.writeFileSync(index, idx);
-      out.solved = solve(w);
+      out.solved = solve(w); out.solved.log = w.log.slice(mark + out.log.length);
     }
     const guards = {}; for (const c of w.log) if (c.guard) guards[c.guard] = (guards[c.guard] ?? 0) + 1;
     return { seed, cfg, ...out, broken: w.broken, crashes: w.crashes, guards };
