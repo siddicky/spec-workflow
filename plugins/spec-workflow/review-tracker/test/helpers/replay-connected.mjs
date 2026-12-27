@@ -220,15 +220,15 @@ const FLAG_LEFT_OPEN = /^lane \S+: the last attestation left flag\(s\) J-\d+(?:,
 const STALE = /^stale attestation: assigned on (\S+), lane head is /;
 
 /**
- * What a guard's driver may log for a `record_lane_attest` call besides the action that the call took: `inputs`, all that the model
- * knows for each action, `isRefusedUnread`, whether the tracker refused the call before it read an answer, and `actionNotTaken`,
- * the other action of a call that was answered, or null.
+ * What a `record_lane_attest` call stands for in the model of a guard: `inputs`, all that the model knows for each action,
+ * `isRefusedUnread`, whether the tracker refused the call before it read an answer, and `actionsOf`, the action that an answered
+ * call took and the other one, which the driver may log as refused. Each of the two is null when the model has none.
  */
 const REVIEWS = {
   "KI-14": {
     inputs: { Record: { v: VERDICTS, b: BLOCKS, others: EITHER } },
     isRefusedUnread: ({ error, before }) => NONE_IN_FLIGHT.test(error.message) && before.laneStatus !== "attesting",
-    actionNotTaken: () => null,
+    actionsOf: ({ answer, inputs }) => ({ taken: answer.needs_reattest === true ? null : { action: "Record", inputs }, other: null }),
   },
   "KI-20": {
     inputs: { Record: { v: VERDICTS, a: FLAG_ANSWERS, converges: EITHER }, FirstMiss: { v: VERDICTS } },
@@ -236,9 +236,11 @@ const REVIEWS = {
       const [, assigned] = STALE.exec(message) ?? [];
       return assigned === undefined ? [NONE_IN_FLIGHT, FLAG_LEFT_OPEN].some((known) => known.test(message)) : assigned !== head;
     },
-    actionNotTaken({ answer, inputs }) {
-      if (answer.needs_reattest === true) return { action: "Record", inputs };
-      return inputs.a === "NONE" ? { action: "FirstMiss", inputs: { v: inputs.v } } : null;
+    actionsOf({ answer, inputs }) {
+      const record = { action: "Record", inputs };
+      const firstMiss = { action: "FirstMiss", inputs: { v: inputs.v } };
+      if (answer.needs_reattest === true) return { taken: firstMiss, other: record };
+      return { taken: record, other: inputs.a === "NONE" ? firstMiss : null };
     },
   },
 };
@@ -259,12 +261,10 @@ function countUnread(lines, { before }, model) {
 }
 
 /** The lines of an answered review as they have to be, given the first one that is there. */
-function linesOfAnswered(first, review, { actionNotTaken }) {
-  const { answer, inputs, before, state } = review;
-  const taken = { ...(answer.needs_reattest === true ? { action: "FirstMiss", inputs: { v: inputs.v } } : { action: "Record", inputs }), state, refused: false };
-  const other = actionNotTaken(review);
-  const extra = other && { ...other, state: before, refused: true };
-  return extra && isDeepStrictEqual(first, extra) ? [extra, taken] : [taken];
+function linesOfAnswered(first, { before, state }, { taken, other }) {
+  const line = { ...taken, state, refused: false };
+  const extra = { ...other, state: before, refused: true };
+  return other !== null && isDeepStrictEqual(first, extra) ? [extra, line] : [line];
 }
 
 /**
@@ -277,7 +277,8 @@ function linesOfAnswered(first, review, { actionNotTaken }) {
  *   with the same inputs and the state from before the call.
  * - A review that the tracker refused before it read an answer has one or more refused lines, with the state from before the call
  *   and any inputs that the model knows, each action with the same inputs once. A line goes to the first call that it fits.
- * - A review that was refused for another reason is no step of the model, whatever is logged for it.
+ * - A review that was refused for another reason is no step of the model, whatever is logged for it, and neither is for KI-14 one
+ *   that the tracker asks for again.
  */
 export function findWrongLine(lines, steps, id) {
   const logged = lines.map(({ action, inputs, state, refused = false }) => ({ action, inputs, state, refused }));
@@ -286,13 +287,15 @@ export function findWrongLine(lines, steps, id) {
   for (const { review, ...step } of steps) {
     if (review?.error) {
       const { inputs, isRefusedUnread } = REVIEWS[id];
-      if (!isRefusedUnread(review)) return describe(`one of a call that the model has no step for: ${review.error.message}`);
+      if (!isRefusedUnread(review)) return describe(`of a step of the model, which has none for a call that ended with: ${review.error.message}`);
       const count = countUnread(logged.slice(at), review, inputs);
       if (count === 0) return describe(`a refusal of the call that ended with: ${review.error.message}`);
       at += count;
       continue;
     }
-    for (const expected of review ? linesOfAnswered(logged[at], review, REVIEWS[id]) : [step]) {
+    const actions = review && REVIEWS[id].actionsOf(review);
+    if (actions?.taken === null) return describe("of a step of the model, which has none for a review that is asked for again");
+    for (const expected of review ? linesOfAnswered(logged[at], review, actions) : [step]) {
       if (!isDeepStrictEqual(logged[at], expected)) return describe(JSON.stringify(expected));
       at += 1;
     }
