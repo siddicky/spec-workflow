@@ -130,19 +130,21 @@ State 6: [Record] taskStatus = "done" /\ repeatMiss = TRUE /\ laneStatus = "done
   - model checker: model checked
   - counterexample replay: not run
   - implementation verifier: unavailable (no implementation verifier configured)
-- Date: 2026-12-14
+  - model and code: agreed with the code at 4cede399a95c in 105 runs (replay 20261227T222207Z-001)
+  - mutation: not run
+- Date: 2026-12-27
 - Binding:
-  - build head ce1d07284d1c18d9f51fef9cfc6baf7ff72c514f
-  - HEAD 144cb99f46de8201fc7c3b0e0b13315a5844dc0e
-  - model 98e6e6560302e12fa75e63ff76578ba38ee8093171cc52f5a58e8aaa38463795
+  - build head 4cede399a95c26a6bdc1321ac9cfe962c99d5410
+  - HEAD 4cede399a95c26a6bdc1321ac9cfe962c99d5410
+  - model 5e32be03cdb042229f5e7520a82655fdc75114fceec752da6bf4a48d8c1eeb30
   - Normal.cfg 7d5b8526964dbe84a6b048add209f3bfdbd59be75e1ba9e9d030771229dbe54c
   - checker 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 pinned yes tla2tools 1.7.4
   - property 795c1a6cd697a95aa39645ce7b80973ffe9b70201d422dc5b2f86fdb4cefc7dd
 - Negative controls:
   - NoSilencedBlocker <- Broken.cfg (constant LaterOriginals)
-- Evidence: monotonic-gate-convergence.guards.evidence/KI-2/20261215T025039Z-001
+- Evidence: monotonic-gate-convergence.guards.evidence/KI-2/20261227T222207Z-001
 - Coverage:
-  - repo synced 144cb99f HEAD 144cb99f
+  - repo synced 05f10505 HEAD 4cede399
   - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:182 recordMerge current
   - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:252 reportsOfMember current
   - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:284 reportKey current
@@ -151,11 +153,12 @@ State 6: [Record] taskStatus = "done" /\ repeatMiss = TRUE /\ laneStatus = "done
   - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:290 capOf current
   - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:344 buildDefect capped severity current
   - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:370 buildDefect mustFix current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8463 settleCapped current
-  - repo plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4826 link_duplicate refusals current
-  - repo plugins/spec-workflow/review-tracker/server/review-tracker.mjs:960 gate verdict current
-  - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:566 gateHolds unadjudicated current
-  - repo plugins/spec-workflow/review-tracker/server/review-tracker.mjs:828 gate unadjudicated hold current
-- History: none
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:10868 settleCapped current
+  - repo plugins/spec-workflow/review-tracker/server/review-tracker.mjs:5504 link_duplicate refusals current
+  - repo plugins/spec-workflow/review-tracker/server/review-tracker.mjs:965 gate verdict current
+  - repo plugins/spec-workflow/review-tracker/server/gate-model.mjs:572 gateHolds unadjudicated current
+  - repo plugins/spec-workflow/review-tracker/server/review-tracker.mjs:833 gate unadjudicated hold current
+- History:
+  - 20261215T025039Z-001 pass stale
 <!-- guard:KI-2:end -->
 
