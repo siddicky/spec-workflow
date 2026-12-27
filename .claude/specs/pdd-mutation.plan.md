@@ -482,6 +482,13 @@ One file per command. AC-8 and AC-9 are each delivered by two steps, so their ch
 - **For the user at approval:** AC-10.E3 was reworded after the spec's approval (D16, the user's answer of 2026-12-25). The build's Go has to name up to two paid Codex calls; the trial needs one.
 - **Approved by the user on 2026-12-26** over the HELD gate of `r-df581b00-7b18-42f8-bbe2-69d27ae1215d` ("Approve"). The build waits for the hand-over fix (`handover-fixes`), a recheck of the cited lines and its own Go.
 - **Edited after the approval, not reviewed (2026-12-26, after `handover-fixes` landed):** 16 cited lines, the research commit, the first assumption, and five more commands under Verification: four tests of `handover-fixes` for code that steps 8 to 11 change, and its test of the three guards after step 12. No step, pin or criterion changed. The trial of step 12 was repeated on the fixed code with the two tried drivers: 142 changes for KI-14 and 164 for KI-20, with the same result as in `compare-KI-14-landed.txt` and `compare-KI-20-landed.txt`.
+- **As built (2026-12-27, run `i-fba44e23-cb21-4a02-a879-1543de4012ad`, head `168fa2cb`).** The operator changed or settled during the build:
+  - Step 2, rule 6: the witness check searches all reachable states, so a deadlock no longer ends it. Before, a changed model could stay open only because it stops earlier.
+  - Step 5: a change of a guard is settled only by a copied line of the cited text and a reason of four words or more. Since the last gate an answer counts only when each of its lines is a plain verdict line (F-042).
+  - Step 4: the comparison of two models has a bound on its states and cleans up after itself. KI-2 is beyond that bound, so it was not mutated (KI-22).
+  - Step 10: a claim is confirmed only in plain visible words, over the whole answer.
+  - Step 12: accepted as built. One search pattern and its quoted line in KI-20's coverage list follow a line that step 10 changed; that change goes to the operator with the recording of KI-20.
+  - 54 known issues are open, in `.claude/specs/pdd-mutation.known-issues.md`.
 - **Weakest part:** step 12. The trial leaves two changes to one Codex answer for KI-20. If that answer is not `HARMLESS`, the build stops there and the operator decides.
 - **Syntheses:** `review-run/r-b4a777aa-4e4e-4685-84d4-e6288b80baf2/review-synthesis-c1.md`, `review-synthesis-c2.md`, `review-synthesis-c3.md` (not in git).
-- **Known issues:** 3 open (KI-2 is dropped, KI-4 was added in the recheck), in `.claude/specs/pdd-mutation.known-issues.md`.
+- **Known issues at the approval:** 3 open (KI-2 is dropped, KI-4 was added in the recheck), in `.claude/specs/pdd-mutation.known-issues.md`.
