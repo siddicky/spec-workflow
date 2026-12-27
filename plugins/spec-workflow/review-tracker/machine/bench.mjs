@@ -30,7 +30,7 @@ export async function bench(cfg, { params = {} } = {}) {
   const { tools } = await import("../server/review-tracker.mjs");
   const { commandClaim } = await import("../server/orbstack.mjs");
   const root = env.root, ctl = path.join(root, "ctl"), at = (f) => path.join(ctl, f);
-  write(at("check.sh"), `#!/bin/sh\nif [ -f ${at("fail")} ]; then echo "TAP version 13"; echo "not ok 1 - $(cat ${at("fail")})"; echo "1..1"; exit 1; fi\necho "ok 1 - $1"\n`);
+  write(at("check.sh"), `#!/bin/sh\nif [ "$1" = suite ] && [ -f ${at("baseline")} ]; then rm ${at("baseline")}; echo "ok 1 - on the base"; exit 0; fi\nif grep -qsx -- "$1" ${at("missing")}; then echo "not ok 1 - $1 is not there"; exit 1; fi\nif [ -f ${at("fail")} ] && { [ "$1" = suite ] || [ ! -f ${at("suite-only")} ]; }; then echo "TAP version 13"; echo "not ok 1 - $(cat ${at("fail")})"; echo "1..1"; exit 1; fi\necho "ok 1 - $1"\n`);
   const acs = cfg.tasks.map((_, i) => `AC-${i + 1}`);
   const model = { services: { web: { build: { context: "." } } } };
   const good = R.execRules([...acs, ...Array.from({ length: 40 }, (_, i) => `T-${i + 1}`)]);
@@ -53,7 +53,10 @@ class Bench {
   dispose() { this.env.cleanup(); }
   lane(task) { return this.state().lanes.filter((l) => l.task_id === task).at(-1); }
   wave() { return this.state().waves.at(-1); }
-  setFail(text) { const f = path.join(this.ctl, "fail"); if (text) write(f, text); else fs.rmSync(f, { force: true }); }
+  // at a merge only the Verification command fails, so one failure makes one repair task
+  setFail(text, suiteOnly = false) {
+    if (suiteOnly) write(path.join(this.ctl, "suite-only"), ""); else fs.rmSync(path.join(this.ctl, "suite-only"), { force: true });
+    const f = path.join(this.ctl, "fail"); if (text) write(f, text); else fs.rmSync(f, { force: true }); }
   setDocker({ up = this.dockerUp ?? true, red = false } = {}) {
     this.dockerUp = up;
     this.docker.setControl(up ? { model: this.model, exec: red ? [{ when: "echo ", stdout: "wrong\n", status: 1 }] : this.good } : { model: this.model, exec: this.good, fail: Object.fromEntries(["up", "exec", "config", "ps"].map((k) => [k, { status: 1, stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" }])) });
@@ -119,12 +122,7 @@ class Bench {
   async lane_finishes(s, { t, out }, id) {
     const task = id(t), lane = this.lane(task), k = ++this.n;
     const command = this.commands[task];
-    if (out === "crash") {
-      const file = path.join(this.ctl, `exec-${k}.sh`);
-      write(file, "#!/bin/sh\necho 'API Error: 529 overloaded' >&2\nexit 1\n");
-      this.sh(command, { SPEC_RALPH_EXECUTOR_CMD: `sh ${file}` });
-      return;
-    }
+    if (out === "crash") { write(path.join(lane.out_dir, "result.json"), "{\"cut off"); return; } // killed while it wrote
     const real = this.state().tasks.find((x) => x.id === task);
     const file = path.join(this.ctl, `exec-${k}.sh`), edits = real.plan_step && real.source === "plan" ? `src/f${real.plan_step}.txt` : `src/x${k}.txt`;
     write(file, out === "empty" ? "#!/bin/sh\nexit 0\n" : `#!/bin/sh\nmkdir -p src\necho ${k} >> ${edits}\ngit add -A\ngit commit -qm "iteration ${k}"\n`);
@@ -146,9 +144,14 @@ class Bench {
     const branch = (i) => this.lane(id(i)).branch, out = new Set([...confs, ...errs].map(branch));
     manifest.lanes = manifest.lanes.filter((l) => !out.has(l.branch));
     write(w.manifest_file, manifest);
-    if (checks !== "ok") { if (checks === "flake") this.failure = `failure ${++this.n}`; this.setFail(this.failure); }
+    if (checks !== "ok") { if (checks === "flake") this.failure = `failure ${++this.n}`; this.setFail(this.failure, true); }
+    // the first merge of a build runs the Verification command on the base first: that run passes
+    if (!this.state().verification_baseline) write(path.join(this.ctl, "baseline"), "");
+    // a step whose branch does not merge has no code on the merged head: its check fails there
+    write(path.join(this.ctl, "missing"), [...confs, ...errs].flatMap((i) => (this.state().tasks.find((t) => t.id === id(i)).ac_refs ?? []).map((x) => `${x}\n`)).join(""));
     const ran = this.sh(this.mergeCommand);
     this.setFail(null);
+    fs.rmSync(path.join(this.ctl, "missing"), { force: true });
     write(w.manifest_file, all);
     const r = read(w.result_path);
     const entry = (i) => { const l = all.lanes.find((x) => x.branch === branch(i)); return { lane: l.lane ?? l.id, branch: l.branch }; };
