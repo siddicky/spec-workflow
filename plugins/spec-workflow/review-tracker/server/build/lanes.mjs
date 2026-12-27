@@ -889,6 +889,7 @@ export function installLanes(C) {
         ? (await import("../../bin/lane-iter.mjs")).droppedCounterexamples(requiredCounterexamples, preRepo, String(r.head_sha ?? ""))
         : [];
       const s = C.loadImpl(params.run_id);
+      H.requireOpen(s); // it may have been closed meanwhile
       const lane = C.laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) refuse("record_lane_iteration.lane_changed", `lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = C.taskOf(s, lane.task_id);

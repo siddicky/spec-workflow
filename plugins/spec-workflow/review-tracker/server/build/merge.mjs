@@ -392,6 +392,16 @@ export function installMerge(C) {
         }
         return null;
       };
+      // a branch a repair lane carried in retires its own lane: that lane may not be at work or waiting for an answer
+      const refuseLiveRepaired = (state) => {
+        for (const a of r.already ?? []) {
+          const l = state.lanes.find((x) => x.branch === a.branch);
+          if (!l || l.merged || !state.tasks.some((t) => t.conflict_branch === a.branch) || !["running", "checking", "attesting", "held"].includes(l.status)) continue;
+          refuse("record_wave_merge.repaired_lane_live", `the merge found branch ${a.branch} already contained, but its lane ${l.id} is ${l.status}: ${l.status === "held" ? "answer_plan_hold" : "reset_lane"} it first, then record_wave_merge`,
+            [l.status === "held" ? { tool: "answer_plan_hold", args: { run_id: state.run_id, lane_id: l.id } } : { tool: "reset_lane", args: { run_id: state.run_id, lane_id: l.id } }, { tool: "record_wave_merge", args: { run_id: state.run_id } }]);
+        }
+      };
+      refuseLiveRepaired(pre);
       const preMergeProblem = mergeAssignmentProblem(pre, initialWave);
       if (preMergeProblem) refuse("record_wave_merge.assignment_broken", preMergeProblem);
 
@@ -432,6 +442,8 @@ export function installMerge(C) {
       const wave = C.needWave(s);
       if (wave.n !== initialWave.n || wave.merge || wave.merge_assigned?.attempt_id !== initialWave.merge_assigned.attempt_id)
         refuse("record_wave_merge.merge_changed", "merge changed while recording; retry record_wave_merge");
+      H.requireOpen(s);
+      refuseLiveRepaired(s);
       const postMergeProblem = mergeAssignmentProblem(s, wave);
       if (postMergeProblem) refuse("record_wave_merge.assignment_broken_after_checks", postMergeProblem);
       const laneByBranch = (b) => s.lanes.find((l) => l.branch === b);
@@ -444,7 +456,7 @@ export function installMerge(C) {
       }
       for (const a of r.already ?? []) {
         const l = laneByBranch(a.branch);
-        if (!l || l.merged) continue;
+        if (!l || l.merged || l.status === "superseded") continue;
         if (s.tasks.some((t) => t.conflict_branch === a.branch)) {
           fire("lane", l, "landed_by_repair");
           l.superseded_by = "conflict lane";
