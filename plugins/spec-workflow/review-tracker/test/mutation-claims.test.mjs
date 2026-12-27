@@ -211,6 +211,63 @@ test("P-5.2 the input of a DIFFERENT reaches the next executor also when it is o
   assert.match(survivorsSection(await assign(build)), /Its claim was answered DIFFERENT — 10n/);
 });
 
+test("P-5.2 the reason of an EQUIVALENT is the text a reader sees once its Markdown is shown", async () => {
+  const withoutReason = [
+    "[why no input tells them apart](#reason)",
+    "**[why no `input` tells them apart](src/value.mjs \"both branches return 10 there\")**",
+    "[why no input tells them apart](file:///src/value.mjs)",
+    "[why no input tells them apart][reason]",
+    "&lt;why no input<br>tells them apart&gt;",
+    "[value.mjs:2](/both/branches/return/10/there)",
+    "[here](</both branches return 10 there>)",
+    "![both branches return 10 there](ten.png)",
+    "<!-- both branches return 10 there -->",
+    "<!-- both branches return 10 there",
+    "see above <!-- both branches return 10 there -->",
+    "<span title=\"both branches return 10 there\"></span>",
+  ];
+  for (const reason of withoutReason) {
+    build.reset();
+    const { rec } = await attest(build, [`CLAIM 1: EQUIVALENT — ${reason}`]);
+    assert.equal(rec.stance, "PARTIAL", reason);
+    assert.match(rec.evidence, /CLAIM 1 \(src\/value\.mjs:2\) was answered EQUIVALENT without a reason/, reason);
+    assertNotDone(build);
+    assert.equal(taskOf(build).confirmed_claims, undefined, reason);
+  }
+  const reasons = [
+    "[value.mjs:2](/src/value.mjs) returns 10 twice",
+    "[both branches return 10](/src/value.mjs)",
+    "n < 10 and m > 3",
+    "both return `<!--` there too",
+    "both <b>return</b> 10 there <!-- checked -->",
+  ];
+  for (const reason of reasons) {
+    build.reset();
+    assert.equal((await attest(build, [`CLAIM 1: EQUIVALENT — ${reason}`])).rec.stance, "FIXED", reason);
+    assert.equal(taskOf(build).confirmed_claims[0].evidence, reason);
+    assertDone(build);
+  }
+});
+
+test("P-5.2 what follows a DIFFERENT or NOT SURE reaches the next executor also when it is only signs, but not when it is a placeholder", async () => {
+  const cases = [
+    ...['""', "[]", "``", "-1", "<br>", "<!-- -->"].flatMap((input) => ["DIFFERENT", "NOT SURE"].map((answer) => [answer, input, ` — ${input}`])),
+    ["DIFFERENT", "<an input that does>", " without a reason"],
+    ["DIFFERENT", "[an input that does](#input)", " without a reason"],
+    ["NOT SURE", "**<why>**", " without a reason"],
+    ["NOT SURE", "", " without a reason"],
+  ];
+  for (const [answer, input, shown] of cases) {
+    build.reset();
+    const { rec } = await attest(build, [`CLAIM 1: ${answer} — ${input}`]);
+    assert.equal(rec.stance, "PARTIAL", input);
+    assert.ok(rec.evidence.includes(`was answered ${answer}${shown}`), rec.evidence);
+    assertNotDone(build);
+    const lines = survivorsSection(await assign(build)).split("\n");
+    assert.ok(lines.includes(`   - Its claim was answered ${answer}${shown}`), `${answer} ${input}:\n${lines.join("\n")}`);
+  }
+});
+
 test("P-5.2 a claim left unanswered asks for the attestation again once, then FIXED is recorded as PARTIAL", async () => {
   build.reset(withTwoClaims);
   const { rec: first } = await attest(build, [CONFIRMED]);

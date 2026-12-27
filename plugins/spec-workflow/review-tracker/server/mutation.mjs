@@ -2,6 +2,7 @@
 // and the attester are told about them, and which claims of an equivalent change the attester confirmed. A build whose `mutation` is not true runs none.
 import fs from "node:fs";
 import path from "node:path";
+import MarkdownIt from "markdown-it";
 import { onOneLine } from "./twins.mjs";
 
 const ENTRY = "mutation";
@@ -10,7 +11,11 @@ const OUTCOMES = new Set([...JUDGED, "did not load"]);
 const ALWAYS_ALLOWED_TIMEOUTS = 2;
 const LINE_CUT = 2000;
 const LEAST_WORDS_OF_REASON = 4;
-const MARKDOWN = /[*_`\\]/g;
+const MARKS = /[*_`~\\\p{Cf}]/gu;
+const REFERENCE_LABEL = /\]\[[^\]]*\]/g;
+const COMMENT_START = "<!--";
+const MD = new MarkdownIt({ html: true });
+MD.validateLink = () => true;
 const PLACEHOLDERS = { EQUIVALENT: "why no input tells them apart", DIFFERENT: "an input that does", "NOT SURE": "why" };
 
 const timeoutLimit = (judged) => Math.max(ALWAYS_ALLOWED_TIMEOUTS, Math.floor(judged / 10));
@@ -159,11 +164,31 @@ const bothLines = (row) => [
   ...(row.kind === "condition" ? ["   - New line: none, the old one is left out"] : fenced("New line", row.after)),
 ];
 
-const wordsOf = (text) => (text ?? "").replace(MARKDOWN, "").split(/\s+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
+/**
+ * The text a reader sees once the Markdown of `line` is shown: a link's text without its address, and nothing for an image, an
+ * HTML tag, a comment (also one that a later line ends) or a mark.
+ */
+function visibleText(line) {
+  let shown = "";
+  for (const { type, content } of MD.parseInline(line, {})[0].children) {
+    if (type === "code_inline") shown += content;
+    if (type === "html_inline" && /^<br\b/i.test(content)) shown += " ";
+    if (type !== "text") continue;
+    const [before, hidden] = content.split(COMMENT_START, 2);
+    shown += before;
+    if (hidden !== undefined) break;
+  }
+  return shown.replace(REFERENCE_LABEL, "]").replace(MARKS, "");
+}
+
+const lettersOf = (text) => text.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+const PLACEHOLDER_LETTERS = new Set(Object.values(PLACEHOLDERS).map(lettersOf));
+const isPlaceholder = (reason) => [reason, visibleText(reason)].some((text) => PLACEHOLDER_LETTERS.has(lettersOf(text)));
+const wordCount = (text) => text.split(/\s+/).filter(lettersOf).length;
 
 function hasReason({ answer, reason }) {
-  const words = wordsOf(reason);
-  return words.length >= (answer === "EQUIVALENT" ? LEAST_WORDS_OF_REASON : 1) && !Object.values(PLACEHOLDERS).includes(words.join(" ").toLowerCase());
+  if (!isText(reason) || isPlaceholder(reason)) return false;
+  return answer !== "EQUIVALENT" || wordCount(visibleText(reason)) >= LEAST_WORDS_OF_REASON;
 }
 
 const isConfirmation = (said) => said.answer === "EQUIVALENT" && hasReason(said);
@@ -198,7 +223,7 @@ export function claimsSection({ claims, unanswered = [] }) {
     "Look for an input for which the two behave differently: read the code and its callers, and do not take the reason on trust.",
     `For each of ${claims.map(({ n }) => n).join(", ")}, write one line before the ATTEST line, outside any code block or REPRO block:`,
     ...Object.entries(PLACEHOLDERS).map(([answer, placeholder]) => `- \`CLAIM <n>: ${answer} — <${placeholder}>\``),
-    "EQUIVALENT needs a reason of at least four words, in your own words; anything less counts as no reason.",
+    "EQUIVALENT needs a reason of at least four words, in your own words and without angle brackets around it; anything less counts as no reason. HTML tags, comments and the address of a link do not count.",
     "A claim that is not EQUIVALENT, or that has no reason, means the task is not FIXED.",
     ...(unanswered.length ? [`Your previous attestation of this head left claim ${unanswered.join(", ")} without an answer: answer every claim this time.`] : []),
     "",
