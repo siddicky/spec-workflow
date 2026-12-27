@@ -22,6 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
+import { bodyProof } from "../server/body-proof.mjs";
+import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
@@ -374,12 +376,37 @@ export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}
   return { env: out, collect };
 }
 
+const NEEDS_NO_QUOTING = /^[\w./+@%:,=-]+$/;
+
+// The tracker's own Vitest report of a host reproduction run (vitestReportFlags): { cmd, collect }. cmd is the command with the
+// reporter added, or as it was when it takes none; collect() returns the report's text (null when there is none) and removes the
+// temp directory.
+function askForVitestReport(cmd) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sr-vitest-report-"));
+  const plan = NEEDS_NO_QUOTING.test(dir) ? vitestReportFlags(cmd, dir) : null;
+  for (const file of plan?.files ?? []) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
+  const collect = () => {
+    let text = null;
+    try { text = plan && fs.readFileSync(plan.report, "utf8"); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true });
+    return text;
+  };
+  return { cmd: plan?.cmd ?? cmd, collect };
+}
+
 // A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false }) {
+export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false }) {
   const repo = String(cmd).match(LEADING_REPO_RE);
   if (repo) {
     cmd = String(cmd).slice(repo[0].length);
     extraEnv = { ...extraEnv, SR_REPO: repo[1] };
+  }
+  if (vitestReport) {
+    const asked = askForVitestReport(cmd);
+    try {
+      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport });
+      return { ...run, vitestReport: asked.collect() };
+    } catch (e) { asked.collect(); throw e; }
   }
   if (nodeReport) {
     // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
@@ -863,12 +890,43 @@ const readContent = (r) => {
   }
 };
 
+const realPath = (file) => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return file;
+  }
+};
+
+/**
+ * Why a run on the host does not prove that the body of a reviewer's test ran (bodyProof), or null when it does.
+ * `run` is runCheck's result with both reports asked for (REPRO_REPORTS), `root` the checkout it ran in, `test` the reviewer's
+ * test: its id, its file relative to that checkout and its stored source.
+ */
+export function unprovenBody(run, { cmd, root, test, phase }) {
+  if (typeof test.file !== "string" || typeof test.source !== "string") return `the stored source of ${test.id} is not known, so nothing shows that the test's body ran`;
+  return bodyProof({ cmd: String(cmd ?? "").replace(LEADING_REPO_RE, ""), text: logText(run.log), source: test.source, file: realPath(path.join(root, test.file)),
+    report: run.report, vitestReport: run.vitestReport, phase });
+}
+export const REPRO_REPORTS = { nodeReport: true, vitestReport: true };
+
+/**
+ * The row of a check that has to pass a reviewer's test, refused for `reason`: no test of it is counted. A run that did not come
+ * about keeps its own reason and count, and one that ran no test (`non_run`) its own reason.
+ */
+export function refuseUnproven(row, reason) {
+  if (!reason) return row;
+  const didNotRun = row.git_absent || row.property?.binding.ok === false || ["infrastructure_failure", "did_not_run"].includes(row.execution_status);
+  if (didNotRun) return { ...row, acceptance_valid: false, acceptance_reason: row.acceptance_reason ?? reason };
+  return { ...row, executed_count: 0, acceptance_valid: false, acceptance_reason: (row.non_run && row.acceptance_reason) || reason };
+}
+
 // Did a test FAIL, or could the command not run one? A run that exits non-zero is a failing test unless: it timed out, the
 // shell could not start it (126/127) or a signal ended it, the runner printed one of the non-run cases (no test files, zero
 // tests, missing script or runner: check-delta's nonRunReason, which checkResult only applies to a run that exited 0), the
 // output shows an infrastructure failure, the command names a test file that does not exist, or it printed no failure line
-// at all (a silent exit 1 cannot be told from a crash).
-export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
+// at all (a silent exit 1 cannot be told from a crash), or it does not prove that the body of `test` ran (unprovenBody).
+export function reproVerdict(run, log, wt, cmd, testGlobs, test) {
   if (run.timed_out) return { ok: false, reason: "the command timed out, so it demonstrates nothing" };
   if (gitAbsent({ exit: run.exit, text: logText(log), argv: [String(cmd ?? "")] })) return { ok: false, reason: `the command could not run: ${GIT_ABSENT_REASON}` };
   if (run.exit === 0) return { ok: false, reason: "it passes on this commit, so it does not demonstrate the defect" };
@@ -889,6 +947,8 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   if (missing.length) return { ok: false, reason: `the command names test file(s) that do not exist, so the runner may have skipped them: ${missing.join(", ")}` };
   const refused = nodeReporterRefusal(text);
   if (refused) return { ok: false, reason: `the command could not run: ${refused}` };
+  const unproven = unprovenBody(run, { cmd, root: wt, test, phase: "validate" });
+  if (unproven) return { ok: false, reason: unproven };
   if (run.report || isNodeRun(cmd)) {
     const nodeFailed = nodeFailedEntries(run.report);
     if (!nodeFailed) return { ok: false, reason: `the command exited ${run.exit} without a machine-readable Node test report, so a failing test body cannot be confirmed` };
@@ -900,7 +960,7 @@ export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   return { ok: true };
 }
 
-// The start of an iteration: verify the proposed reproductions, put back the verified ones, run what is not known to pass.
+// The start of an iteration: verify the proposed reproductions, put back the verified ones and run them.
 async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host" }) {
   const kept = []; // verified now or earlier: checks of this iteration
   const outcomes = []; // one per reproduction handled, for result.json
@@ -939,9 +999,10 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
         reject(`the file could not be written: ${e.code ?? e.message}`);
         continue;
       }
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, nodeReport: true });
+      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
       await haltIfStopping();
-      const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs);
+      const source = content.buf.toString("utf8");
+      const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs, { id: r.id, file: r.file, source });
       if (!verdict.ok) {
         removeNew(target.abs, created);
         reject(verdict.reason);
@@ -950,13 +1011,13 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       const start = sha256(content.buf);
       const out = { ...base, outcome: "verified", base_sha: baseSha, same_commit: r.reviewed_sha === baseSha, exit: run.exit, start_sha256: start };
       outcomes.push(out);
-      kept.push({ ...base, now: { state: "fails", exit: run.exit, tail: outputTail(log) }, verified: out, start_sha256: start, abs: target.abs });
+      kept.push({ ...base, now: { state: "fails", exit: run.exit, tail: outputTail(log) }, verified: out, start_sha256: start, abs: target.abs, source });
       continue;
     }
     // verified earlier: put it back when this worktree lacks it (a fresh lane that did not start from the lane that wrote it)
     let restored = false;
+    const content = readContent(r);
     if (!exists()) {
-      const content = readContent(r);
       if (content.problem) {
         reject(`could not put the verified reproduction back: ${content.problem}`);
         continue;
@@ -970,20 +1031,23 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
       restored = true;
     }
     const start = sha256(fs.readFileSync(target.abs));
+    const source = content.buf?.toString("utf8");
     let now;
     if (judge === "container") now = { state: "container", note: "the tracker runs it in the approved environment's container after you finish" };
-    else if (r.last_run?.passed === true && r.last_run.head_sha === baseSha) now = { state: "passes", note: `it passed at its last run (iteration ${r.last_run.iter ?? "?"}) on this commit` };
     else {
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, nodeReport: true });
+      const test = { id: r.id, file: r.file, source };
+      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
       await haltIfStopping();
-      if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) now = { state: "passes", exit: 0 };
-      else {
-        const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs);
+      if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) {
+        const unproven = unprovenBody(run, { cmd: r.cmd, root: wt, test, phase: "fix" });
+        now = unproven ? { state: "not credited", exit: 0, reason: unproven } : { state: "passes", exit: 0 };
+      } else {
+        const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs, test);
         now = verdict.ok ? { state: "fails", exit: run.exit, tail: outputTail(log) } : { state: "could not run", exit: run.exit, reason: verdict.reason };
       }
     }
     outcomes.push({ ...base, outcome: "carried", base_sha: baseSha, restored, start_sha256: start, now: now.state });
-    kept.push({ ...base, now, restored, start_sha256: start, abs: target.abs });
+    kept.push({ ...base, now, restored, start_sha256: start, abs: target.abs, source });
   }
   return { kept, outcomes, rejected };
 }
@@ -1000,9 +1064,9 @@ function reproSection({ kept, rejected }, baseSha) {
       if (k.verified)
         lines.push(`  now: fails on ${baseSha.slice(0, 10)} (verified at the start of this iteration, exit ${k.now.exit}${k.verified.same_commit ? ", the commit the reviewer examined" : `; the reviewer examined ${String(k.reviewed_sha).slice(0, 10)}, which this lane did not start from`})`);
       else if (k.now.state === "fails") lines.push(`  now: fails (exit ${k.now.exit})${k.restored ? "; the harness put the file back, it was missing" : ""}`);
-      else if (k.now.state === "passes") lines.push(`  now: passes${k.now.note ? ` (${k.now.note})` : ""}${k.restored ? "; the harness put the file back, it was missing" : ""}`);
+      else if (k.now.state === "passes") lines.push(`  now: passes${k.restored ? "; the harness put the file back, it was missing" : ""}`);
       else if (k.now.state === "container") lines.push(`  now: judged in the container (${k.now.note}); run its command there, not on this machine${k.restored ? "; the harness put the file back, it was missing" : ""}`);
-      else lines.push(`  now: could not run (${k.now.reason})`);
+      else lines.push(`  now: ${k.now.state} (${k.now.reason})`);
       if (k.now.tail) lines.push("  output:", "```", k.now.tail, "```");
     }
   }
@@ -1182,7 +1246,7 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
     }
     if (judge === "container") continue;
     const log = path.join(outDir, `repro-check-${k.id}.log`);
-    const run = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log });
+    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
     let row = applyDelta(check, checkResult(check, run, { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     const blocked = reproCannotStart(run, logText(log).replace(ANSI_STRIP, ""));
     if (blocked) {
@@ -1193,7 +1257,7 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
     // no test is still caught here, by what the runner printed
     const nonRun = row.exit === 0 && !row.timed_out ? nonRunReason(logText(log).replace(ANSI_STRIP, "")) : null;
     if (nonRun) row = { ...row, non_run: nonRun, acceptance_valid: false, acceptance_reason: `exits without running a test: ${nonRun}` };
-    rows.push(row);
+    rows.push(refuseUnproven(row, unprovenBody({ ...run, report, vitestReport }, { cmd: k.cmd, root: wt, test: k, phase: "fix" })));
   }
   return rows;
 }
