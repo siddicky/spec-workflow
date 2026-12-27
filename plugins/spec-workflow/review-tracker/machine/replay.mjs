@@ -143,6 +143,7 @@ const BUILD_BY = {
   iteration_assigned: (c) => ["assign_lane_iteration", [["lane", c.lane, "running"], ["task", c.task, "active"]]],
   iteration_recorded: (c) => ["record_lane_iteration", [["lane", c.lane, c.status], ...(c.status === "returned" ? [["task", `@${c.lane}`, "returned"]] : [])]],
   attested: (c) => ["record_lane_attest", [["lane", c.lane, c.status], ...(["done", "returned"].includes(c.status) ? [["task", `@${c.lane}`, c.status]] : [])]],
+  attest_assigned: () => ["assign_lane_attest", []],
   lane_reset_returned: (c) => ["reset_lane", [["lane", c.lane, "returned"], ["task", c.task, "returned"]]],
   lane_reset: (c) => ["reset_lane", [["lane", c.lane, "interrupted"]]],
   merge_assigned: (c) => ["assign_wave_merge", [["wave_merge", `W-${c.wave}`, "assigned"]]],
@@ -327,7 +328,8 @@ const WORLD = [/verification environment changed/, /receipt is stale: integratio
 const isRefusal = (err, ToolError) => err instanceof ToolError || err?.constructor?.name === "ToolError";
 export const FORMAT_REFUSAL = /was written by state format/;
 
-// ctx: {tools, ToolError, TRACKER_FORMAT, validateArgs, write(state)} ; write stores a state where the tracker finds it
+// ctx: {tools, ToolError, TRACKER_FORMAT, validateArgs, write(state), lost?()} ; write stores a state where the tracker finds it;
+// lost() lists what the tracker asked of the machine and could not get (a repository or commit that is gone)
 export async function auditLive(raw, ctx) {
   const { tools, ToolError } = ctx;
   const out = [];
@@ -373,11 +375,12 @@ export async function auditLive(raw, ctx) {
     const st = await call("impl_status", { run_id: runId });
     if (!st.ok) { add(failed(check, "impl_status", st)); return out; }
     const blockers = list(st.value.completion_blockers);
-    const rules = blockers.filter((b) => !WORLD.some((re) => re.test(b)));
+    const lost = ctx.lost?.() ?? [];
+    const rules = lost.length ? [] : blockers.filter((b) => !WORLD.some((re) => re.test(b)));
     const actions = list(st.value.next_actions);
     const next = actions.map((a) => a.tool).join(", ");
     if (completed && !blockers.length) add(item(check, "pass", "complete_under_new_rules"));
-    else if (completed && !rules.length) add(item(check, "undecidable", "world_moved", blockers.join("; ")));
+    else if (completed && !rules.length) add(item(check, "undecidable", "world_moved", `${blockers.join("; ")}${lost.length ? `; not readable here: ${lost[0]}` : "; no rule of the tracker stands against it"}`));
     else if (completed && actions.length) add(item(check, "refused", "not_complete_under_new_rules", `${rules.join("; ")}; next: ${next}`));
     else if (completed) add(item(check, "mismatch", "completed_run_is_stuck", rules.join("; ")));
     else if (list(st.value.next).length) add(item(check, "pass", "open_run_has_next_step", next));
@@ -441,8 +444,13 @@ export function transcriptReader({ keepWrite = (p) => /\.(md|txt|json)$/.test(p)
       else finish(p.call_id, ts, String(p.result?.Err ?? p.result?.err ?? "no result"), true, { transport: true });
     }
   };
+  const wanted = (line) => { // session files run to gigabytes: parse only the lines that can matter
+    if (/review.tracker|orbstack/.test(line) || /"name":\s*"Write"/.test(line)) return true;
+    const id = /"(?:tool_use_id|call_id)":\s*"([^"]+)"/.exec(line)?.[1];
+    return id !== undefined && [...line.matchAll(/"(?:tool_use_id|call_id)":\s*"([^"]+)"/g)].some((m) => calls.has(m[1]));
+  };
   const feed = (line) => {
-    if (!/tool_use|tool_result|function_call|mcp_tool_call/.test(line)) return;
+    if (!/tool_use|tool_result|function_call|mcp_tool_call/.test(line) || !wanted(line)) return;
     const d = parseJson(line);
     if (!isObj(d)) return;
     for (const c of list(d.message?.content)) {
@@ -592,6 +600,15 @@ export function reconstructCalls(s, { spill = [] } = {}) {
   return { calls, gaps: [...gaps] };
 }
 
+// A build's gate run is created and moved on by the build's own tools, so a transcript of it lacks those calls: they are
+// rebuilt from the saved state and put in by time.
+export function withBuildCalls(calls, s) {
+  if (!isGateRun(s) || calls.some((c) => c.tool === "create_run")) return calls;
+  const made = reconstructCalls(s).calls.filter((c) => c.tool === "create_run" || (c.tool === "next_cycle" && !calls.some((x) => x.tool === "next_cycle")));
+  return [...made, ...calls].sort((a, b) => String(a.ts ?? "").localeCompare(String(b.ts ?? "")));
+}
+export const isGateRun = (s) => Boolean(s?.gate_for) || String(s?.name ?? "").startsWith("spec-ralph-gate-");
+
 // ---------- real replay of a review run ----------
 
 const OUTSIDE = { jev_check_evidence: "calls a scoring service", jev_find_duplicates: "calls a scoring service" };
@@ -617,6 +634,7 @@ function translateCreate(args, saved, note) {
 function repair(tool, args, message) {
   const without = (o, ...ks) => Object.fromEntries(Object.entries(o).filter(([k]) => !ks.includes(k)));
   if (tool === "create_run") {
+    if (/lane_mcp_servers/.test(message) && args.lane_mcp_servers) return without(args, "lane_mcp_servers");
     if (/model|effort/.test(message) && list(args.lanes).some((l) => l?.model || l?.effort || l?.backup)) return { ...args, lanes: args.lanes.map((l) => (isObj(l) ? { ...without(l, "model", "effort"), ...(isObj(l.backup) ? { backup: { lane: l.backup.lane } } : {}) } : l)) };
     if (/confirmation_scope|artifact_path/.test(message) && args.confirmation_scope !== "full") return { ...without(args, "artifact_path"), confirmation_scope: "full" };
     if (/carry_from/.test(message) && args.carry_from) return without(args, "carry_from");
@@ -762,6 +780,7 @@ export async function replayReview(job, ctx) {
     const was = { ...(isObj(c.result.value) ? c.result.value : {}), ...(c.result.expect ?? {}) };
     const gateNow = v.gate ?? v.gate_at_close?.gate, gateWas = was.gate ?? was.gate_at_close?.gate;
     if (gateWas && gateNow && gateWas !== gateNow) {
+      if (isGateRun(saved)) return ["undecidable", "gate_run_of_a_build", "a gate run is judged with its build, and only the build's last state is on record"];
       if (gateNow === "OPEN") return ["mismatch", "gate_opens_where_it_held", list(was.reasons ?? was.gate_at_close?.reasons).join("; ") || "recorded HELD"];
       return ["refused", "gate_holds_where_it_opened", list(v.reasons ?? v.gate_at_close?.reasons).join("; ")];
     }
@@ -853,7 +872,7 @@ const READ_ONLY = new Set(["impl_status", "next_action", "status", "get_run", "l
 export function judgeBuildCalls(calls, { tools, validateArgs, saved = null, walk = null, table = null }) {
   const out = [];
   const cov = { calls: calls.length, schema_checked: 0, matched_to_log: 0, refused_new: 0, read_only: 0, undecidable: 0 };
-  const moves = list(walk?.moves).filter((m) => m.tool && m.ts && list(m.moves).length);
+  const moves = list(walk?.moves).filter((m) => m.tool && m.ts);
   const bad = new Set(list(walk?.items).filter((x) => x.verdict !== "pass" && x.event !== undefined).map((x) => x.event));
   const used = new Set();
   calls.forEach((c, i) => {
@@ -868,7 +887,7 @@ export function judgeBuildCalls(calls, { tools, validateArgs, saved = null, walk
     if (!saved) return say("undecidable", "no_saved_state", "no saved tracker of this build was found");
     const until = c.result.at ? new Date(Date.parse(c.result.at) + 2000).toISOString() : null;
     const hit = moves.find((m) => !used.has(m.i) && m.tool === c.tool && (!c.ts || m.ts >= c.ts) && (!until || m.ts <= until));
-    if (!hit) return say("undecidable", "no_log_line", `the log shows no transition for this ${c.tool}`);
+    if (!hit) return say("undecidable", "no_log_line", `the log has no line for this ${c.tool}`);
     used.add(hit.i);
     if (!table) return say("undecidable", "no_table", "this checkout has no transition table");
     if (bad.has(hit.i)) return say("undecidable", "transition_in_question", "the log line of this call is reported under events");
@@ -888,7 +907,7 @@ export function messagePieces(sources) {
   const out = new Set();
   for (const src of sources) for (const p of src.split(/\$\{|\}|[`"\n]|\\n/)) {
     const t = p.trim();
-    if (t.length >= 9 && t.length <= 300 && /[a-z]{2,} [a-z]/i.test(t) && !/[={]|=>|\/\/|&&|\|\|/.test(t)) out.add(t);
+    if (t.length >= 9 && t.length <= 300 && /[a-z]{2,} [a-z]/i.test(t)) out.add(t);
   }
   return [...out].sort((a, b) => b.length - a.length);
 }
