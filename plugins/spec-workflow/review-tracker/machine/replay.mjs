@@ -25,6 +25,7 @@ const olderThan = (v, min) => {
   for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0);
   return false;
 };
+const OPEN_TASKS_BLOCK = "1.9.0"; // the server that began to refuse a completion with open tasks
 const mustFix = (f) => f?.severity === "CRITICAL" || f?.severity === "MAJOR";
 const laneRows = (s) => (Array.isArray(s?.lanes) ? s.lanes : Object.values(s?.lanes ?? {})).filter(isObj);
 const VOTING = ["verify", "discover", "adversary"];
@@ -90,8 +91,8 @@ function auditBuildEvidence(s, gate) {
       if (list(w.merge.conflicts).length || list(w.merge.errors).length) why.push("the last merge had conflicts or errors");
     }
     const open = list(s.tasks).filter((t) => !["done", "skipped"].includes(t.status));
-    if (open.length) why.push(`open tasks: ${open.map((t) => t.id).join(", ")}`);
     if (why.length) add("mismatch", "complete_without_evidence", why.join("; "));
+    else if (open.length) add(olderThan(s.server_version, OPEN_TASKS_BLOCK) ? "refused" : "mismatch", "complete_with_open_tasks", `open tasks: ${open.map((t) => t.id).join(", ")}`);
     else add("pass", "complete_has_evidence");
   }
   return out;
@@ -529,7 +530,7 @@ export function reconstructCalls(s, { spill = [] } = {}) {
       push("create_run", {
         name: s.name || "run", mode: m[1], gate_rule: m[2], base_dir: s.base_dir,
         lanes: Object.entries(lanes).filter(([, l]) => (l.added_cycle ?? 1) === 1 && !l.backup_for).map(([lane, l]) => present({ lane, role: l.role, lens: l.lens, model: l.model, effort: l.effort, timeout_sec: l.timeout_sec, idle_timeout_sec: l.idle_timeout_sec, backup: l.backup })),
-        cycle_cap: s.cycle_cap, cycle_scope: s.cycle_scope, behaviors: isObj(s.behaviors) && Object.keys(s.behaviors).length ? s.behaviors : undefined,
+        cycle_cap: s.cycle_cap, cycle_scope: s.cycle_scope, behaviors: isObj(s.behaviors) && Object.keys(s.behaviors).length ? Object.fromEntries(Object.entries(s.behaviors).map(([k, b]) => [k, isObj(b) ? present(b) : b])) : undefined,
         convergence_check: s.convergence_check, confirmation_scope: s.confirmation_scope ?? "full", review_contract_version: s.review_contract_version ?? 0,
         skeleton_stage: s.skeleton_stage, tags: list(s.tags).length ? s.tags : undefined, carry_from: s.carried_from, gate_for: s.gate_for,
         monotonic_gate: s.monotonic_gate, plan_adherence: s.plan_adherence, reachability_rules: s.reachability_rules, ...withPlan(s.snapshots?.["1"]),
@@ -550,9 +551,10 @@ export function reconstructCalls(s, { spill = [] } = {}) {
     on(/^lane (\S+) (attest|propose) task (?:(A-\d+) )?assigned \(cycle \d+\): (.*)$/, (m) => push("assign_task", { lane: m[1], kind: m[2], finding_ids: m[4].split(/,\s*/), ...take("assign") }, { value: { task_id: m[3] } })) ||
     on(/^lane (\S+) (attest|propose) returned: exit=(-?\d+)/, (m) => {
       const r = list(lanes[m[1]]?.aux_results).filter((x) => x.kind === m[2] && !x.abandoned)[nth(`aux ${m[1]} ${m[2]}`)] ?? {};
+      if (m[2] === "attest") for (const f of list(r.finding_ids)) nth(`attested ${m[1]} ${cycle} ${f}`);
       push("record_result", { lane: m[1], kind: m[2], exit_code: Number(m[3]), task_id: r.id }).output = { file: r.output_file, attest: m[2] === "attest" ? attestText(m[1], r.finding_ids) : null };
     }) ||
-    on(/^lane (\S+) attested: (.*)$/, (m) => push("attest", { lane: m[1], attestations: m[2].split(/,\s*/).map((x) => {
+    on(/^lane (\S+) attested: (.*)$/, (m) => push("attest", { lane: m[1], ...(m[2].split(/,\s*/).filter((x) => nth(`attested ${m[1]} ${cycle} ${x.split(":")[0]}`)).length ? { force: true } : {}), attestations: m[2].split(/,\s*/).map((x) => {
       const [finding_id, stance] = x.split(":");
       const a = list(byId.get(finding_id)?.attestations).findLast((y) => y.lane === m[1] && y.stance === stance && y.cycle === cycle);
       return present({ finding_id, stance, evidence: a?.evidence, snapshot: a?.snapshot });
