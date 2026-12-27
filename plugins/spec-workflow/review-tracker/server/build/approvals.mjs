@@ -35,7 +35,7 @@ export function installApprovals(C) {
       if (!change) refuse("approve_contract_change.unknown", `unknown contract change ${params.change_id}`);
       if (change.status !== "held") refuse("approve_contract_change.not_held", `contract change ${change.id} is ${change.status}, not held`);
       const at = H.nowIso();
-      fire("contract_change", change, "approved");
+      fire("contract_change", change, "approved", { decision: params });
       change.reason = params.reason.trim();
       change.decision_ref = params.decision_ref.trim();
       change.at = at;

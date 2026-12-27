@@ -264,10 +264,11 @@ export function installClose(C) {
       if (params.reason !== undefined) H.requireString(params.reason, "reason");
       if (C.syncContractDrift(s0)) H.saveRun(s0);
       const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting" || l.status === "held");
+      let blockers = null;
       if (params.outcome === "complete") {
         // one list of reasons, shared with impl_status.next: a change newer than the latest recorded merge refuses
         // the close whatever else is open, and so does an open task
-        const blockers = C.withCallScope(() => C.completeBlockers(s0));
+        blockers = C.withCallScope(() => C.completeBlockers(s0));
         const contractLine = blockers.find((b) => b.startsWith(CONTRACT_BLOCKER_PREFIX));
         if (contractLine && blockers[0] !== contractLine) blockers[0] = `${blockers[0]}; ${contractLine}`;
         if (blockers.length) refuse("close_impl_run.blocked", `complete refused: ${blockers[0]}`);
@@ -300,7 +301,7 @@ export function installClose(C) {
       if (params.outcome === "complete" && C.finalManualClaims(s).length) {
         s.final_manual_evidence = C.requireRuntimeClaims(s, C.implRuntimeTarget(s), C.finalManualClaims(s));
       }
-      fire("run", s, { complete: "completed", wave_cap: "capped", aborted: "aborted" }[params.outcome]);
+      fire("run", s, { complete: "completed", wave_cap: "capped", aborted: "aborted" }[params.outcome], { blockers });
       s.outcome = params.outcome;
       s.close_reason = params.reason ?? s.abort_reason ?? null;
       if (C.multi(s)) s.final_heads = Object.fromEntries(C.repoIds(s).map((id) => [id, C.integrationHeadOrNull(s, id)]));

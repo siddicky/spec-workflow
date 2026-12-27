@@ -117,7 +117,7 @@ export function installMerge(C) {
       // repro_rows: every reproduction a merge row of this manifest names, kept in run state (the worker writes only its
       // result): record_wave_merge requires a result for each, whatever the result or an edited manifest says
       const merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: C.reproRowsOf(s, mergeRows), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
-      fire("wave_merge", wave, "assigned", { s, write() { wave.merge_assigned = merge_assigned; } });
+      fire("wave_merge", wave, "assigned", { s, worker_alive: Boolean(recAlive(worker)), off_head: [...staleMerge, ...moved, ...drifted], write() { wave.merge_assigned = merge_assigned; } });
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -155,10 +155,11 @@ export function installMerge(C) {
   const failedAttempts = (wave) => (wave.verification_attempts ?? []).filter((a) => a.merge?.all_checks_passed !== true).length;
   C.retriesSpent = (wave) => wave.merge?.all_checks_passed !== true && failedAttempts(wave) >= 2;
   const retryDue = (s, wave) => {
-    if (wave.verification_retry || !wave.merge.all_checks_passed) return true;
-    if (C.staleReceipts(s, wave).length) return true;
-    if (!s.runtime || !Object.keys(wave.merge.runtime_evidence ?? {}).length) return false;
-    try { C.requireRuntimeClaims(s, C.implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence)); return false; } catch { return true; }
+    if (wave.verification_retry || !wave.merge.all_checks_passed) return "the merge failed a check";
+    const stale = C.staleReceipts(s, wave);
+    if (stale.length) return stale[0];
+    if (!s.runtime || !Object.keys(wave.merge.runtime_evidence ?? {}).length) return null;
+    try { C.requireRuntimeClaims(s, C.implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence)); return null; } catch (err) { return err.message; }
   };
 
   tools.retry_wave_verification = {
@@ -168,18 +169,21 @@ export function installMerge(C) {
       const s = C.loadImpl(params.run_id); H.requireOpen(s); C.noAbort(s); C.noPause(s);
       const wave = C.needWave(s);
       if (!wave.merge) refuse("retry_wave_verification.not_merged", "record the current merge first");
-      if (!retryDue(s, wave)) refuse("retry_wave_verification.not_due", `wave ${wave.n}'s merge passed its checks and its receipts are current: there is nothing to verify again`, [{ tool: "impl_status", args: { run_id: s.run_id } }]);
+      const due = retryDue(s, wave);
+      if (!due) refuse("retry_wave_verification.not_due", `wave ${wave.n}'s merge passed its checks and its receipts are current: there is nothing to verify again`, [{ tool: "impl_status", args: { run_id: s.run_id } }]);
       if (C.retriesSpent(wave)) refuse("retry_wave_verification.budget", "verification retry budget exhausted");
       if (wave.merge.deterministic_failure) refuse("retry_wave_verification.deterministic", "the last retry failed with the same failure lines on the same head, so a rerun cannot change it: route the verification repair task instead");
+      let gate = null;
       if (s.gate_run_id && wave.gate_cycle) {
-        const gate = H.loadRun(s.gate_run_id);
+        gate = H.loadRun(s.gate_run_id);
         if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) refuse("retry_wave_verification.reviews_in_flight", "gate reviews are in flight; finish recording them before verification retry", [{ tool: "next_action", args: { run_id: s.gate_run_id } }]);
         if (gate.cycle_cap < s.wave_cap * 3) { gate.cycle_cap = s.wave_cap * 3; H.saveRun(gate); }
       }
       (wave.verification_attempts ??= []).push({ merge: wave.merge, assignment: wave.merge_assigned, gate: wave.gate ?? null, gate_cycle: wave.gate_cycle ?? null, gate_scope: wave.gate_scope ?? null, at: H.nowIso() });
       wave.retry_gate_cycle_floor = Math.max(wave.retry_gate_cycle_floor ?? 0, wave.gate_cycle ?? 0);
-      fire("wave_merge", wave, "retried", { s, write() { delete wave.merge; delete wave.merge_assigned; } });
-      fire("wave_gate", wave, "dropped", { write() { delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot; } });
+      const facts = { due, gate, attempt: wave.verification_attempts.at(-1) };
+      fire("wave_merge", wave, "retried", { s, ...facts, write() { delete wave.merge; delete wave.merge_assigned; } });
+      fire("wave_gate", wave, "dropped", { ...facts, write() { delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot; } });
       wave.verification_retry = false;
       H.pushEvent(s, `wave ${wave.n} verification retry ${wave.verification_attempts.length}`); H.saveRun(s);
       return tools.assign_wave_merge.run({ run_id: s.run_id });
@@ -465,7 +469,7 @@ export function installMerge(C) {
       for (const m of r.merged ?? []) {
         const l = laneByBranch(m.branch);
         if (l) {
-          fire("lane_landing", l, "landed", { write() { l.merged = true; } });
+          fire("lane_landing", l, "landed", { wave, r, write() { l.merged = true; } });
           l.merge_sha = m.sha;
         }
       }
@@ -473,9 +477,9 @@ export function installMerge(C) {
         const l = laneByBranch(a.branch);
         if (!l || l.merged || l.status === "superseded") continue;
         if (s.tasks.some((t) => t.conflict_branch === a.branch)) {
-          fire("lane", l, "landed_by_repair");
+          fire("lane", l, "landed_by_repair", { s, wave, r });
           l.superseded_by = "conflict lane";
-        } else fire("lane_landing", l, "landed", { write() { l.merged = true; } }); // already contained (e.g. an empty branch)
+        } else fire("lane_landing", l, "landed", { wave, r, write() { l.merged = true; } }); // already contained (e.g. an empty branch)
       }
       const referenceNotes = freezeLandedReferences(s, wave, r);
       // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
@@ -700,7 +704,7 @@ export function installMerge(C) {
         ...C.finishedField(wave.merge_assigned.result_path),
         recorded_at: H.nowIso(),
       };
-      fire("wave_merge", wave, "recorded", { s, write() { wave.merge = merge; } });
+      fire("wave_merge", wave, "recorded", { s, r, assignment: initialWave.merge_assigned, write() { wave.merge = merge; } });
       if (C.multi(s)) s.integration_heads = heads;
       else s.integration_head = r.head_sha;
       H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${C.openRemoteHolds(s).length ? "; remote evidence held" : ""}`);

@@ -69,7 +69,7 @@ export function installDecisions(C) {
       }
       repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref,
         ...(successor ? { successor_id: successor.id } : {}), at: H.nowIso() };
-      fire("repro", repro, successor ? "succeeded" : "retired");
+      fire("repro", repro, successor ? "succeeded" : "retired", { s, decision: params, successor });
       C.stamp(s, { kind: "repro_retired", task: task.id, what: `${task.id}/${repro.id} reproduction ${repro.status}` });
       C.note(task, s.wave, `reproduction ${repro.id} ${repro.status}: ${params.reason} (${params.decision_ref})`);
       H.saveRun(s);

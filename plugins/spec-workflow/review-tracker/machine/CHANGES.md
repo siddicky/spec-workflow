@@ -15,3 +15,4 @@ Each line: what changed, why, and the test that failed before it.
 - `retry_wave_verification` refuses a wave that passed with current receipts: it dropped a good merge and gate.
 - Verifying a passed merge again because its head or environment moved no longer spends the two failure retries. With both spent `impl_status` could only name `close_impl_run` aborted.
 - `assign_wave_merge` refuses while the merge worker of an earlier assignment is alive (two workers in one worktree) and names it.
+- Every edge of the table now checks its evidence when it is taken: `fire()` and `create()` read it from the state and the facts the call passes, and a missing fact refuses before anything is saved. The guards still answer first; an internal error here means a guard let something through. `test/machine-evidence.test.mjs` takes each piece away from each edge.

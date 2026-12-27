@@ -86,33 +86,34 @@ export function installHolds(C) {
     const decision = { reason, decision_ref, at };
     const who = auto ? `hold_policy ${auto.policy} (rule ${auto.rule})` : "the operator";
     const toReturned = () => {
-      fire("lane", lane, "hold_returned");
-      fire("task", task, "hold_returned");
+      fire("lane", lane, "hold_returned", facts);
+      fire("task", task, "hold_returned", facts);
       task.last_branch = lane.branch;
     };
+    const facts = { decision, hold, rule: auto?.rule };
     let closed = null;
     let noteText;
     if (answer === "back_to_plan") {
       (task.plan_guidance ??= []).push({ from_lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
       if (lane.iterations >= s.lane_iter_cap) toReturned();
-      else fire("lane", lane, "hold_continued");
+      else fire("lane", lane, "hold_continued", facts);
       noteText = `${lane.id} sent back to the plan by ${who}: ${reason} (${decision_ref})${lane.status === "returned" ? `; at the iteration cap, returned to routing` : ""}`;
     } else if (answer === "accept_deviation") {
       (task.accepted_deviations ??= []).push({ lane: lane.id, head: hold.head, deviates: hold.reason, ...decision });
       if (hold.would === "done") {
         closed = C.writeHeldClose(s, lane, task, hold);
-        fire("lane", lane, "hold_closed", { hold });
-        fire("task", task, "hold_closed", { hold });
+        fire("lane", lane, "hold_closed", facts);
+        fire("task", task, "hold_closed", facts);
         C.addRegressionChecks(s, task, s.wave);
       } else if (auto?.rule === 2) {
         // hold_policy rule 2 closes the task whatever the verdict (PARTIAL, NOT-FIXED): the attester rated every remaining
         // finding FAILS-CLOSED, so each is filed as a note (a known issue, never a check) and the task is done. No
         // regression check is added: its finding may still reproduce, and a failing merge check would stop the build.
         closed = closeHeldByRule(lane, task, hold, auto.known_issue);
-        fire("lane", lane, "hold_closed_by_rule", { rule: auto.rule });
-        fire("task", task, "hold_closed_by_rule", { rule: auto.rule });
+        fire("lane", lane, "hold_closed_by_rule", facts);
+        fire("task", task, "hold_closed_by_rule", facts);
       } else if (hold.would === "returned") toReturned();
-      else fire("lane", lane, "hold_continued");
+      else fire("lane", lane, "hold_continued", facts);
       noteText = `${lane.id} deviation accepted by ${who}: ${reason} (${decision_ref})${closed ? `; filed as notes (${closed.join(", ")})${hold.would === "done" ? "" : `, task done on the ${hold.stance} verdict`}` : ""}`;
     } else {
       toReturned();
@@ -121,7 +122,7 @@ export function installHolds(C) {
     lane.history.push({ plan_hold_answer: answer, head: hold.head, deviates: hold.reason, stance: hold.stance, would: hold.would, ...decision, status: lane.status,
       ...(auto ? { by: `hold_policy ${auto.policy}`, rule: auto.rule, severity: hold.severity ?? null, ...(auto.known_issue ? { known_issue: auto.known_issue } : {}) } : {}) });
     C.note(task, s.wave, noteText);
-    fire("plan_hold", lane, "answered", { write() { delete lane.plan_hold; } });
+    fire("plan_hold", lane, "answered", { decision, write() { delete lane.plan_hold; } });
     H.pushEvent(s, `lane ${lane.id} plan hold answered ${answer} by ${who} -> ${lane.status}`);
     const next = lane.status === "checking" ? `assign_lane_iteration ${task.id}` : lane.status === "done" ? "done" : "returned to routing";
     return {
