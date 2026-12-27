@@ -369,7 +369,7 @@ export function installControls(C) {
         const was = l0.status;
         const attestIssue = was === "attesting" ? C.divergentLaneIssue(s0, l0) : null;
         const resetIssue = doneStaleIssue ?? attestIssue;
-        fire("lane", l0, doneStaleIssue ? "unlanded" : "reset_idle");
+        fire("lane", l0, doneStaleIssue ? "unlanded" : "reset_idle", { issue: doneStaleIssue });
         l0.retired_by = resetIssue?.kind === "ancestry"
           ? "reset_lane (ancestry)"
           : (resetIssue?.kind === "stale_facts" || resetIssue?.kind === "stale_attest")
@@ -393,7 +393,7 @@ export function installControls(C) {
               task.repro_notes = task.repro_notes.filter((n) => n.filed_at !== acceptedAt || !n.from_repro);
             }
           }
-          fire("task", task, doneStaleIssue ? "unlanded" : "reset");
+          fire("task", task, doneStaleIssue ? "unlanded" : "reset", { issue: doneStaleIssue });
           task.last_branch = l0.branch;
           if (task.resolution?.kind === "accepted") delete task.resolution;
         }
@@ -401,7 +401,7 @@ export function installControls(C) {
         // wave cannot record a stale manifest that still includes this returned lane.
         const cw = C.curWave(s0);
         if (doneStaleIssue && cw && !cw.merge && cw.merge_assigned) {
-          fire("wave_merge", cw, "unassigned", { write() { delete cw.merge_assigned; } });
+          fire("wave_merge", cw, "unassigned", { issue: doneStaleIssue, write() { delete cw.merge_assigned; } });
         }
         C.note(task, s0.wave, `lane ${l0.id} reset while ${was}: returned to routing`);
         H.pushEvent(s0, `lane ${l0.id} reset while ${was}: lane and task ${task.id} returned to routing`);
@@ -419,7 +419,7 @@ export function installControls(C) {
         : lane.status !== l0.status || lane.current_iter !== l0.current_iter || lane.attempt_id !== l0.attempt_id ? `the lane moved on: it is ${lane.status} now (iteration ${lane.current_iter})` : null;
       if (moved) refuse("reset_lane.lane_moved", `lane ${lane.id} was not reset: while its workers were being stopped, ${moved}. Nothing was changed; follow impl_status, or reset_lane again if it is still wanted`, [{ tool: "impl_status", args: { run_id: s.run_id } }]);
       if (C.resultExists(lane) && !C.resultUnusable(s, lane)) refuse("reset_lane.result_landed", `lane ${lane.id} iteration ${lane.current_iter} finished while its workers were being stopped — record_lane_iteration instead`, [{ tool: "record_lane_iteration", args: { run_id: s.run_id, lane_id: lane.id } }]);
-      fire("lane", lane, "reset");
+      fire("lane", lane, "reset", { usable: C.resultExists(lane) && !C.resultUnusable(s, lane) });
       for (const f of [lane.pid_file, lane.child_pid_file]) {
         try {
           fs.rmSync(f);

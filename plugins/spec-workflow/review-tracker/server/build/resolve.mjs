@@ -67,10 +67,11 @@ export function installResolve(C) {
     }
 
     const at = H.nowIso();
-    fire("lane", lane, "accepted");
+    const facts = { s, lane, reason, row, tip, result_sha256: sha256(JSON.stringify(result)) };
+    fire("lane", lane, "accepted", facts);
     lane.accepted = true;
     lane.accepted_head = lane.last_head_sha;
-    fire("task", task, "accepted");
+    fire("task", task, "accepted", facts);
     const seq = C.stamp(s, { kind: "task_resolved", task: task.id, what: `${task.id} was accepted by the operator at ${lane.last_head_sha.slice(0, 10)}` });
     task.resolution = { kind: ACCEPTED, reason, at, seq, head_sha: lane.last_head_sha, lane: lane.id };
     task.history.push({ ts: at, wave: s.wave, ...task.resolution });
@@ -78,7 +79,7 @@ export function installResolve(C) {
     const notes = [];
     for (const rep of converting) {
       rep.retirement = { prior_status: rep.status, reason: `accepted: ${reason}`, decision_ref: "resolve_task accepted", at };
-      fire("repro", rep, "retired_by_acceptance");
+      fire("repro", rep, "retired_by_acceptance", { lane });
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       const entry = {

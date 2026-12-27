@@ -80,6 +80,12 @@ export function installGate(C) {
     return snapshot && snapshot !== wave.merge.head_sha ? `cycle ${gs.cycle} of the gate run judges ${snapshot}, not wave ${wave.n}'s merged head ${wave.merge.head_sha}` : null;
   };
   const gateLanesOut = (gs) => Object.values(gs?.lanes ?? {}).some((l) => l.status === "assigned" || l.aux_tasks?.length);
+  const gateBusy = (gs) => {
+    const out = Object.entries(gs.lanes).filter(([, l]) => l.status === "assigned" || l.aux_tasks?.length).map(([name]) => name);
+    if (out.length) return `lanes still in flight: ${out.join(", ")}`;
+    const unread = GM.reviewIssues(gs).length;
+    return unread ? `${unread} returned review finding(s) await reconciliation` : null;
+  };
   // A merge whose verification retry is due is about to be judged again: a gate now would judge a head whose checks failed.
   const retryFirst = (s) => {
     const gs = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
@@ -369,7 +375,7 @@ export function installGate(C) {
       }
       const outdated = gateOutdated(s, wave, linked);
       if (outdated) {
-        fire("wave_gate", wave, "outdated", { s, write() { delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot; } });
+        fire("wave_gate", wave, "outdated", { s, outdated, write() { delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot; } });
         H.pushEvent(s, `wave ${wave.n} gate opened again: ${outdated}`);
       }
       const gateBase = C.od(s, "gate");
@@ -438,7 +444,7 @@ export function installGate(C) {
       }
       if (nothingToReview(s, wave, linked)) {
         const gate_scope = { scope: "none", why: `the wave landed nothing (integration head ${String(head).slice(0, 10)} unchanged) and no finding awaits a FIXED attestation`, sat_out: [] };
-        fire("wave_gate", wave, "found_empty", { s, write() { wave.gate_scope = gate_scope; } });
+        fire("wave_gate", wave, "found_empty", { s, nothing_to_review: nothingToReview(s, wave, linked), write() { wave.gate_scope = gate_scope; } });
         H.pushEvent(s, `wave ${wave.n} gate: no review (${wave.gate_scope.why})`);
         H.saveRun(s);
         return noReview({});
@@ -505,6 +511,8 @@ export function installGate(C) {
       // this wave's cycle: the current one when it is new and judges this head (a call cut short after next_cycle), else the next
       const ours = gs.cycle >= expected && (gs.snapshots?.[String(gs.cycle)] ?? head) === head;
       if (!ours && gs.cycle >= expected - 1 && gs.cycle > 0) {
+        const busy = gateBusy(gs);
+        if (busy) refuse("open_wave_gate.reviews_in_flight", `${busy}: record them on gate run ${s.gate_run_id} first, then open_wave_gate`, [{ tool: "next_action", args: { run_id: s.gate_run_id } }, { tool: "open_wave_gate", args: { run_id: s.run_id } }]);
         if (gs.cycle + 1 > gs.cycle_cap && s.review_contract_version !== 0) { gs.cycle_cap = gs.cycle + 1; H.saveRun(gs); }
         await tools.next_cycle.run({ run_id: s.gate_run_id, snapshot: head });
         gs = H.loadRun(s.gate_run_id);
@@ -622,7 +630,7 @@ export function installGate(C) {
       H.saveRun(gs);
       // Mark the wave's gate cycle open only AFTER add_lane, sit-outs, and gate_routing have been persisted on gs,
       // so an interruption right after reserving auto_visual_gate_lane finishes initialization cleanly on retry.
-      fire("wave_gate", wave, "opened", { s, write() {
+      fire("wave_gate", wave, "opened", { s, gs, expected, write() {
         wave.gate_cycle = gs.cycle;
         wave.gate_snapshot = head;
         wave.gate_scope = scope;
@@ -749,15 +757,16 @@ export function installGate(C) {
           refuse("record_wave_gate.finding_check_program", `finding_checks.${fid}: the first program of \`${cmd}\` (${first ?? "none"}) does not resolve on the run's path_env. A finding check runs with /bin/sh -c in the finding's repo: the first command it runs, after any leading VAR=value assignments (which may hold $(...)), must name a program on path_env or an executable file in the repo`);
         findingChecks[fid] = C.multi(s) ? withRepo(fr, bare) : cmd;
       }
+      let receipts = null;
       if (s.runtime && wave.merge.all_checks_passed && Object.keys(wave.merge.runtime_evidence ?? {}).length)
-        C.requireRuntimeClaims(s, C.implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence));
+        receipts = C.requireRuntimeClaims(s, C.implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence));
       const reopen = [{ tool: "open_wave_gate", args: { run_id: s.run_id } }];
       const outdated = gateOutdated(s, wave, gsForRepo);
       if (noReview && outdated) refuse("record_wave_gate.review_needed", `${outdated}: open_wave_gate opens a review cycle`, reopen);
       if (noReview && !s.gate_run_id) {
         // no gate cycle has ever run, so there is no finding to settle: the wave's gate is OPEN without a review
         const gate = { cycle: null, status: "OPEN", no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [], recorded_at: H.nowIso() };
-        fire("wave_gate", wave, "recorded_without_review", { s, write() { wave.gate = gate; } });
+        fire("wave_gate", wave, "recorded_without_review", { s, nothing_to_review: nothingToReview(s, wave, null), write() { wave.gate = gate; } });
         H.pushEvent(s, `wave ${wave.n} gate recorded: OPEN without a review (${wave.gate_scope.why})`);
         H.saveRun(s);
         return { wave: wave.n, gate: "OPEN", cycle: null, resume_note: boundaryResumeNote(s), no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [] };
@@ -821,7 +830,7 @@ export function installGate(C) {
           by: named ? s.tasks.find((x) => x.id === named) : null,
           reason: `${fs_.map((f) => f.id).join(", ")} attested FIXED on ${String(snapshot).slice(0, 10)} (gate cycle ${gs.cycle})`,
           wave: wave.n,
-          gate: { cycle: gs.cycle, snapshot },
+          gate: { cycle: gs.cycle, snapshot, fixed: fs_.map((f) => ({ adopted: f.disposition === "ADOPTED", live: gateLiveFixed(f, snapshot, gs.cycle) })) },
         });
         autoClosed.push(t.id);
       }
@@ -928,7 +937,7 @@ export function installGate(C) {
             existing.step_text = `${existing.step_text || existing.title}${added}`;
           }
           if (existing.status !== "done") continue; // reopened by another of its findings in this call
-          fire("task", existing, "gate_reopened");
+          fire("task", existing, "gate_reopened", { attestation: att, reported_again: again });
           delete existing.resolution; // an auto-close the gate now contradicts
           delete existing.gate_closed;
           C.giveFinding(s, id, existing); // it is the owner already; said through the one place that keeps it to one
@@ -956,7 +965,7 @@ export function installGate(C) {
       const scheduledBefore = (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id);
       const recordedDiscretionary = [...scheduledBefore, ...discretionary];
       const gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, ...(cappedSettled ? { capped_settled: cappedSettled } : {}), unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
-      fire("wave_gate", wave, g.gate === "OPEN" ? "recorded_open" : "recorded_held", { s, verdict: g.gate, write() { wave.gate = gate; } });
+      fire("wave_gate", wave, g.gate === "OPEN" ? "recorded_open" : "recorded_held", { s, gs, outdated, receipts, verdict: g.gate, write() { wave.gate = gate; } });
       H.pushEvent(s, `wave ${wave.n} gate recorded: ${g.gate}${noReview ? ` without a review (standing verdict of cycle ${gs.cycle})` : ""}${newTasks.length ? `, ${newTasks.length} new task(s)` : ""}${autoClosed.length ? `, closed ${autoClosed.join(", ")} (landed)` : ""}`);
       H.saveRun(s);
       return {
@@ -980,5 +989,5 @@ export function installGate(C) {
     },
   };
 
-  Object.assign(C, { gateOutdated, gateLanesOut });
+  Object.assign(C, { gateOutdated, gateLanesOut, gateBusy });
 }

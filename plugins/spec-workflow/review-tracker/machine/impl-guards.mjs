@@ -349,4 +349,5 @@ export const IMPL_GUARDS = {
   "record_wave_gate.other_head": { tool: "record_wave_gate", class: "evidence", why: "the verdict is about another revision than this wave's merge left" },
   "retry_wave_verification.not_due": { tool: "retry_wave_verification", class: "protocol", why: "a passed merge with current receipts has nothing to verify again" },
   "assign_wave_merge.worker_running": { tool: "assign_wave_merge", class: "protocol", why: "two workers would share the merge worktree and the result file" },
+  "open_wave_gate.reviews_in_flight": { tool: "open_wave_gate", class: "protocol", why: "a new cycle would drop the reviews and findings the gate run still waits for" },
 };

@@ -254,7 +254,7 @@ export function installRoute(C) {
     s.wave = waveN;
     s.cycle = waveN;
     const retrying = retry.map((l) => ({ lane_id: l.id, task_id: l.task_id, branch: l.branch, last_error: lastMergeError(s, l) }));
-    create("wave_merge", "routed", { s });
+    create("wave_merge", "routed", { s, retry, verify });
     create("wave_gate", "unopened");
     s.waves.push({
       n: waveN,
@@ -553,7 +553,7 @@ export function installRoute(C) {
         // an open gate-finding task the bundle fully covers is closed in its favour: its findings, their checks (the
         // bundle runs them and, once FIXED, keeps them as regression checks) and its dependents are handed over
         for (const old of p.supersedes) {
-          C.closeTask(s, old, { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1 });
+          C.closeTask(s, old, { kind: "superseded_by", by: t, reason: `bundled into ${t.id} (covers_findings ${n.covers_findings.join(", ")})`, auto: true, wave: s.wave + 1, covers: n.covers_findings });
           C.note(old, s.wave + 1, `superseded by ${t.id}, which covers its finding(s)`);
         }
         // every finding it names is the proposal's from here on: taken from a done owner, picked up unowned, or
@@ -630,7 +630,7 @@ export function installRoute(C) {
         gate: null,
         started_at: H.nowIso(),
       };
-      create("wave_merge", "routed", { s });
+      create("wave_merge", "routed", { s, picked });
       create("wave_gate", "unopened");
       s.waves.push(wave);
       H.pushEvent(s, `wave ${waveN} routed: picked ${wave.task_ids.join(", ")}`);

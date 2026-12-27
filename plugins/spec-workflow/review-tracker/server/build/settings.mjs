@@ -22,7 +22,7 @@ export function installSettings(C) {
           return { run_id: s.run_id, paused: Boolean(s.pause), skipped: `lane ${params.plan_hold_lane} is no longer held for the operator (hold_policy ${holdPolicyOf(s)}, lane ${held?.status ?? "unknown"})`, next: C.nextWithPause(s) };
       }
       if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: C.nextWithPause(s) };
-      fire("pause", s, "paused", { write() { RT.setPause(s, params.reason.trim(), "operator", H.nowIso()); } });
+      fire("pause", s, "paused", { reason: params.reason, write() { RT.setPause(s, params.reason.trim(), "operator", H.nowIso()); } });
       // the lane a plan-hold pause waits on, so set_hold_policy can lift it whatever its reason says
       if (params.plan_hold_lane !== undefined) s.pause.plan_hold_lane = params.plan_hold_lane;
       H.pushEvent(s, `run paused: ${params.reason.trim()}`);
@@ -101,7 +101,7 @@ export function installSettings(C) {
       const holdPause = s.pause?.plan_hold_lane ?? /^plan hold on (\S+?):/.exec(s.pause?.reason ?? "")?.[1] ?? null;
       if (holdPause && (params.hold_policy === "ask_timeout" || (!holdAsks(s) && !s.lanes.some((l) => l.status === "held")))) {
         let window;
-        fire("pause", s, "unpaused_by_policy", { write() { window = RT.clearPause(s, H.nowIso()); } });
+        fire("pause", s, "unpaused_by_policy", { hold_lane: holdPause, write() { window = RT.clearPause(s, H.nowIso()); } });
         H.pushEvent(s, `run unpaused by set_hold_policy ${params.hold_policy} (paused for: ${window.reason})`);
         unpaused = true;
       }

@@ -175,7 +175,7 @@ export function installRepros(C) {
         cmd: b.cmd.trim(),
         content_sha256: sha256(b.content),
         content_file: contentFile,
-        status: create("repro", "stored"),
+        status: create("repro", "stored", { block: b }),
         ...(monotonic && citesStakes(b) ? { cites: b.cites.slice(0, 300), cites_stakes: true } : contract && b.cites ? { cites: b.cites.slice(0, 300) } : {}),
         ...(C.multi(s) ? { repo: C.laneRepo(s, lane) } : {}),
         proposed_at: H.nowIso(),
@@ -227,7 +227,7 @@ export function installRepros(C) {
       const unasked = ["verified", "rejected"].includes(x.outcome) && rep.status !== "proposed" && !s.repro_container?.on;
       if (unasked) H.pushEvent(s, `repro ${tag}: ${lane.id} iteration ${r.iter} reports it ${x.outcome}, but it is ${rep.status} and was not handed to the runner to verify: ignored`);
       if (!unasked && x.outcome === "rejected" && !s.repro_container?.on) {
-        fire("repro", rep, "rejected_on_host");
+        fire("repro", rep, "rejected_on_host", { lane, r, outcome: x.outcome });
         rep.reject_reason = x.reason ?? "rejected";
         rep.rejected_at = H.nowIso();
         out.rejected.push({ id: rep.id, reason: rep.reject_reason });
@@ -235,7 +235,7 @@ export function installRepros(C) {
         continue;
       }
       if (!unasked && x.outcome === "verified" && !s.repro_container?.on) {
-        fire("repro", rep, "verified_on_host");
+        fire("repro", rep, "verified_on_host", { lane, r, outcome: x.outcome });
         rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
         out.verified.push(rep.id);
         H.pushEvent(s, `repro ${tag} verified: it fails on ${String(x.base_sha).slice(0, 10)}${x.same_commit === true ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);

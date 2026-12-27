@@ -673,12 +673,15 @@ export function installContract(C) {
       } catch (err) {
         readProblem = `spec not readable: ${s.contract.spec_path} (${err.code ?? err.message})`;
       }
+      // what this reading of the spec shows; a blocked change is restored when it is not in it
+      let found = [];
       if (readProblem) {
+        found = [{ kind: "spec_unreadable", after: readProblem }];
         const repeat = changes.some((c) => c.status === "blocked" && c.kind === "spec_unreadable" && c.after === readProblem);
         if (!repeat) {
           for (const c of changes) {
             if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
-              fire("contract_change", c, "restored");
+              fire("contract_change", c, "restored", { found });
               mutated = true;
             }
           }
@@ -690,7 +693,7 @@ export function installContract(C) {
             disposition: "block",
             before: null,
             after: readProblem,
-            status: create("contract_change", "found_blocking"),
+            status: create("contract_change", "found_blocking", { change: found[0] }),
           });
           mutated = true;
         }
@@ -700,9 +703,10 @@ export function installContract(C) {
       const parsed = parseSpecContracts(specText, { requireObligationClause: false });
       if (parsed.problems.length) {
         const problemText = parsed.problems.join("; ");
+        found = [{ kind: "spec_parse_error", after: problemText }];
         for (const c of changes) {
           if (c.status === "blocked" && c.kind === "spec_unreadable") {
-            fire("contract_change", c, "restored");
+            fire("contract_change", c, "restored", { found });
             mutated = true;
           }
         }
@@ -710,7 +714,7 @@ export function installContract(C) {
         if (!repeat) {
           for (const c of changes) {
             if (c.status === "blocked" && c.kind === "spec_parse_error") {
-              fire("contract_change", c, "restored");
+              fire("contract_change", c, "restored", { found });
               mutated = true;
             }
           }
@@ -722,7 +726,7 @@ export function installContract(C) {
             disposition: "block",
             before: null,
             after: problemText,
-            status: create("contract_change", "found_blocking"),
+            status: create("contract_change", "found_blocking", { change: found[0] }),
           });
           mutated = true;
         }
@@ -731,7 +735,7 @@ export function installContract(C) {
 
       for (const c of changes) {
         if (c.status === "blocked" && (c.kind === "spec_unreadable" || c.kind === "spec_parse_error")) {
-          fire("contract_change", c, "restored");
+          fire("contract_change", c, "restored", { found });
           mutated = true;
         }
       }
@@ -741,12 +745,12 @@ export function installContract(C) {
           const status = DISPOSITION_STATUS[d.disposition];
           const found = DISPOSITION_EVENT[status];
           if (d.disposition === "permitted") {
-            const entry = { id: nextChangeId(), ...d, status: create("contract_change", found) };
+            const entry = { id: nextChangeId(), ...d, status: create("contract_change", event, { change: d }) };
             changes.push(entry);
             applyContractChange(s, entry);
             mutated = true;
           } else if (!changes.some((c) => c.status === status && same(c, d))) {
-            changes.push({ id: nextChangeId(), ...d, status: create("contract_change", found) });
+            changes.push({ id: nextChangeId(), ...d, status: create("contract_change", event, { change: d }) });
             mutated = true;
           }
         }
@@ -756,9 +760,10 @@ export function installContract(C) {
       const hasOpenBlockedContract = changes.some((c) => c.status === "blocked" && !isAssumptionChange(c));
       if (afterSha !== s.contract.sha256 || hasOpenBlockedContract) {
         const classified = classifyContractChanges(s.contract.snapshot, parsed.contracts);
+        found = classified;
         for (const c of changes) {
           if (c.status === "blocked" && !isAssumptionChange(c) && !classified.some((d) => sameChange(c, d))) {
-            fire("contract_change", c, "restored");
+            fire("contract_change", c, "restored", { found });
             mutated = true;
           }
         }
@@ -768,11 +773,12 @@ export function installContract(C) {
       const registry = parseSpecAssumptions(specText);
       if (registry.problems.length) {
         const problemText = registry.problems.join("; ");
+        found = [{ kind: "assumptions_parse_error", after: problemText }];
         const repeat = changes.some((c) => c.status === "blocked" && c.kind === "assumptions_parse_error" && c.after === problemText);
         if (!repeat) {
           for (const c of changes) {
             if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
-              fire("contract_change", c, "restored");
+              fire("contract_change", c, "restored", { found });
               mutated = true;
             }
           }
@@ -783,7 +789,7 @@ export function installContract(C) {
             disposition: "block",
             before: null,
             after: problemText,
-            status: create("contract_change", "found_blocking"),
+            status: create("contract_change", "found_blocking", { change: found[0] }),
           });
           mutated = true;
         }
@@ -791,7 +797,7 @@ export function installContract(C) {
       }
       for (const c of changes) {
         if (c.status === "blocked" && c.kind === "assumptions_parse_error") {
-          fire("contract_change", c, "restored");
+          fire("contract_change", c, "restored", { found });
           mutated = true;
         }
       }
@@ -803,9 +809,10 @@ export function installContract(C) {
       const sameAssumptionChange = (a, b) =>
         a.assumption === b.assumption && a.kind === b.kind && isDeepStrictEqual(a.before, b.before) && isDeepStrictEqual(a.after, b.after);
       const assumptionChanges = classifyAssumptionChanges(s.contract.assumptions ?? {}, registry.assumptions, s.contract.snapshot);
+      found = assumptionChanges;
       for (const c of changes) {
         if (c.status === "blocked" && isAssumptionChange(c) && !assumptionChanges.some((d) => sameAssumptionChange(c, d))) {
-          fire("contract_change", c, "restored");
+          fire("contract_change", c, "restored", { found });
           mutated = true;
         }
       }
