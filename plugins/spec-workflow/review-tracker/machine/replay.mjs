@@ -957,7 +957,7 @@ export function redactor(pieces) {
     return kept;
   };
   // ids the tracker numbers itself, statuses and codes; a lane id carries a free tag, so only its command line name stays
-  const value = (v) => (typeof v !== "string" ? (v === null || typeof v === "number" || typeof v === "boolean" ? v : undefined) : /^(?:[TLWF]-\d+|OPEN|HELD|ADOPTED|STALE|ADJUDICATED-INVALID|)$/.test(v) ? v : undefined);
+  const value = (v) => (typeof v !== "string" ? (v === null || typeof v === "number" || typeof v === "boolean" ? v : undefined) : /^(?:P\d+|[TLWF]-\d+|OPEN|HELD|ADOPTED|STALE|ADJUDICATED-INVALID|)$/.test(v) ? v : undefined);
   const WORDS = new Set(["check", "verdict", "code", "tool", "entity", "from", "to"]);
   const items = (rows) => rows.map((x) => Object.fromEntries(Object.entries(x).flatMap(([k, v]) => {
     if (k === "stack") return [];
