@@ -16,43 +16,19 @@ const ANNOUNCEMENT = /^RECURSIVE\b/;
 const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
 const RESULT_ID = /^\d{8}T\d{6}Z-\d{3,}$/;
 
-/** A line in one of the forms that the reviewer is asked for, also with a bullet, bold or backticks around its parts. */
-const VERDICT_LINE = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?[*_`]*CHANGE[*_`]*\s+[*`]*([^\s:*`]+:[a-z]+@\d+:\d+(?:\.\d+)?)[*_`]*:[*_`]*\s*[*_`]*(HARMLESS|AFFECTS|NOT SURE)[*_`]*\s*[—–-](?:[*_`]+(?=\s))?\s*(.*\p{L}.*)$/u;
-const SECOND_VERDICT = /@\d+:\d+(?:\.\d+)?\W+(?:HARMLESS|AFFECTS|NOT SURE)\b/;
-const OTHER_ANSWER = /\b(?:AFFECTS|NOT SURE)\b/;
-/** The id of a change anywhere in a line, with what stands before its colon. */
-const NAMED_CHANGE = /(?:([^\s:]+):)?([a-z]+@\d+:\d+(?:\.\d+)*)/gi;
-const MARKS = /[*`\\]/g;
-const SPECIAL_IN_PATTERNS = /[\\^$.*+?()[\]{}|]/g;
-
-/** What may stand directly before and after a place that evidence names: nothing that makes it another path or another number. */
-const BEFORE_PLACE = "(?<=(?:^|[\\s,;—–])[(\\[{<\"'`*“‘«]*)";
-const AFTER_PLACE = "(?![\\p{L}\\p{N}_@/\\\\#%+=~$-]|[.:][\\p{L}\\p{N}_]|–\\p{N})";
-/** What one pair of backticks or quotation marks holds is one name. An apostrophe inside a word or at its end opens none. */
-const QUOTED = /(`+).+?\1|"[^"]*"|“[^”]*”|‘.*?’(?![\p{L}\p{N}])|«[^»]*»|(?<![\p{L}\p{N}])'.*?'(?![\p{L}\p{N}])/gu;
-const QUOTATION_MARKS = /^[`"'“‘«\s]+|[`"'”’»\s]+$/gu;
-
-const wordsIn = (text) => text.trim().split(/\s+/);
-/** The words that give no reason: they join, stand for something else or only point to a place. */
-const WORDS_WITHOUT_MEANING = new Set([
-  "a an the",
-  "about above across after against along alongside amid among around at before behind below beneath beside besides between beyond by despite down during except for from in inside into like near of off on onto out outside over past per since through throughout till to toward towards under underneath until up upon via with within without",
-  "and or but nor so yet as because if than that though although unless when whenever where whereas wherever whether while once either neither both",
-  "i me my mine myself you your yours yourself he him his himself she her hers herself it its itself we us our ours ourselves they them their theirs themselves this these those who whom whose which what one ones another other others each any some all none something anything nothing everything someone anyone everyone nobody everybody",
-  "be am is are was were been being",
-  "see look cf also here there line lines model models module modules configuration configurations config configs cfg file files",
-].flatMap(wordsIn));
-const SHORT_FORM = /['’](?:s|re|m|d|ll|ve)$/;
-const LEAST_WORDS_OF_REASON = 4;
-
-/** What a line says when evidence is missing, without its Markdown. */
-const EVIDENCE_IS_MISSING = [
-  /\b(?:no|without|lacks?|lacking|missing|insufficient|unavailable)\s+(?:\p{L}+\s+){0,2}(?:evidence|proof)\b/iu,
-  /\b(?:evidence|proof)[\s:,—–-]+(?:\p{L}+\s+){0,3}(?:none|unavailable|missing|lacking|absent|insufficient|inconclusive|not\s+(?:available|found|given|provided))\b/iu,
-  /\b(?:not|\p{L}+n['’]t)\s+(?:(?:be|been|yet|\p{L}+ly)\s+)*(?:shown|checked|verified|confirmed|proven|proved|know|known|certain|sure|clear)\b/iu,
-  /\b(?:unknown|unclear|unsure|uncertain|unverified|unconfirmed|unproven)\b/iu,
-  /\b(?:cannot|can\s+not|can['’]t|could\s+not|couldn['’]t|unable\s+to)\s+(?:(?:be|yet|\p{L}+ly)\s+)*(?:say|said|tell|told|show|shown|verify|verified|confirm|confirmed)\b/iu,
-];
+const LINE_END = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+const MARKDOWN = /[*_`\\]/g;
+/** What stands before the dash behind the first verdict of a line, and what stands behind that dash. */
+const AROUND_DASH = /^(.*?(?:HARMLESS|AFFECTS|NOT SURE)[*_`\s]*)[—–-](?:[*_`]+(?=\s))?(.*)$/;
+/** The part before the dash in one of the forms that the reviewer is asked for, also as an entry of a list. */
+const VERDICT_HEAD = /^\s*(?:(?:[-+]|\d+[.)])\s+)?CHANGE\s+([^\s:]+:[a-z]+@\d+:\d+(?:\.\d+)?):\s*(HARMLESS|AFFECTS|NOT SURE)\s*$/;
+/** The id of a change anywhere in a text in small letters, with the file before it. */
+const NAMED_CHANGE = /(?:([\w./-]+):)?([a-z]+@\d+:\d+(?:\.\d+)*)/g;
+const CITATION = /^(.+?:[1-9]\d*):(.*)$/;
+const BEFORE_REASON = " BECAUSE ";
+const OTHER_ANSWER = /AFFECTS|NOT\s+SURE/;
+export const LEAST_CHARACTERS_OF_PART = 20;
+export const LEAST_WORDS_OF_REASON = 4;
 
 /** Every outcome that a change of a guard can have, and how the numbers of a result name it. */
 const OUTCOME_NAMES = new Map([
@@ -129,78 +105,70 @@ export function lineOfDecision({ isComplete, reason, counts }) {
   return `${isComplete ? "complete" : "open"}: ${reason === null ? "" : `${reason}; `}${numbers}`;
 }
 
-const nameOf = ({ file, id }) => `${file}:${id}`;
+const withoutMarkdown = (text) => text.replace(MARKDOWN, "");
+const nameOf = ({ file, id }) => withoutMarkdown(`${file}:${id}`);
+const withSingleBlanks = (text) => text.trim().replace(/\s+/g, " ");
 
-/** The lines of an answer, each with its verdict, `{name, answer, reason}`, or null when it does not have exactly one. */
-function readAnswer(answer) {
-  return answer.split(/\r\n?|\n/).map((text) => {
-    const [, name, given, reason] = VERDICT_LINE.exec(text) ?? [];
-    const verdict = name === undefined || SECOND_VERDICT.test(reason) ? null : { name, answer: given, reason: reason.trim() };
-    return { text, verdict };
+/** The lines of an answer that begin in one of the asked forms, each `{name, verdict, evidence}`. */
+function readVerdicts(answer) {
+  return answer.split(LINE_END).flatMap((line) => {
+    const [, head = "", evidence] = AROUND_DASH.exec(line) ?? [];
+    const [, name, verdict] = VERDICT_HEAD.exec(withoutMarkdown(head)) ?? [];
+    return name === undefined ? [] : [{ name, verdict, evidence: evidence.trim() }];
   });
 }
 
 /** Whether a line of the answer has one of the forms that the reviewer is asked for. */
-export const hasVerdict = (answer) => readAnswer(answer).some(({ verdict }) => verdict !== null);
+export const hasVerdict = (answer) => readVerdicts(answer).length > 0;
 
-/** Whether a text names the change, with its file or by the id alone. The same id with another module before it is another change. */
-function namesChange(text, { file, id }) {
-  return [...text.replace(MARKS, "").toLowerCase().matchAll(NAMED_CHANGE)].some(([, before = "", named]) => {
-    if (named !== id.toLowerCase()) return false;
-    const isItsFile = before.endsWith(file.toLowerCase()) && !/[a-z0-9]_?$/.test(before.slice(0, -file.length));
-    return isItsFile || !before.endsWith(".tla");
-  });
+/**
+ * The lines that an answer cites and that are there, by their `<file>:<line>`. `texts` is a map from every file that may be cited,
+ * as the reviewer has to write it, to its lines.
+ */
+export function citedLines(answer, texts) {
+  return Object.fromEntries(readVerdicts(answer).flatMap(({ evidence }) => {
+    const [, place = ""] = CITATION.exec(evidence) ?? [];
+    const colon = place.lastIndexOf(":");
+    const line = texts.get(place.slice(0, colon))?.[Number(place.slice(colon + 1)) - 1];
+    return line === undefined ? [] : [[place, line]];
+  }));
 }
 
-/** The text without each match of `pattern` that `isThere` takes and that stands in no quoted name, or is the whole of one. */
-function withoutPlace(text, pattern, isThere) {
-  const names = [...text.matchAll(QUOTED)].map(({ 0: quoted, index }) =>
-    ({ start: index, end: index + quoted.length, name: quoted.replace(QUOTATION_MARKS, "") }));
-  return text.replace(pattern, (place, line, start) => {
-    const around = names.find((quoted) => quoted.start < start && start < quoted.end);
-    return isThere(line) && (around === undefined || around.name === place) ? " " : place;
-  });
+/** Whether `copy` is the whole `line` or a part of it that is long enough. One pair of backticks around the copy may be Markdown. */
+function isCopyOf(line, copy) {
+  const original = withSingleBlanks(line);
+  const [, inBackticks = ""] = /^`(.*)`$/.exec(copy.trim()) ?? [];
+  return [copy, inBackticks].map(withSingleBlanks).some((text) =>
+    text !== "" && (text === original || ([...text].length >= LEAST_CHARACTERS_OF_PART && original.includes(text))));
 }
 
-/** The evidence without the places in it that are there: a line of a file in `lines`, the first one of a range, or a configuration. */
-function withoutPlaces(evidence, { configurations, lines }) {
-  const pattern = (file, line) => new RegExp(`${BEFORE_PLACE}${file.replace(SPECIAL_IN_PATTERNS, "\\$&")}${line}${AFTER_PLACE}`, "gu");
-  const withoutLines = Object.entries(lines).reduce((text, [file, count]) =>
-    withoutPlace(text, pattern(file, ":(\\d+)(?:[-–]\\d+)?"), (line) => line >= 1 && line <= count), evidence);
-  return configurations.reduce((text, file) => withoutPlace(text, pattern(file, "()"), () => true), withoutLines);
-}
-
-/** The words of a text that carry meaning. A quoted name of several words is none of them. */
-function wordsWithMeaning(text) {
-  return text.replace(QUOTED, (quoted) => (/\s/.test(quoted) ? " " : quoted)).split(/[\s—–,;()]+/)
-    .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "").replace(SHORT_FORM, ""))
-    .filter((word) => /^\p{L}[\p{L}\p{N}_'’-]*$/u.test(word) && !WORDS_WITHOUT_MEANING.has(word.toLowerCase()));
-}
-
-/** Whether a text has the form of evidence: a place that is there and a reason, and nothing that says that evidence is missing. */
-function isEvidence(text, places) {
-  const plain = text.replace(/[*_`\\]/g, "");
-  if (EVIDENCE_IS_MISSING.some((pattern) => pattern.test(plain))) return false;
-  const reason = withoutPlaces(text, places);
-  return reason !== text && wordsWithMeaning(reason).length >= LEAST_WORDS_OF_REASON;
+/** Whether evidence has the form `<file>:<line>: <text of that line> BECAUSE <reason>` with the text that `cited` has for the line. */
+function isEvidence(evidence, cited) {
+  const [, place, rest = ""] = CITATION.exec(evidence) ?? [];
+  const end = rest.indexOf(BEFORE_REASON);
+  if (end === -1 || !Object.hasOwn(cited, place) || !isCopyOf(cited[place], rest.slice(0, end))) return false;
+  const reason = withoutMarkdown(rest.slice(end + BEFORE_REASON.length)).trim();
+  return reason.split(/\s+/).length >= LEAST_WORDS_OF_REASON && !OTHER_ANSWER.test(reason);
 }
 
 /**
- * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when a single line
- * of the answer is about it, and that line says `HARMLESS` with a reason and one of the review's `places`. Every line that names the
- * change is about it, but for the one verdict on another change of the result. Everything else stays.
+ * The changes of a result as its `review` leaves them. An open or timed-out one becomes `harmless, reviewed` only when the answer
+ * names it exactly once, and that is at the head of a `HARMLESS` line whose evidence copies a line of `cited`. An id without a file,
+ * or behind one that no change of the result has, names every change with that id. Whether the reason is right is not decided here.
  */
-export function withReview(changes, { answer, places }) {
-  const lines = readAnswer(answer ?? "");
-  const names = new Set(changes.map(nameOf));
+export function withReview(changes, { answer, cited = {} }) {
+  const verdicts = readVerdicts(answer ?? "");
+  const mentions = [...withoutMarkdown(answer ?? "").toLowerCase().matchAll(NAMED_CHANGE)].map(([, file, id]) => ({ file, id }));
+  const fileOf = ({ file }) => withoutMarkdown(file).toLowerCase();
+  const files = new Set(changes.map(fileOf));
+  const isNamedBy = (change) => ({ file, id }) => id.endsWith(change.id) && (file === fileOf(change) || !files.has(file));
+
   return changes.map((change) => {
-    if (!UNSETTLED.includes(change.outcome)) return change;
-    const name = nameOf(change);
-    const about = lines.filter(({ text, verdict }) => (names.has(verdict?.name) ? verdict.name === name : namesChange(text, change)));
-    const verdict = about.length === 1 ? about[0].verdict : null;
-    if (verdict?.name !== name || verdict.answer !== "HARMLESS") return change;
-    if (OTHER_ANSWER.test(verdict.reason) || !isEvidence(verdict.reason, places)) return change;
-    return { ...change, outcome: "harmless, reviewed", by: "review", detail: verdict.reason };
+    if (!UNSETTLED.includes(change.outcome) || mentions.filter(isNamedBy(change)).length !== 1) return change;
+    const { verdict, evidence } = verdicts.find(({ name }) => name === nameOf(change)) ?? {};
+    const isOnlyOne = changes.filter((other) => nameOf(other) === nameOf(change)).length === 1;
+    if (verdict !== "HARMLESS" || !isOnlyOne || !isEvidence(evidence, cited)) return change;
+    return { ...change, outcome: "harmless, reviewed", by: "review", detail: evidence };
   });
 }
 

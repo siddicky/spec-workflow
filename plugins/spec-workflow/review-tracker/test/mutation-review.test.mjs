@@ -33,6 +33,8 @@ const { reviewChanges } = await import(path.join(SCRIPTS, "mutation-review.mjs")
 const GO = 'Go: "one call" for KI-1';
 const AUTHOR = "claude-opus-5-6";
 const REASON = "the rule never reads this amount again";
+const LINE_9 = "Budget.tla:9: Amounts == 1..3";
+const PROOF = `${LINE_9} BECAUSE ${REASON}`;
 const read = (file) => fs.readFileSync(file, "utf8");
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const keyOf = ({ file, id }) => `${file}:${id}`;
@@ -67,93 +69,136 @@ async function review(id, answer, options = {}) {
 
 async function assertRefused(id, reason, options) {
   const before = fs.readdirSync(folder);
-  const { calls, refusal } = await review(id, `CHANGE ${keyOf(first)}: HARMLESS — Budget.tla:9: ${REASON}`, options);
+  const { calls, refusal } = await review(id, `CHANGE ${keyOf(first)}: HARMLESS — ${PROOF}`, options);
   assert.match(refusal ?? "not refused", reason);
   assert.deepEqual(calls, []);
   assert.deepEqual(fs.readdirSync(folder), before);
 }
 
+/** What an answer leaves of a result with one open change, after the call and read again from the two stored files alone. */
 async function outcomeAfter(answer) {
-  const { changes } = await review(storeResult(), answer);
+  const id = storeResult();
+  const { changes } = await review(id, answer);
+  const [result, stored] = [path.join(folder, `${id}.json`), reviewFileOf(id)].map((file) => JSON.parse(read(file)));
+  assert.deepEqual(withReview(result.changes, stored), changes);
   return { outcome: changes[1].outcome, isComplete: decideMutation(changes).isComplete };
 }
 
-test("P-9.4 one HARMLESS line whose evidence names a line of the model, a configuration or a line of code closes the change", async () => {
+const CLOSED = { outcome: "harmless, reviewed", isComplete: true };
+const OPEN = { outcome: "open", isComplete: false };
+
+test("P-9.4 one HARMLESS line that copies a line of the model, a configuration or the code and gives a reason closes the change", async () => {
   for (const evidence of [
-    "Budget.tla:9 is never read with this value by any reachable step",
-    "Broken.cfg is the only place where it differs, and its rule still fails",
-    "src/spend.mjs:2 refuses the amount before the balance changes",
-    "the branch at `src/spend.mjs:2` refuses an amount above the limit",
-    `${request.repo}/src/spend.mjs:2 refuses every amount above the daily limit`,
-    "Budget.tla:9-12 never reads the changed bound again",
-    "no step with this amount is ever reached (Normal.cfg:1)",
-    "Spend cannot reach a negative balance, see Budget.tla:9.",
-  ]) {
-    const answer = `What I found:\nCHANGE ${keyOf(first)}: HARMLESS — ${evidence}\n`;
-    assert.deepEqual(await outcomeAfter(answer), { outcome: "harmless, reviewed", isComplete: true }, evidence);
-  }
+    PROOF,
+    `Budget.tla:11:   Overdrawn  ==\tleft < 0   BECAUSE ${REASON}`,
+    `Budget.tla:9: \`Amounts == 1..3\` BECAUSE ${REASON}`,
+    `Budget.tla:10: left <= 1 THEN "low" BECAUSE ${REASON}`,
+    `Rules.tla:4: NeverOverdrawn == ~Overdrawn BECAUSE ${REASON}`,
+    `Broken.cfg:5: CheckFunds = FALSE BECAUSE ${REASON}`,
+    `src/spend.mjs:2: if (amount > account.left) return false; BECAUSE ${REASON}`,
+    `${request.repo}/src/spend.mjs:3: account.left -= amount; BECAUSE ${REASON}`,
+    "Budget.tla:9: Amounts == 1..3 BECAUSE nothing reads it again",
+  ]) assert.deepEqual(await outcomeAfter(`What I found:\nCHANGE ${keyOf(first)}: HARMLESS — ${evidence}\n`), CLOSED, evidence);
+});
+
+test("P-9.4 a HARMLESS line without a true copy of the line it cites, or without a reason, leaves the change open", async () => {
+  for (const [what, evidence] of [
+    ["a copy that differs in one sign", `Budget.tla:9: Amounts == 1..4 BECAUSE ${REASON}`],
+    ["a copy without the underscore of the line", `Budget.tla:31: Spec == Init /\\ [][Next]vars BECAUSE ${REASON}`],
+    ["a copy in other letters", `Budget.tla:9: amounts == 1..3 BECAUSE ${REASON}`],
+    ["a copy of another line", `Budget.tla:11: Amounts == 1..3 BECAUSE ${REASON}`],
+    ["a copy with more behind it", `Budget.tla:9: Amounts == 1..3 and more BECAUSE ${REASON}`],
+    ["a part of 19 characters", `Budget.tla:10: left <= 1 THEN "low BECAUSE ${REASON}`],
+    ["a part with a gap", `Budget.tla:10: Level == IF left <= 1 ELSE "ok" BECAUSE ${REASON}`],
+    ["no copy", `Budget.tla:9: BECAUSE ${REASON}`],
+    ["an empty line", `Budget.tla:8: BECAUSE ${REASON}`],
+    ["an empty line in backticks", `Budget.tla:8: \`\` BECAUSE ${REASON}`],
+    ["no BECAUSE", `${LINE_9} ${REASON}`],
+    ["because in small letters", `${LINE_9} because ${REASON}`],
+    ["no reason", `${LINE_9} BECAUSE `],
+    ["a reason of three words", `${LINE_9} BECAUSE nobody reads it`],
+    ["AFFECTS in the reason", `${PROOF}, or else __AFFECTS__`],
+    ["NOT SURE in the reason", `${PROOF}, but I am NOT SURE`],
+    ["a file without a line", `Budget.tla: Amounts == 1..3 BECAUSE ${REASON}`],
+    ["a line that the model does not have", `Budget.tla:900: Amounts == 1..3 BECAUSE ${REASON}`],
+    ["line 0", `src/spend.mjs:0: account.left -= amount; BECAUSE ${REASON}`],
+    ["a range", `Budget.tla:9-10: Amounts == 1..3 BECAUSE ${REASON}`],
+    ["a number that goes on", `Budget.tla:9x: Amounts == 1..3 BECAUSE ${REASON}`],
+    ["words before the place", `see ${PROOF}`],
+    ["the place behind the reason", `${REASON} BECAUSE ${LINE_9}`],
+    ["a configuration that is not there", `Broken.Other.cfg:5: CheckFunds = FALSE BECAUSE ${REASON}`],
+    ["a file that is not covered", `src/other.mjs:3: account.left -= amount; BECAUSE ${REASON}`],
+    ["a covered file without its folder", `spend.mjs:3: account.left -= amount; BECAUSE ${REASON}`],
+    ["a path elsewhere that ends in the covered one", `/elsewhere/src/spend.mjs:3: account.left -= amount; BECAUSE ${REASON}`],
+    ["a model file by its full path", `${modelDir}/${PROOF}`],
+  ]) assert.deepEqual(await outcomeAfter(`CHANGE ${keyOf(first)}: HARMLESS — ${evidence}`), OPEN, what);
 });
 
 test("P-9.4 every other answer leaves the change open, and the result is not complete", async () => {
   const line = `CHANGE ${keyOf(first)}: `;
-  const harmless = `${line}HARMLESS — Budget.tla:9: ${REASON}`;
+  const harmless = `${line}HARMLESS — ${PROOF}`;
+  const other = `CHANGE ${keyOf(caught)}: HARMLESS — ${PROOF}`;
   for (const [what, answer] of [
     ["no evidence", `${line}HARMLESS`],
     ["an empty evidence", `${line}HARMLESS — `],
-    ["evidence that names no place", `${line}HARMLESS — ${REASON}`],
-    ["a file without a line", `${line}HARMLESS — ${REASON}, see Budget.tla`],
-    ["a line that the model does not have", `${line}HARMLESS — ${REASON}, see Budget.tla:900`],
-    ["line 0 of the code", `${line}HARMLESS — ${REASON}, see src/spend.mjs:0`],
-    ["a configuration that is not there", `${line}HARMLESS — ${REASON}, see Broken.Other.cfg`],
-    ["a file that is not covered", `${line}HARMLESS — ${REASON}, see src/other.mjs:2`],
-    ["a covered file without its folder", `${line}HARMLESS — ${REASON}, see spend.mjs:2`],
-    ["a path elsewhere that ends in the covered one", `${line}HARMLESS — ${REASON}, see /elsewhere/src/spend.mjs:2`],
-    ["a model file by its full path", `${line}HARMLESS — ${REASON}, see ${modelDir}/Budget.tla:9`],
-    ["a line of a configuration that is not there", `${line}HARMLESS — ${REASON}, see Normal.cfg:900`],
-    ["a range that ends in no number", `${line}HARMLESS — ${REASON}, see Budget.tla:9-12x`],
-    ["the id of the change as the only place", `${line}HARMLESS — ${REASON}, see ${keyOf(first)}`],
-    ["a place that is only a part of a quoted name", `${line}HARMLESS — ${REASON}, see \`archive/old Budget.tla:9\``],
-    ["a quoted name right behind the dash", `${line}HARMLESS —\`archive/old Budget.tla:9\` shows that ${REASON}`],
-    ["one word beside the place", `${line}HARMLESS — unused: Budget.tla:9`],
-    ["places that are only joined", `${line}HARMLESS — see Budget.tla:9 and Normal.cfg`],
-    ["three words that carry meaning", `${line}HARMLESS — the amount at Budget.tla:9 is never read by it`],
-    ...["there is no direct evidence", "this was not yet checked", "the effect is _unclear_", "I cannot verify it"].map((missing) =>
-      [`a reason beside "${missing}"`, `${line}HARMLESS — Budget.tla:9: ${REASON}, but ${missing}`]),
-    ["evidence on the next line", `${line}HARMLESS —\nBudget.tla:9: ${REASON}`],
-    ["AFFECTS", `${line}AFFECTS — Budget.tla:9 allows more`],
-    ["NOT SURE", `${line}NOT SURE — Budget.tla:9 may be read`],
-    ["two answers in one line", `${line}HARMLESS — Budget.tla:9: ${REASON}, or else AFFECTS`],
-    ["a line about another change", `CHANGE ${keyOf(first)}.7: HARMLESS — Budget.tla:9: ${REASON}`],
+    ["only a reason", `${line}HARMLESS — ${REASON}`],
+    ...["\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"].map((end) =>
+      [`evidence behind the line end ${JSON.stringify(end)}`, `${line}HARMLESS —${end}${PROOF}`]),
+    ["AFFECTS", `${line}AFFECTS — ${PROOF}`],
+    ["NOT SURE", `${line}NOT SURE — ${PROOF}`],
+    ["a line about another change", `CHANGE ${keyOf(first)}.7: HARMLESS — ${PROOF}`],
     ["the same line twice", `${harmless}\n${harmless}`],
     ["a second line that says otherwise", `${harmless}\n${line}AFFECTS — I was wrong`],
     ["prose that names it without CHANGE", `${harmless}\nOn second thought __${keyOf(first)}__ matters.`],
     ["prose that names it by its id", `${harmless}\nOn second thought ${first.id} matters.`],
-    ["a verdict on it inside the line of another change", `${harmless}\nCHANGE ${keyOf(caught)}: NOT SURE — no idea; CHANGE ${keyOf(first)}: AFFECTS — the rule`],
+    ["prose with its id in capitals and Markdown", `${harmless}\nOn second thought **${first.id.toUpperCase().replace("@", "`@`")}** matters.`],
+    ["prose with its id behind a file that no change has", `${harmless}\nOn second thought Budgets.tla:${first.id} matters.`],
+    ["its id in its own reason", `${harmless}, so ${first.id} is fine`],
+    ["its id in the reason of another change", `${harmless}\n${other}, unlike ${keyOf(first)}`],
+    ["a verdict on it inside the line of another change", `${harmless}\n${other}; CHANGE ${keyOf(first)}: __AFFECTS__ — the rule`],
     ["a second line in another form", `${harmless}\n**Change \`${keyOf(first)}\`**: affects the rule`],
-  ]) assert.deepEqual(await outcomeAfter(answer), { outcome: "open", isComplete: false }, what);
+  ]) assert.deepEqual(await outcomeAfter(answer), OPEN, what);
 });
 
-test("P-9.4 plain Markdown around the one HARMLESS line does not change what it says", async () => {
+test("P-9.4 plain Markdown around the head of the one HARMLESS line does not change what it says", async () => {
   const name = keyOf(first);
   for (const answer of [
-    `- CHANGE ${name}: HARMLESS — Budget.tla:9: ${REASON}`,
-    `1. CHANGE \`${name}\`: HARMLESS — Budget.tla:9: ${REASON}`,
-    `**CHANGE ${name}: HARMLESS** — \`Budget.tla:9\`: ${REASON}`,
-    `* **CHANGE \`${name}\`:** HARMLESS — Budget.tla:9: ${REASON}`,
-    `**CHANGE ${name}: HARMLESS — ${REASON}, see Budget.tla:9**`,
-  ]) assert.deepEqual(await outcomeAfter(answer), { outcome: "harmless, reviewed", isComplete: true }, answer);
+    `- CHANGE ${name}: HARMLESS — ${PROOF}`,
+    `1. CHANGE \`${name}\`: HARMLESS — ${PROOF}`,
+    `CHANGE __${name}__: HARMLESS — ${PROOF}`,
+    `**CHANGE ${name}: HARMLESS** — ${PROOF}`,
+    `**CHANGE ${name}: HARMLESS —** ${PROOF}`,
+    `* **CHANGE \`${name}\`:** HARMLESS — ${PROOF}`,
+    `**CHANGE ${name}: HARMLESS — ${PROOF}**`,
+  ]) assert.deepEqual(await outcomeAfter(answer), CLOSED, answer);
 });
 
-test("P-9.4 the CHANGE line of another change may mention a change without being about it", () => {
-  const open = [first, second].map(({ file, id }) => ({ file, id, outcome: "open" }));
-  const places = { configurations: ["Normal.cfg"], lines: {} };
-  const answer = `CHANGE ${keyOf(first)}: HARMLESS — Normal.cfg: ${REASON}\nCHANGE ${keyOf(second)}: AFFECTS — unlike ${keyOf(first)}, it is read`;
-  assert.deepEqual(withReview(open, { answer, places }).map(({ outcome }) => outcome), ["harmless, reviewed", "open"]);
+test("P-9.4 an id behind the file of another module is that module's change, and names that Markdown makes alike close nothing", () => {
+  const outcomesOf = (files, answer) => {
+    const open = files.map((file) => ({ file, id: "number@9:12.1", outcome: "open" }));
+    return withReview(open, { answer, cited: { "Budget.tla:9": "Amounts == 1..3" } }).map(({ outcome }) => outcome);
+  };
+  const closing = `CHANGE Budget.tla:number@9:12.1: HARMLESS — ${PROOF}`;
+  assert.deepEqual(outcomesOf(["Budget.tla", "Rules.tla"], `${closing}\nCHANGE Rules.tla:number@9:12.1: NOT SURE — no idea`), ["harmless, reviewed", "open"]);
+  assert.deepEqual(outcomesOf(["Budget.tla", "Bud_get.tla"], closing), ["open", "open"]);
+});
+
+test("P-9.4 a stored review closes a change only with the text of the cited line, which it keeps without the rest of the file", async () => {
+  const id = storeResult();
+  const answer = `CHANGE ${keyOf(first)}: HARMLESS — ${PROOF}\nCHANGE ${keyOf(caught)}: HARMLESS — Budget.tla:900: x BECAUSE ${REASON}`;
+  const { changes } = await review(id, answer);
+  assert.equal(changes[1].detail, PROOF);
+  const { cited, ...withoutTexts } = JSON.parse(read(reviewFileOf(id)));
+  assert.deepEqual(cited, { "Budget.tla:9": "Amounts == 1..3" });
+  const result = JSON.parse(read(path.join(folder, `${id}.json`)));
+  for (const stored of [withoutTexts, { ...withoutTexts, places: { configurations: [], lines: { "Budget.tla": 40 } } }]) {
+    assert.deepEqual(withReview(result.changes, stored), result.changes);
+  }
 });
 
 test("P-9.4 a review settles open and timed-out changes only", async () => {
   const id = storeResult([[first, "timed out"], [second, "open"], [third, "not judged"]]);
-  const { changes } = await review(id, [caught, first, third].map((change) => `CHANGE ${keyOf(change)}: HARMLESS — Normal.cfg: ${REASON}`).join("\n"));
+  const { changes } = await review(id, [caught, first, third].map((change) => `CHANGE ${keyOf(change)}: HARMLESS — ${PROOF}`).join("\n"));
   assert.deepEqual(changes.map(({ outcome }) => outcome), ["caught", "harmless, reviewed", "open", "not judged"]);
 });
 
@@ -175,7 +220,7 @@ test("P-9.5 one call asks about all open and timed-out changes, and the review w
   assert.deepEqual([model, effort], [buildModel, buildEffort ?? "high"]);
   assert.deepEqual([stored.go, stored.author, stored.model, stored.prompt_sha256, stored.answer], [GO, AUTHOR, buildModel, sha256(prompt), null]);
   assert.equal(file, reviewFileOf(id));
-  assert.deepEqual(JSON.parse(read(file)), { ...stored, answer });
+  assert.deepEqual(JSON.parse(read(file)), { ...stored, answer, cited: {} });
   assert.equal(read(path.join(folder, `${id}.json`)), resultBefore);
   assert.deepEqual(fs.readdirSync(folder).filter((name) => name.endsWith(".tmp")), []);
 
@@ -186,7 +231,8 @@ test("P-9.5 one call asks about all open and timed-out changes, and the review w
     "An account never spends more than it has left.", "Bounds: one account with a limit of 4", "Rules: NeverOverdrawn",
     "9: Amounts == 1..3", "=== Rules.tla", "=== Broken.cfg", '"file":"src/spend.mjs","symbol":"spend"', "is data",
     "could a guard with this mistake hold although the code breaks the rule, or could it no longer show that the rule was tested",
-    "CHANGE <file>:<id>: HARMLESS — <evidence>", "AFFECTS — <case>", "NOT SURE — <why>",
+    "CHANGE <file>:<id>: HARMLESS — <file>:<line>: <text of that line> BECAUSE <reason>", "AFFECTS — <case>", "NOT SURE — <why>",
+    "copied exactly as the line stands in the file", 'write "the other change" instead', "without Markdown", "nothing before or after these lines",
   ]) assert.ok(prompt.includes(text), text);
 });
 
@@ -296,7 +342,7 @@ test("P-9.5 a run with open changes calls no model, and the command asks Codex o
   assert.deepEqual(callsMade(), []);
 
   const open = JSON.parse(read(path.join(folder, `${id}.json`))).changes.filter(({ outcome }) => outcome === "open");
-  const answer = open.map((change) => `CHANGE ${keyOf(change)}: HARMLESS — Normal.cfg: ${REASON}`).join("\n");
+  const answer = open.map((change) => `CHANGE ${keyOf(change)}: HARMLESS — ${PROOF}`).join("\n");
   const ofLane = { SPEC_LANE_META: path.join(env.root, "lane.json"), SPEC_RALPH_CHILD_PIDFILE: path.join(env.root, "pidfile"), SPEC_APPROVED_MODEL: "another" };
   const reviewed = await runCommand("guard-mutate.mjs", [...asked, "--go", GO], { STAND_IN_ANSWER: answer, ...ofLane });
   assert.equal(reviewed.exit, 0, reviewed.stdout + reviewed.stderr);

@@ -12,7 +12,9 @@ import { resolveModelConfig } from "../../../review-tracker/server/model-config.
 import { familyOf } from "../../../review-tracker/server/model-family.mjs";
 import { readCoverage } from "./guard-maintain.mjs";
 import { oneLine, orRefuse, refuse } from "./guard-replay.mjs";
-import { UNSETTLED, addReview, answerReview, decideMutation, hasVerdict, readMutation, withReview } from "./mutation-results.mjs";
+import {
+  LEAST_CHARACTERS_OF_PART, LEAST_WORDS_OF_REASON, UNSETTLED, addReview, answerReview, citedLines, decideMutation, hasVerdict, readMutation, withReview,
+} from "./mutation-results.mjs";
 import { differingParts } from "./replay-results.mjs";
 
 const COMPANION = new URL("../../../review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs", import.meta.url);
@@ -25,6 +27,8 @@ const DEFAULT_EFFORT = "high";
 
 /** With these the companion takes the pane, the pid file and the approved settings of the build lane that started this command. */
 const VARIABLES_OF_A_LANE = ["SPEC_LANE_META", "SPEC_RALPH_CHILD_PIDFILE", "SPEC_APPROVED_MODEL", "SPEC_APPROVED_EFFORT"];
+
+const EXAMPLE = "CHANGE Example.tla:example@7:3: HARMLESS — src/example.mjs:12: if (amount > left) return false; BECAUSE the code refuses such an amount before the changed value is read";
 
 export const NEW_RUN_NEEDED = "a new mutation run is needed before another review can be asked for";
 
@@ -76,15 +80,20 @@ The changes, one JSON object per line. "found" is the step that only one of the 
 ${changes.join("\n")}
 </data>
 
-Answer with exactly one line for each of the ${open.length} changes, in one of these forms, without Markdown and with nothing before the word CHANGE:
-CHANGE <file>:<id>: HARMLESS — <evidence>
+Answer with exactly one line for each of the ${open.length} changes, in one of these forms, without Markdown and with nothing before or after these lines:
+CHANGE <file>:<id>: HARMLESS — <file>:<line>: <text of that line> BECAUSE <reason>
 CHANGE <file>:<id>: AFFECTS — <case>
 CHANGE <file>:<id>: NOT SURE — <why>
 
-<file>:<id> is the text of "change". HARMLESS counts only with evidence on the same line, and evidence is two things together:
-- A place that shows it: a line of the model as <file>:<line>, a configuration by its file name, or a line of the covered code as <file>:<line>. Write every <file> exactly as it is given above, with the whole path of a code file. Inside backticks or quotation marks write the place alone.
-- The reason in a full sentence: what the model or the code does there, and why the change therefore cannot matter. A place alone, or a few words beside it, is no reason; fewer than four words that carry meaning never count.
-A line that says that evidence is missing leaves the change open, for example with "no evidence", "no proof", "not shown", "not checked", "unknown", "unclear", "unsure", "not certain", "cannot tell" or "cannot verify". Say NOT SURE when you cannot show it. A change with no line stays open, and so does one that a second line of your answer names.`;
+A made-up example:
+${EXAMPLE}
+
+<file>:<id> is the text of "change". A program checks a HARMLESS line, and the change stays open when one of these is not so:
+- <file>:<line> is one line that shows why the change is harmless: of the model, of a configuration, or of the covered code at the commit. Write <file> exactly as it is given above, a code file with its whole path, and one line number, no range.
+- <text of that line> is copied exactly as the line stands in the file, without the number that is put before it above. Copy the whole line, or an unbroken part of it with at least ${LEAST_CHARACTERS_OF_PART} characters. Do not cite an empty line.
+- BECAUSE stands in capitals, and <reason> says in at least ${LEAST_WORDS_OF_REASON} words what that line does and why the change therefore cannot matter. It does not contain AFFECTS or NOT SURE in capitals.
+- The id of a change stands in its own line only, and once. Name no other change in a line; write "the other change" instead.
+Say NOT SURE when you cannot show it. A change without a line stays open.`;
 }
 
 function envOfReviewer() {
@@ -148,10 +157,7 @@ export async function reviewChanges({ folder, id, author, go, request, modelDir,
   const texts = orRefuse(() => readTexts(modelDir));
   const code = Object.keys(digests.code).map((file) => [file, readAtCommit(request, file)]);
   const codeByFullPath = code.map(([file, text]) => [path.join(repo, file), text]);
-  const places = {
-    configurations: texts.configurations.map(([name]) => name),
-    lines: Object.fromEntries([...texts.modules, ...texts.configurations, ...code, ...codeByFullPath].map(([name, text]) => [name, linesOf(text).length])),
-  };
+  const citable = new Map([...texts.modules, ...texts.configurations, ...code, ...codeByFullPath].map(([name, text]) => [name, linesOf(text)]));
   const prompt = writePrompt({ commit, texts, covered: readCoverage(modelDir).coverage.items, open });
   const bytes = Buffer.byteLength(prompt);
   if (bytes > MOST_PROMPT_BYTES) refuse(`the question has ${bytes} bytes, and one call takes at most ${MOST_PROMPT_BYTES}`);
@@ -160,18 +166,19 @@ export async function reviewChanges({ folder, id, author, go, request, modelDir,
 
   /** Of the text that this command hands to the companion. The companion's own fixed closing rule is not part of it. */
   const prompt_sha256 = crypto.createHash("sha256").update(prompt).digest("hex");
-  const review = { date: new Date().toISOString(), go, author, model, prompt_sha256, places, answer: null };
+  const review = { date: new Date().toISOString(), go, author, model, prompt_sha256, answer: null };
   const file = addReview(folder, id, review);
   if (file === null) refuse(`the result ${id} has a review already; ${NEW_RUN_NEEDED}`);
 
   const { answer, failure } = await ask({ prompt, model, effort, repo, onStart });
   const unanswered = (problem) => ({ file, changes: result.changes, problem });
   if (failure !== undefined) return unanswered(`the call failed: ${failure}`);
+  const answered = { ...review, answer, cited: citedLines(answer, citable) };
   try {
-    answerReview(folder, id, { ...review, answer });
+    answerReview(folder, id, answered);
   } catch (err) {
     return unanswered(`the answer could not be stored: ${oneLine(err.message)}; it was: ${oneLine(answer)}`);
   }
   if (!hasVerdict(answer)) return unanswered("the answer has no CHANGE line in one of the asked forms");
-  return { file, changes: withReview(result.changes, { ...review, answer }), problem: null };
+  return { file, changes: withReview(result.changes, answered), problem: null };
 }
