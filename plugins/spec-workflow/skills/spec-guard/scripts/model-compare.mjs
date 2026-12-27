@@ -9,6 +9,12 @@ import { rulesOf, runChecker, withCopies } from "./mutation-judge.mjs";
 import { modelShape, pinnedChecker, readModel } from "./replay-trace.mjs";
 
 const DEFAULT_LIMIT_SEC = 900;
+/**
+ * Both models are held in memory with all their states. Measured with node 26 on the model of KI-2 of
+ * `monotonic-gate-convergence` with `MaxSeq = 4`: its 159,588 states compared with themselves took 0.8 GB, and the comparison
+ * also ended with a heap of 1 GB, where the default was 4.4 GB. With `MaxSeq = 5` its 2.8 million states did not fit.
+ */
+const MOST_STATES = 150_000;
 const READ_BYTES = 1024 * 1024;
 const LONGEST_LISTED_INTERVAL = 10_000;
 
@@ -484,7 +490,7 @@ ${OWN_PREFIX}Init == ${starts.join(" /\\ ")}
  * The `graph` of a model under one configuration, or the `reason` why there is none; `checkerFailed` when that lies with the
  * checker and not with the model, so that another try may give one.
  */
-function graphOf(guard, name, { checker, scratch, columns, steps, limitSec, without }) {
+function graphOf(guard, name, { checker, scratch, columns, steps, limitSec, mostStates, without }) {
   const labelled = labelledModel(guard, name, columns, without);
   if (!labelled) return { reason: "there are no free names for a copy of its Next", checkerFailed: false };
   return runChecker({
@@ -492,6 +498,7 @@ function graphOf(guard, name, { checker, scratch, columns, steps, limitSec, with
     options: ["-deadlock", "-dump", "dot", GRAPH_FILE],
     read(ending, work) {
       if (ending.kind !== "clean") return { reason: ending.reason ?? `${ending.rule} is violated`, checkerFailed: ending.kind === "failed" };
+      if (ending.distinct > mostStates) return { reason: `the model has ${ending.distinct} states, more than the ${mostStates} that can be compared`, checkerFailed: false };
       try {
         return { graph: readGraph({ ...labelled, file: path.join(work, GRAPH_FILE), ending, columns, steps }) };
       } catch (err) {
@@ -517,7 +524,8 @@ const limitOf = (limitSec, name) => (typeof limitSec === "number" ? limitSec : l
  * Compares the models in the folders `original` and `changed` under `Normal.cfg` and every broken configuration, each without
  * its rules. Seen of a state is every variable that a rule of any configuration, the witness or a definition of the `view`
  * reads, and every name of the view; of a step its action, its inputs and the state it leads to. `limitSec` holds for each
- * start of the checker and for each comparison, or is an object with the limit per configuration.
+ * start of the checker and for each comparison, or is an object with the limit per configuration. A model with more than
+ * `mostStates` states under a configuration is not loaded, and there is no answer.
  *
  * Only reads both folders, and throws before anything is written when one holds an entry that is neither a regular file nor a
  * folder. Returns `{answer}`:
@@ -526,7 +534,7 @@ const limitOf = (limitSec, name) => (typeof limitSec === "number" ? limitSec : l
  *   before it (`after`);
  * - `no answer`, with the `reason`, and `checkerFailed` when another try may give an answer.
  */
-export function compareModels({ original, changed, view, limitSec }) {
+export function compareModels({ original, changed, view, limitSec, mostStates = MOST_STATES }) {
   return withCopies([{ modelDir: original }, { modelDir: changed }], (dirs, scratch) => {
     const guards = dirs.map((dir) => readGuard(dir, view));
     const problem = problemOf(guards, view);
@@ -534,7 +542,7 @@ export function compareModels({ original, changed, view, limitSec }) {
     const checker = pinnedChecker();
     const columns = columnsOf(guards, view);
     for (const config of guards[0].configurations.keys()) {
-      const options = { checker, scratch, columns, steps: stepsUnder(config, guards), limitSec: limitOf(limitSec, config) };
+      const options = { checker, scratch, columns, steps: stepsUnder(config, guards), limitSec: limitOf(limitSec, config), mostStates };
       const graphs = [];
       for (const [n, guard] of guards.entries()) {
         const { graph, reason, checkerFailed } = graphWithSteps(guard, config, options);
@@ -552,12 +560,12 @@ export function compareModels({ original, changed, view, limitSec }) {
 /**
  * Whether the comparison tells the model in the folder `original` from a copy in which one action can never happen, for every
  * action that occurs under each configuration, and finds the model the same as itself. Under `Normal.cfg` an action has to
- * occur that is not only a step that changes nothing. Such a copy may be left with starts and no step at all. `view` and
- * `limitSec` are those of `compareModels`; the copies have the limit of their configuration. `onRun` gets
+ * occur that is not only a step that changes nothing. Such a copy may be left with starts and no step at all. `view`,
+ * `limitSec` and `mostStates` are those of `compareModels`; the copies have the limit of their configuration. `onRun` gets
  * `{run, seconds, ending, detail}` after each check, and its last call tells the check that did not give what it has to.
  * `compare` stands in for `followTogether` and also gets the `config` and the action `without` which the second model is.
  */
-export function selfCheck(original, { view, limitSec, onRun, compare = followTogether }) {
+export function selfCheck(original, { view, limitSec, onRun, mostStates = MOST_STATES, compare = followTogether }) {
   return withCopies([{ modelDir: original }], ([dir], scratch) => {
     const guard = readGuard(dir, view);
     const checked = (run, ask) => {
@@ -572,7 +580,7 @@ export function selfCheck(original, { view, limitSec, onRun, compare = followTog
     const checker = pinnedChecker();
     const columns = columnsOf([guard], view);
     return [...guard.configurations.keys()].every((config) => {
-      const options = { checker, scratch, columns, steps: stepsUnder(config, [guard]), limitSec: limitOf(limitSec, config) };
+      const options = { checker, scratch, columns, steps: stepsUnder(config, [guard]), limitSec: limitOf(limitSec, config), mostStates };
       const expect = (expected, graph, other, without) => {
         const { answer, reason } = compare(graph, other, { limitSec: options.limitSec, config, without });
         return answer === expected ? { ending: "expected" } : { ending: answer, detail: reason ?? `the comparison says ${answer}, not ${expected}` };

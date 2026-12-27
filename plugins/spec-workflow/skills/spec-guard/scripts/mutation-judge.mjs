@@ -212,7 +212,9 @@ function writeModel({ modelDir, change, dir }) {
 
 /**
  * The checks of a guard on the model in `dir`. Each gives `{ending, detail}`: `expected` is what the unchanged model gives,
- * `caught` is a complete answer that only a changed one gives, and every other ending is no answer to the check.
+ * `caught` is a complete answer that only a changed one gives, and every other ending is no answer to the check. The witness is
+ * looked for in all states that can be reached, also when the model stops in some of them: TLC's option `-deadlock` turns the
+ * check for that off, whatever `CHECK_DEADLOCK` says.
  */
 function checksOf({ dir, scratch, runs, view, limitSec, onRun }) {
   const checker = pinnedChecker();
@@ -228,8 +230,8 @@ function checksOf({ dir, scratch, runs, view, limitSec, onRun }) {
       return answer;
     },
   });
-  const checkerRun = (name, module, config, files, read) => check(name, (limit) => {
-    const end = runChecker({ checker, dir, scratch, module, config, files, limitSec: limit });
+  const checkerRun = (name, module, config, { files = {}, options }, read) => check(name, (limit) => {
+    const end = runChecker({ checker, dir, scratch, module, config, files, options, limitSec: limit });
     return read(end) ?? { ending: end.kind, detail: end.reason ?? `${end.rule} is violated` };
   });
 
@@ -256,8 +258,11 @@ function checksOf({ dir, scratch, runs, view, limitSec, onRun }) {
         : { ending: "caught", detail: `run ${rejected + 1}, line ${answer.runs[rejected].line}` };
     }),
     witness: checkerRun("witness", WITNESS_MODULE, "Witness.cfg", {
-      [`${WITNESS_MODULE}.tla`]: `---- MODULE ${WITNESS_MODULE} ----\nEXTENDS Rules\n${WITNESS_RULE} == ~Witness\n====\n`,
-      "Witness.cfg": `${normal.rest}\nINVARIANT ${WITNESS_RULE}\n`,
+      files: {
+        [`${WITNESS_MODULE}.tla`]: `---- MODULE ${WITNESS_MODULE} ----\nEXTENDS Rules\n${WITNESS_RULE} == ~Witness\n====\n`,
+        "Witness.cfg": `${normal.rest}\nINVARIANT ${WITNESS_RULE}\n`,
+      },
+      options: ["-deadlock"],
     }, ({ kind, rule, distinct }) => {
       if (kind === "clean") return { ending: "caught", detail: `the witness is not reached in ${distinct} distinct states` };
       return kind === "violated" && rule === WITNESS_RULE ? { ending: "expected", detail: "the witness is reached" } : null;
