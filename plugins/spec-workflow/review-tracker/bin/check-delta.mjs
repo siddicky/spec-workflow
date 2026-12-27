@@ -1370,76 +1370,49 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 }
 
 const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
-const JSON_LINE = /^\s*(?:["{]|\[\s*\{)/;
-const CLOCK = String.raw`\d\d:\d\d:\d\d(?:[.,]\d+)?`;
-const UTC_OFFSET = String.raw`[+-]\d\d:?\d\d`;
-const WEEKDAY = String.raw`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?`;
-const MONTH_AND_DAY = String.raw`(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d?\d`;
-const TIME_STAMP = String.raw`(?:${WEEKDAY} \d{4}-\d\d-\d\d ${CLOCK} (?:[A-Z]{2,5}|[+-]\d\d(?:\d\d)?)|(?:(?:${WEEKDAY} )?${MONTH_AND_DAY} |\d{4}[-/]\d\d[-/]\d\d[T ])?${CLOCK}(?:Z|${UTC_OFFSET})?)`;
-const SYSLOG_TIME_STAMP = String.raw`(?:${MONTH_AND_DAY} ${CLOCK}|\d{4}-\d\d-\d\dT${CLOCK}${UTC_OFFSET})`;
+const JSON_STRING = /"(?:[^"\\]|\\.)*(?:"|\\?$)/g;
+const JSON_TEXT = /"\s*:|^\s*"(?:[^"\\]|\\.)*",?\s*$/;
+const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
+const LINE_PREFIX = new RegExp(String.raw`^\s*(?:(?:\[[^\]]*\]:?|(?!\S*[:=]\d+\s*\|)[^\s|]+[ \t]*\||${TIME_STAMP})[ \t]+)*`);
 const OUTCOME = String.raw`(?:fail|failed|failing|failures?|errors?|ok|passed|passing|succeeded|success|successes|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)`;
 const TESTS = String.raw`(?:passed|passing|tests?|subtests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)`;
-const END_OF_SCRIPT_NAME = String.raw`(?<![\s:]${OUTCOME}):`;
-const TEST_COUNT = String.raw`\d+ (?:${OUTCOME}|${TESTS})(?![\p{L}\p{N}_])`;
-const RUNNER_LINE = [
-  String.raw`(?:[ \t]{2,}|[ \t]=+[ \t]+)\d+ (?:failing|failed|FAILED)(?![ \t]*[:=])`,
-  String.raw`[ \t]{2,}failed: +\d`,
-  String.raw`[ \t]+\d+ failed[^:=]* in \d+\.\d+s`,
-  String.raw`[ \t]+There (?:was|were) \d+ failures?:`,
-  String.raw`[ \t]+\*{3} \d+ failures?`,
-  String.raw`[ \t]+!+ [^!]*stopping after \d+ failures`,
-].join("|");
-const TEST_COUNT_LIST = [
-  String.raw`[ \t]+(?:Failed|Tasks|Finished in \S+): +\d`,
-  String.raw`[ \t]+${TEST_COUNT}[ \t]*[,;|/][ \t]*${TEST_COUNT}`,
-  String.raw`[ \t]+(?:\d+ \p{L}+[ \t]*[,;|/][ \t]*)*\d+ ${TESTS}(?![\p{L}\p{N}_])`,
-].join("|");
-const KUBERNETES_NAME = String.raw`[a-z\d](?:[a-z\d.-]*[a-z\d])?`;
-const KUBERNETES_POD_SUFFIX = String.raw`-(?:[bcdfghjklmnpqrstvwxz2456789]{5}|\d+)`;
-const WRAPPER_PREFIXES = [
-  String.raw`\[[^\]]*\]:?[ \t]+`,
-  String.raw`(?![^\s|│]*[:=]\d+[ \t]*[|│])(?:\d+\|)?[^\s|│]+[ \t]*[|│][ \t]+`,
-  String.raw`[|│][ \t]+`,
-  String.raw`[^\s>]+(?: \(post\))?>[ \t]+`,
-  String.raw`(?![^\t]*:[ \t]*\d*\t)[^\t]+\t`,
-  String.raw`[^\t]+\t[^\t]+\t(?=${TIME_STAMP}(?!\S))`,
-  String.raw`${TIME_STAMP}:?[ \t]+`,
-  String.raw`(?:\d{10}|\d+\.\d+)[ \t]+`,
-  String.raw`#\d+ \d+\.\d*[ \t]+`,
-  String.raw`[\da-f]{2}[OE][+ ]`,
-  String.raw`(?:<\d+>)?${SYSLOG_TIME_STAMP} (?![A-Z][a-z]+ )[\w.-]+ [^\s:=|[\]]+:[ \t]+`,
-  String.raw`<\d+>${SYSLOG_TIME_STAMP} [^\s:=|[\]]+:[ \t]+`,
-  String.raw`(?:[\w.-]+ )?[^\s:=|[\]]+\[[^\s\]]+\](?: <\w+>)?:[ \t]+`,
-  String.raw`[^\s:=|[\]]+\[[^\s\]]+\] [a-z]{3} \[\w+\][ \t]*`,
-  String.raw`##\[[a-z]+\][ \t]*`,
-  String.raw`\x1b_[^\x07]*\x07`,
-  String.raw`Step #\d+(?: - "[^"]*")?:[ \t]+`,
-  String.raw`➤(?: YN\d{4}:)?[ \t]+`,
-  String.raw`[\w.-]+ #[ \t]+(?=\[)`,
-  String.raw`\S*(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})[ \t]+`,
-  String.raw`(?:${KUBERNETES_NAME} )?${KUBERNETES_NAME}${KUBERNETES_POD_SUFFIX} ${KUBERNETES_NAME}[ \t]+`,
-  String.raw`(?:${KUBERNETES_NAME} )?(${KUBERNETES_NAME}) \1[ \t]+`,
-  String.raw`${KUBERNETES_NAME} ${KUBERNETES_NAME}(?=${RUNNER_LINE}|${TEST_COUNT_LIST})[ \t]+`,
-  String.raw`${KUBERNETES_NAME} ${KUBERNETES_NAME} ${KUBERNETES_NAME}(?=${RUNNER_LINE})[ \t]+`,
-  String.raw`(?://|[@\p{L}][^\s:|]*)(?::[\p{L}_][^\s:|]*)+${END_OF_SCRIPT_NAME}[ \t]+`,
-  String.raw`(?:\.|[\p{L}._@][^\s:|/]*/[^\s:|]*) [\p{L}_][^\s|]*${END_OF_SCRIPT_NAME}[ \t]+`,
-  String.raw`@[^\s:|/]+/[^\s:|]+:[ \t]+`,
-  String.raw`[^\s:=|]+ [^\s:=|]+ :[ \t]{2,}`,
-  String.raw`[^\s:=|]+(?: [^\s:=|]+)?${END_OF_SCRIPT_NAME}(?=${RUNNER_LINE}|${TEST_COUNT_LIST})[ \t]+`,
-].map((prefix) => new RegExp(`^${prefix}`, "u"));
-const MAX_NESTED_WRAPPERS = 8;
-const VITEST_FAILURE_ROW = /(?<![\p{L}\p{N}_])(?:Test Files|Tests)[ \t]+[1-9]\d* failed[ \t]*(?:\||\(\d+\))/u;
-const PHPUNIT_TIME = String.raw`Time: \d\d:\d\d(?:[.:]\d+)*`;
-const RUNNER_FAILURE_SUMMARY = new RegExp(`^(?:${[
+
+const FAILED_COUNT = String.raw`[1-9]\d* (?:failed|failing|failures?)\b`;
+const LABELLED_ZERO = String.raw`(?:(?<==\s*)${FAILED_COUNT}\s*=\s*0(?![\d.])|(?<=:\s*)${FAILED_COUNT}\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))`;
+const FAILURE_COUNT = new RegExp(String.raw`(?<![\w.-])(?!${LABELLED_ZERO})(?:${FAILED_COUNT}|Failed:\s*[1-9]\d*\b)`, "g");
+
+const TEST_WORD = String.raw`(?!fail)(?:${OUTCOME}|${TESTS}|pass|passes|runs?|ran|cases?|suites?|modules?|executed|completed|finished|successful)`;
+const RUNNER_ROW = new RegExp([
+  String.raw`^\W*FAIL(?:ED)?\b(?!:)`,
+  String.raw`[=!*]{2}`,
+  String.raw`There (?:was|were) \d`,
+  String.raw`\d of \d`,
+  String.raw`(?<![\w.-]|\d:)\d+\s+${TEST_WORD}(?![\w/-]|\.\w|\s*=)`,
+  String.raw`(?<![\w.-])(?:\w+_)?${TEST_WORD}(?:_\w+)?\s*[:=]\s*\d`,
+].join("|"), "i");
+const RECORDS_HANDLED = String.raw`(?:archived|claimed|deleted|delivered|expired|hidden|imported|marked|notified|published|queued|restored|sent|synced|uploaded)`;
+const APPLICATION_NOUN = String.raw`(?:address(?:es)?|deliver(?:y|ies)|emails?|endpoints?|logins?|messages?|notifications?|requests?)(?![\w-])`;
+const SENTENCE_WORD = String.raw`(?!(?:test|spec|suite|run|check|example|scenario|case|build|job)[a-z]* )[a-z]+ `;
+const APPLICATION_COUNT = new RegExp([
+  String.raw`${FAILED_COUNT}[ -]${APPLICATION_NOUN}`,
+  String.raw`Failed: \d+ ${APPLICATION_NOUN} (?:was|were) [a-z]+`,
+  String.raw`(?<=\bthe (?:${SENTENCE_WORD})+(?:logged|printed|ran|recorded|reported|said|says) )(?:${FAILED_COUNT}|Failed: \d+)`,
+  String.raw`(?<=\bfound )${FAILED_COUNT} in the log\b`,
+  String.raw`(?<=\b${RECORDS_HANDLED} \d+ [a-z]+, )\d+ failed to [a-z]+`,
+  String.raw`(?<=(?:(?<![\w.-])${RECORDS_HANDLED}|[a-z][\w-]*\.[\w.-]+)=)${FAILED_COUNT}=\d`,
+  String.raw`(?<=(?:^|\s)[a-z]+\.(?!test|spec)(?:[a-z]+_)+run: (?:\d+ ${RECORDS_HANDLED}, )*)${FAILED_COUNT}(?=(?:, \d+ ${RECORDS_HANDLED})*\s*$)`,
+  String.raw`(?<= metrics: (?:${RECORDS_HANDLED}: \d+, )+)Failed: \d+(?=\s*$)`,
+].join("|"), "iy");
+const OTHER_FIELDS_NUMBER = new RegExp([
+  String.raw`(?<=[:=]\s*)${FAILED_COUNT}(?:-\w+)*\s*=\s*(?:0(?![\d.])|(?:true|false)\b)`,
+  String.raw`(?<=^[a-z]+ )${FAILED_COUNT} 0\s*$`,
+].join("|"), "y");
+
+const RUNNER_SUMMARY = new RegExp(String.raw`(?<!\p{L} |\p{L} \p{L}+[:,] )(?:${[
   String.raw`(?:#|ℹ) fail +[1-9]\d*\s*$`,
-  String.raw`FAILED \((?:[^()]*,\s*)?(?:(?:expected )?failures|errors)=0*[1-9]\d*\s*[,)]`,
-  String.raw`(?:${PHPUNIT_TIME}(?:, Memory: [\d.]+ \w+)?,?[ \t]+)?Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: [1-9]\d*(?![\w%]|\.\d)`,
-  String.raw`There (?:was|were) [1-9]\d* failures?:\s*$`,
-  String.raw`Failed Tests:\s+There (?:was|were) [1-9]\d* failures?\s*$`,
-  String.raw`!+ (?:[\w.]*Interrupted: )?stopping after [1-9]\d* failures !+\s*$`,
-  String.raw`\*{3} [1-9]\d* failures? (?:(?:is|are) )?detected(?!\S)`,
-  String.raw`::notice title=[^:]*Playwright Run Summary::\s*[1-9]\d* failed(?:%0A|\s*$)`,
-].join("|")})`);
+  String.raw`(?:^FAILED \(.*|FAILED \([^(]*)(?<!\w\.)(?:failures|errors)=[1-9]\d*(?![\d.]*%)`,
+  String.raw`(?:Time: [\d:.]+(?:, Memory: [\d.]+ \w+)?,?\s+)?Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: [1-9]\d*\b`,
+].join("|")})`, "u");
 const PHPUNIT_COUNTS = /Tests:\s*\d+,\s*Assertions:\s*\d+/;
 
 const FAILURE_WORD = /^(?:fail|failed|failing|failures?)(?:\(s\))?$/i;
@@ -1469,13 +1442,7 @@ const COUNT_LINE_PART = new RegExp([
 const WORDS_BEHIND = new RegExp(String.raw`(?<first>\s+${KIND_OF_TESTS}(?<firstWord>${NAME}))(?<second>[ \t]+(?<secondWord>${NAME}))?`, "iuy");
 const NUMBER_BEHIND = /\s*(?<separator>[:=])(?!=)\s*(?<number>\d+(?!\.?\d)(?:\s+(?<unit>\p{L}+)(?!\p{L}|\s*[:=]))?)?/uy;
 
-const ROW_NAME = new RegExp(String.raw`^(?:1\.\.\d+[ \t]+#(?=\s)|[^\p{L}\p{N}]*(?:${[
-  String.raw`(?:Test Files|Test Suites|Tests|Suites|Snapshots|Type Errors|FAIL|FAILED)(?=\s)`,
-  String.raw`(?:Tests?|Test Files|Test Suites|Suites|Tasks|Test results?|Results?|(?:Test |Overall )?Summary|Totals?|Finished|FAIL|FAILED|Failed|Error):(?=\s)`,
-  String.raw`Finished in \d+(?:\.\d+)?\s?${TIME_UNIT}:(?=\s)`,
-  String.raw`Completed "[^"]*":(?=\s)`,
-  String.raw`(?<=\*{3})Test Failed(?=\*{3}\s)`,
-].join("|")}))`, "u");
+const ROW_NAME = /^[^\p{L}\p{N}]*(?:(?:Test Files|Test Suites|Tests|Suites|Snapshots|Type Errors|FAIL|FAILED):?|(?:Test|Tasks|Test results?|Results?|(?:Test |Overall )?Summary|Totals?|Finished|Failed|Error):)(?=\s)/u;
 const CLOSING_REMARK = /\((?!\s*\d)[^()]*\)\s*$/;
 const CONNECTING_WORDS = /(?<!\p{L})(?:and|with|in|of)(?!\p{L})/gu;
 const NAMES_BEFORE_NUMBERS = new RegExp(String.raw`^(?:${NAME}\s+${NUMBER}(?:\s*[,;|]\s*|\s+|$)){2,}$`, "iu");
@@ -1548,19 +1515,7 @@ function isFailureSummary({ counts, onlyCounts }) {
   return counts.some(({ isField }) => !isField) || counts.filter(({ owner }) => OUTCOME_WORD.test(owner.at(-1))).length > 1;
 }
 
-function readingsBehindPrefixes(outputLine) {
-  let latest = [outputLine.trimStart()];
-  const readings = new Set(latest);
-  for (let depth = 0; depth < MAX_NESTED_WRAPPERS; depth++) {
-    const shorter = latest.flatMap((reading) => WRAPPER_PREFIXES.map((prefix) => reading.replace(prefix, "").trimStart()));
-    latest = [...new Set(shorter)].filter((reading) => !readings.has(reading));
-    for (const reading of latest) readings.add(reading);
-  }
-  return [...readings];
-}
-
 function isFailureLine(withoutPrefix) {
-  if (RUNNER_FAILURE_SUMMARY.test(withoutPrefix)) return true;
   const line = withLabelledNumbers(withoutPrefix);
   const hasPhpunitCounts = PHPUNIT_COUNTS.test(line);
   const { counts, onlyCounts } = readCounts(line);
@@ -1572,28 +1527,41 @@ function isFailureLine(withoutPrefix) {
   return !isPhpunitQuotation && counts.some(({ owner }) => owner.some((word) => TESTS_WORD.test(word)));
 }
 
+const matchesAt = (pattern, line, at) => {
+  pattern.lastIndex = at;
+  return pattern.test(line);
+};
+
+const withoutJsonStrings = (line) => (JSON_TEXT.test(line) ? line.replace(JSON_STRING, (string) => (/^".*"$/.test(string) ? '""' : string)) : line);
+
+function hasRunnersFailureCount(line) {
+  const counts = [...line.matchAll(FAILURE_COUNT)].filter(({ index }) => !matchesAt(OTHER_FIELDS_NUMBER, line, index));
+  return counts.some(({ index }) => !matchesAt(APPLICATION_COUNT, line, index)) || (counts.length > 0 && RUNNER_ROW.test(line));
+}
+
 function reportsFailureCount(outputLine) {
-  if (!/fail/i.test(outputLine) || JSON_LINE.test(outputLine)) return false;
-  const readings = readingsBehindPrefixes(outputLine);
-  if (readings.some((reading) => JSON_LINE.test(reading))) return false;
-  return VITEST_FAILURE_ROW.test(outputLine) || readings.some(isFailureLine);
+  if (!/fail/i.test(outputLine)) return false;
+  const line = withoutJsonStrings(outputLine);
+  if (hasRunnersFailureCount(line) || RUNNER_SUMMARY.test(line)) return true;
+  const withoutPrefix = line.replace(LINE_PREFIX, "");
+  return !/^[{"]/.test(withoutPrefix) && isFailureLine(withoutPrefix);
 }
 
 /**
  * Whether a runner's output reports a failed test, also when a shell wrapper exits zero.
  *
- * A passing result line ("✔ title", "ok 1 - title", "ok title") and a line of JSON are never read as text; JSON reports
- * are judged by their own fields. In any other line a failure count above zero counts when the line is a known runner's
- * summary, holds nothing but counts, or also gives a number of tests, assertions or the like: "passed=200 failed=5" is a
- * failure, "emails_run claimed=1 failures=1" is a script's own text.
- * A count is "label=N", "label: N" or "N unit", and every number has one owner. A label owns its number ("passed=205
- * failed=0" has no failure), unless an outcome stands directly behind it: "Tests: 2 failed: 0 skipped" has two failures.
- * Text in front of a count stays text ("Email dispatch failed: 1", "emails_run: 1 failure"), unless it is a heading or label
- * made of test words ("Test Suites: 1 failed", "Failed tests: 1") or the prefix of a wrapper ("api:test:   3 failing").
- * A log wrapper's prefix ("Dec 27 09:00:00 ", "web | ", "api<TAB>") hides nothing: a line is a failure when it is one with
- * or without the prefixes in front of it.
- * A name is read whole: "mail.delivery.failed=1" is a script's own field. A line of only "label=N" counts is a summary
- * when two labels are outcomes: "ok=5 failed=1", but not "restored=1 failed=1".
+ * A passing result line ("✔ title", "ok 1 - title", "ok title") and the strings of a line of JSON are never read; JSON
+ * reports are judged by their own fields. In any other line "N failed", "N failing", "N failures" and "Failed: N" are a
+ * failure wherever they stand and whatever stands around them, so an unknown runner or wrapper hides nothing. Only a
+ * shape that no runner prints makes such a count a script's own text (APPLICATION_COUNT): "1 failed request", "the sweep
+ * ran 26 failures", "emails_run claimed=1 failures=1". A line that also has a runner's own marks (RUNNER_ROW), such as a
+ * number of passed tests, is never a script's text.
+ *
+ * Beyond that a line is a failure when it is a known runner's summary, holds nothing but counts, or also gives a number of
+ * tests, assertions or the like: "passed=200 failed=5". There a count is "label=N", "label: N" or "N unit", and every
+ * number has one owner. A label owns its number ("passed=205 failed=0" has no failure), unless an outcome stands directly
+ * behind it: "Tests: 2 failed: 0 skipped" has two failures. A name is read whole: "mail.delivery.failed=1" is a script's
+ * own field. A line of only "label=N" counts is a summary when two labels are outcomes: "ok=5 failed=1".
  */
 export function reportedTestFailure(output) {
   const lines = stripAnsi(String(output ?? "")).split(/\r\n?|\n/).filter((line) => !PASSING_RESULT_LINE.test(line));

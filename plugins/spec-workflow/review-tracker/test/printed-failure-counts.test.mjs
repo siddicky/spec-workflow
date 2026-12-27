@@ -256,3 +256,14 @@ test("P-6.2 the prefix of a log wrapper hides no failure and makes none", () => 
   assert.deepEqual(behind(summaries).filter((line) => !isFailure(line)), []);
   assert.deepEqual(behind(passing).filter(isFailure), []);
 });
+
+test("P-6.2 a real summary stays a failure behind a prefix that no tool has", () => {
+  const prefixes = ["zorb~ ", "<<kiln>> ", "quux/7 :: ", "job alpha beta ", "{lane: 7} ", '"lane" ', "lane=7 ", "lane seven, ", "~~~>"];
+  const summaries = [
+    "=================== 1 failed in 0.02s ===================", "  1 failing", "There was 1 failure:", "***Test Failed*** 1 failure.",
+    "12 examples, 2 failures", "Tests:       1 failed, 2 passed, 3 total", "     FAIL  t.mts 1 failed of 2 14ms", "2 passed and 1 failed.",
+    "  Ran 3 tests with 1 failures, 0 errors, 0 skipped in 0.012 seconds.", "5 tests completed with 1 failed, 0 skipped, and 0 todo.",
+  ];
+  const printed = prefixes.flatMap((prefix) => summaries.map((row) => prefix + row));
+  assert.deepEqual(failureLines(printed), printed);
+});
