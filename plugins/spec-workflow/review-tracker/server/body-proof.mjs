@@ -69,63 +69,145 @@ function isJestRun(cmd, text) {
     || (text.includes("numTotalTests") && text.includes("numRuntimeErrorTestSuites"));
 }
 
-const STRING_OR_COMMENT = /"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|\/\/[^\n]*|\/\*[^]*?\*\//g;
+const LITERAL_OR_COMMENT = new RegExp([
+  String.raw`"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'`,
+  "`(?:\\\\[^]|[^`\\\\])*`",
+  String.raw`\/\/[^\n]*|\/\*[^]*?\*\/`,
+  String.raw`(?<=(?:[(,=:[!&|?{]|=>|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/`,
+].join("|"), "g");
+const blank = (text) => text.replace(/[^\n]/g, " ");
 
-/** JavaScript without its comments, each string replaced by its index in `strings` between double quotes. */
+/** JavaScript with its comments and the content of its strings and regular expressions blanked, so that each offset stays the same. */
 function readScript(source) {
-  const strings = [];
-  const code = String(source ?? "").replace(STRING_OR_COMMENT, (token) => (token.startsWith("/") ? " " : `"${strings.push(token.slice(1, -1)) - 1}"`));
-  return { code, strings };
+  source = String(source ?? "");
+  const code = source.replace(LITERAL_OR_COMMENT, (token) => (/^\/[/*]/.test(token) ? blank(token) : `"${blank(token.slice(1, -1))}"`));
+  return { source, code };
 }
 
-function importsFrom({ code, strings }, module) {
-  return [...code.matchAll(/\b(?:from|import|require)\s*\(?\s*"(\d+)"/g)].some(([, index]) => strings[index] === module);
-}
+const textAt = ({ source }, [start, end]) => source.slice(start + 1, end - 1);
+const importsFrom = (script, module) => [...script.code.matchAll(/\b(?:from|import|require)\s*\(?\s*("\s*")/gd)].some(({ indices }) => textAt(script, indices[1]) === module);
 
-const TEST_FUNCTIONS = ["test", "it"];
-
-/** The names under which a source has Vitest's own `test` and `it`: imported from `vitest`, or global when nothing else takes the name. */
-function vitestTestFunctions({ code, strings }) {
-  const own = [];
-  const taken = new Set();
-  for (const [, clause, module] of code.matchAll(/\bimport\s+([^"();]*?)\s*\bfrom\s*"(\d+)"/g)) {
-    for (const [, name, alias = name] of clause.matchAll(/(\*|[\w$]+)(?:\s+as\s+([\w$]+))?/g)) {
-      if (strings[module] !== "vitest") taken.add(alias);
-      else if (name === "*") own.push(...TEST_FUNCTIONS.map((fn) => `${alias}.${fn}`));
-      else if (TEST_FUNCTIONS.includes(name)) own.push(alias);
+/** Every pair of brackets in the order of their opening ones, or null when they do not match. */
+function bracketPairs(code) {
+  const pairs = [];
+  const open = [];
+  for (const { 0: bracket, index } of code.matchAll(/[()[\]{}]/g)) {
+    if ("([{".includes(bracket)) {
+      open.push({ open: index, close: -1, closing: ")]}"["([{".indexOf(bracket)] });
+      pairs.push(open.at(-1));
+    } else {
+      const pair = open.pop();
+      if (pair?.closing !== bracket) return null;
+      pair.close = index;
     }
   }
-  for (const [, declared] of code.matchAll(/\b(?:const|let|var|function|class)\s+(\{[^}]*\}|[\w$]+)/g))
-    for (const [name] of declared.matchAll(/[\w$]+/g)) taken.add(name);
-  return [...new Set([...own, ...TEST_FUNCTIONS])].filter((name) => !taken.has(name));
+  return open.length ? null : pairs;
 }
 
-function afterGroup(code, at) {
-  let depth = 0;
-  for (let i = at; i < code.length; i++) {
-    if ("([{".includes(code[i])) depth++;
-    else if (")]}".includes(code[i]) && --depth === 0) return i + 1;
+const literalPattern = (text) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+const TEST_FUNCTIONS = ["test", "it"];
+
+/** Whether a source binds a name anew: anywhere in it, a declaration, an import or a parameter, for the whole source. */
+function isRebound(name, code, pairs) {
+  const pattern = literalPattern(name);
+  if (new RegExp(String.raw`\b(?:function\s*\*?|class)\s*${pattern}(?![\w$])|(?<![\w$.])${pattern}\s*=>`).test(code)) return true;
+  const mentions = code.matchAll(new RegExp(String.raw`(?<![\w$.])(?<![?=]\s*)${pattern}(?![\w$])(?!\s*[(.<"])(\s*:)?`, "g"));
+  return [...mentions].some(({ 1: colon, index }) => !colon || code[pairs.findLast(({ open, close }) => open < index && index < close)?.open] !== "{");
+}
+
+/** The names under which a source has Vitest's own `test` and `it`: imported from `vitest`, or global when nothing else takes the name. */
+function vitestTestFunctions(script, pairs) {
+  const own = [...TEST_FUNCTIONS];
+  let { code } = script;
+  for (const { 1: clause, indices } of script.code.matchAll(/\bimport\s+([^"();]*?)\s*\bfrom\s*("\s*")/gd)) {
+    if (textAt(script, indices[2]) !== "vitest") continue;
+    for (const [, name, alias = name] of clause.matchAll(/(\*|[\w$]+)(?:\s+as\s+([\w$]+))?/g)) {
+      if (name === "*") own.push(...TEST_FUNCTIONS.map((fn) => `${alias}.${fn}`));
+      else if (TEST_FUNCTIONS.includes(name)) own.push(alias);
+    }
+    code = code.slice(0, indices[1][0]) + blank(clause) + code.slice(indices[1][1]);
+  }
+  return [...new Set(own)].filter((name) => !isRebound(name.split(".")[0], code, pairs));
+}
+
+const HEAD_OF_BLOCK = /(?<![\w$.])(?:if|for|await|while|switch|catch|with)\s*$/;
+const NEXT_STATEMENT = String.raw`(?<!=>\s*)(?<=[\w$")\]}>]\s*)\n\s*(?=[\w$"{!~@])`;
+const ENDS_STATEMENT = new RegExp(NEXT_STATEMENT, "y");
+const RETURN_TYPE = String.raw`:(?:(?!${NEXT_STATEMENT})[^;{}()=]|=>|\((?:[^()]|\([^()]*\))*\)|\{[^{}]*\})+?`;
+const BODY_AFTER_PARAMETERS = new RegExp(String.raw`\s*(?:${RETURN_TYPE})?(?<=[\w$)\]}">]\s*)(?<!=>\s*)(?=\{)`, "y");
+
+function endOfExpression(code, start, pairAt) {
+  for (let i = start; i < code.length; i++) {
+    if (",;)]}".includes(code[i])) return i;
+    ENDS_STATEMENT.lastIndex = i;
+    if (code[i] === "\n" && i > start && ENDS_STATEMENT.test(code)) return i;
+    i = pairAt.get(i)?.close ?? i;
   }
   return code.length;
 }
 
-const literalPattern = (text) => text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-const TITLE_PLACEHOLDER = /\\[^]|\$\{[^}]*\}|%[a-zA-Z#$%]|\$[\w.]+/;
-const ANY_TITLE = /^/;
-const WITH_ARGUMENTS_FIRST = /\.\s*(?:each|for|skipIf|runIf)\s*$/;
-
-/** A pattern per call of Vitest's own `test` or `it` in a source, for the titles that this call can give its tests. */
-function registeredTitles(script) {
-  const { code, strings } = script;
-  const names = vitestTestFunctions(script).map(literalPattern).join("|");
-  if (!names) return [];
-  const calls = code.matchAll(new RegExp(String.raw`(?<![\w$.])(?:${names})((?:\s*\.\s*\w+)*)\s*(?:<[^()]*>)?\s*(?=[("])`, "g"));
-  return [...calls].map(({ 0: call, 1: modifiers, index }) => {
-    let at = index + call.length;
-    if (WITH_ARGUMENTS_FIRST.test(modifiers)) at = code[at] === "(" ? afterGroup(code, at) : code.indexOf('"', at + 1) + 1;
-    const [, title] = /^\s*\(\s*"(\d+)"\s*[,)]/.exec(code.slice(at)) ?? [];
-    return title === undefined ? ANY_TITLE : new RegExp(`^${strings[title].split(TITLE_PLACEHOLDER).map(literalPattern).join("[^]*")}$`);
+/** Every function of a source with a body: `at`, the offset of its parameters or arrow, `within`, the brackets around that, and the range of the body. */
+function functionsIn(code, pairs) {
+  const pairAt = new Map(pairs.map((pair) => [pair.open, pair]));
+  const bodyFrom = (at, start) => pairAt.has(start) && code[start] === "{" ? { at, start, end: pairAt.get(start).close } : null;
+  const withBlock = pairs.filter(({ open }) => code[open] === "(" && !HEAD_OF_BLOCK.test(code.slice(Math.max(0, open - 20), open))).map(({ open, close }) => {
+    BODY_AFTER_PARAMETERS.lastIndex = close + 1;
+    const found = BODY_AFTER_PARAMETERS.exec(code);
+    return found && bodyFrom(open, close + 1 + found[0].length);
   });
+  const arrows = [...code.matchAll(/=>\s*/g)].map(({ 0: arrow, index }) => {
+    const start = index + arrow.length;
+    return bodyFrom(index, start) ?? { at: index, start, end: endOfExpression(code, start, pairAt) };
+  });
+  const pairAround = (at) => pairs.findLast(({ open, close }) => open < at && at < close);
+  return [...withBlock.filter(Boolean), ...arrows].map((found) => ({ ...found, within: pairAround(found.at) })).sort((one, other) => one.at - other.at);
+}
+
+const TEST_MODIFIERS = /(?:\s*\.\s*(only|skip|todo|concurrent|sequential|fails|each|for|skipIf|runIf))*\s*(?:<[^()]*>)?\s*/y;
+const TAKES_ARGUMENTS_FIRST = new Set(["each", "for", "skipIf", "runIf"]);
+
+/** The parentheses with the title and the callback of a call of `test` whose name ends at `at`. */
+function testCallParentheses(code, at, pairAt) {
+  while (at < code.length) {
+    TEST_MODIFIERS.lastIndex = at;
+    const [text, modifier] = TEST_MODIFIERS.exec(code);
+    at += text.length;
+    if (!TAKES_ARGUMENTS_FIRST.has(modifier)) return code[at] === "(" ? pairAt.get(at) : null;
+    at = (code[at] === "(" ? pairAt.get(at).close : code.indexOf('"', at + 1)) + 1;
+    if (!at) return null;
+  }
+  return null;
+}
+
+// A function that is given to one of these runs while the test's body waits for it, and is the only one with a frame when it fails.
+const AWAITED_CALL = /(?<![\w$])(?:waitFor|then)\s*$/;
+
+/**
+ * Whether an offset of a source lies in the body of a test that Vitest's own `test` or `it` registers. A function inside that body does
+ * not belong to it: it can be a cleanup that runs after the body, under any name. Never true for a source whose brackets do not match.
+ */
+function testBodies(script) {
+  const { code } = script;
+  const pairs = bracketPairs(code);
+  const names = pairs ? vitestTestFunctions(script, pairs).map(literalPattern).join("|") : "";
+  if (!names) return () => false;
+  const pairAt = new Map(pairs.map((pair) => [pair.open, pair]));
+  const functions = functionsIn(code, pairs);
+  const calls = [...code.matchAll(new RegExp(String.raw`(?<![\w$.])(?:${names})(?![\w$])`, "g"))]
+    .map(({ 0: name, index }) => testCallParentheses(code, index + name.length, pairAt)).filter(Boolean);
+  const callbacks = new Set(calls.map((call) => functions.find(({ within }) => within === call)));
+  const isInBody = (offset) => {
+    const own = functions.findLast(({ start, end }) => start <= offset && offset < end);
+    if (!own || callbacks.has(own)) return Boolean(own);
+    const { open } = own.within ?? {};
+    return code[open] === "(" && AWAITED_CALL.test(code.slice(Math.max(0, open - 20), open)) && isInBody(own.at);
+  };
+  return isInBody;
+}
+
+function offsetAt(source, { line, column }) {
+  const lines = source.split("\n");
+  return lines.slice(0, line - 1).reduce((sum, { length }) => sum + length + 1, 0) + column - 1;
 }
 
 function readVitestReport(text) {
@@ -146,28 +228,33 @@ export function vitestTestsOf(file, vitestReport) {
 
 const NOTHING_PROVES_IT = "so nothing shows that the test's body ran";
 
-function vitestProblem({ source, script, file, vitestReport, mustFail }) {
+// From Vitest 3 on, the stack of a timeout is the place where the test or the cleanup was registered, which can be in a test's body.
+const VITEST_TIMEOUT = /^(?:Test|Hook) timed out in \d+ms/;
+
+function vitestProblem({ script, file, vitestReport, mustFail }) {
   const tests = vitestTestsOf(file, vitestReport);
   if (!tests) return `the tracker's own Vitest report is missing or not complete, ${NOTHING_PROVES_IT}`;
   if (!tests.length) return `the Vitest report holds no test of ${file ?? "the reviewer's file"}, ${NOTHING_PROVES_IT}`;
   const failed = tests.filter(({ state }) => state === "fail");
+  const unfinishedHook = ({ hooks }) => Object.keys(hooks).find((hook) => hooks[hook] !== "pass");
   if (!mustFail) {
     if (failed.length) return `the Vitest report has a failed test: "${failed[0].title}"`;
-    return tests.some(({ state }) => state === "pass") ? null : `the Vitest report has no passed test, ${NOTHING_PROVES_IT}`;
+    return tests.some((entry) => entry.state === "pass" && entry.fails === false && !unfinishedHook(entry)) ? null
+      : `the Vitest report has no passed test, apart from tests that are expected to fail, ${NOTHING_PROVES_IT}`;
   }
-  if (!failed.length) return `the Vitest report has no failed test, ${NOTHING_PROVES_IT}`;
-  if (!source) return `the test's source is not known, ${NOTHING_PROVES_IT}`;
+  const candidates = failed.filter(({ fails }) => fails === false);
+  if (!candidates.length) return `the Vitest report has no failed test, apart from tests that are expected to fail, ${NOTHING_PROVES_IT}`;
+  if (!script.source) return `the test's source is not known, ${NOTHING_PROVES_IT}`;
   const [, silent] = /(\.\s*extend|\baroundEach|\baroundAll)\b/.exec(script.code) ?? [];
   if (silent) return `the test's source uses ${silent.replace(/\s/g, "")}, whose failure Vitest does not tell from one of the body, ${NOTHING_PROVES_IT}`;
-  const titles = registeredTitles(script);
-  const registered = failed.filter(({ title }) => titles.some((pattern) => pattern.test(title)));
-  if (!registered.length) return `the source does not register the failed test "${failed[0].title}" with Vitest's own test or it, ${NOTHING_PROVES_IT}`;
-  const hooks = ({ hooks: states }) => Object.entries(states).filter(([, state]) => state !== "pass");
-  const reachedBody = ({ repeats, ...test }) => !repeats && !hooks(test).length;
-  if (registered.some(reachedBody)) return null;
-  const [first] = registered;
-  const [[hook] = []] = hooks(first);
-  return hook ? `the test "${first.title}" failed in its ${hook} hook, not in its body` : `the test "${first.title}" is repeated, and Vitest reports the hooks of its last run only, ${NOTHING_PROVES_IT}`;
+  const isInBody = testBodies(script);
+  const failedInBody = ({ errors = [] }) => errors.some(({ message, frames }) => !VITEST_TIMEOUT.test(message)
+    && frames.some(({ path, ...place }) => path === file && isInBody(offsetAt(script.source, place))));
+  if (candidates.some((entry) => !unfinishedHook(entry) && failedInBody(entry))) return null;
+  const { title, hooks } = candidates[0];
+  const hook = unfinishedHook({ hooks });
+  return hook ? `the test "${title}" failed in its ${hook} hook, not in its body`
+    : `no error of the failed test "${title}" has a frame in the body of a test that Vitest's own test or it registers in ${file}, ${NOTHING_PROVES_IT}`;
 }
 
 const pathParts = (file) => file.replace(/^(?:\.\/)+/, "").split("/");
@@ -213,33 +300,51 @@ function phpFunctionAt(lines, at) {
  * The function whose body the line `number` of a Python or PHP source belongs to. Null for a line that is only the head of a function:
  * Hypothesis and PHP report there a call that never entered the body.
  */
-function functionAt({ source, file }, number) {
-  const lines = source.split(/\r?\n/);
+function functionAt({ lines, file }, number) {
   if (number < 1 || number > lines.length) return null;
   return (file.endsWith(".py") ? pythonFunctionAt : phpFunctionAt)(lines, number - 1);
 }
 
+const PHP_CLOSURE = /\b(function|fn)\s*&?\s*\(/g;
+const count = (text, character) => text.split(character).length - 1;
+
+/** Whether a line of PHP has code of a function without a name, which can be a cleanup that runs after the body around it. */
+function hasClosure({ lines }, number) {
+  if (lines[number - 1].search(PHP_CLOSURE) >= 0) return true;
+  const headAt = lines.findLastIndex((text, i) => i < number && text.search(PHP_HEAD) >= 0);
+  const before = lines.slice(headAt, number - 1).join("\n");
+  return [...before.matchAll(PHP_CLOSURE)].some(({ 1: keyword, index }) => {
+    const since = before.slice(index);
+    return keyword === "fn" ? !since.includes(";") : count(since, "{") > count(since, "}");
+  });
+}
+
 /**
- * The frames that pytest and PHPUnit print for their failed tests, each with the functions that it can prove: the one its heading
- * names, or without headings (`--tb=line`) the ones of pytest's `FAILED` rows. Only the list of failures is read: the lists of
- * expected failures, risky and incomplete tests look the same, and so can what a test printed.
+ * The failed tests in an output of pytest or PHPUnit: the name in the heading, and the frames under it. A frame without a heading
+ * (`--tb=line`) is left out. Only the list of failures is read: the lists of expected failures, risky and incomplete tests look the same,
+ * and so can what a test printed. `code`: the function that pytest names for a frame, or whose source it prints above it; none for a
+ * lambda, which can be a cleanup that runs after the body around it.
  */
-function failureFrames(output) {
-  const rows = [];
-  const frames = [];
-  let inFailures = true, title = null, captured = false;
+function reportedFailures(output) {
+  const failures = [];
+  let inFailures = false, captured = false, printed;
   for (const line of normalizedOutput(output).split("\n")) {
     const section = /^=+ (.+?) =+$/.exec(line)?.[1] ?? /^There (?:was|were) \d+ (.+):$/.exec(line)?.[1] ?? /^\d+ tests? triggered \d+ (.+):$/.exec(line)?.[1];
     const heading = /^_+ (?!_ )([^\s[(]+).* _+$/.exec(line) ?? /^\d+\) (?:[^\s:]+::([^\s:(@#]+))?/.exec(line);
-    if (section) [inFailures, title, captured] = [/^(?:FAILURES|failures?)$/.test(section), null, false];
+    if (section) [inFailures, captured] = [/^(?:FAILURES|failures?)$/.test(section), true];
     else if (/^-+ Captured .* -+$/.test(line)) captured = true;
-    else if (heading) [title, captured] = [heading[1]?.split(".").at(-1) ?? null, false];
-    const [, row] = /^FAILED .*?::([^\s[]+)/.exec(line) ?? [];
-    if (row) rows.push(row.split("::").at(-1));
-    const [, path, number] = /^(\S.*?):(\d+)(?::(?: |$)|$)/.exec(line) ?? [];
-    if (path && inFailures && !captured) frames.push({ path, number: Number(number), title });
+    else if (heading) {
+      if (inFailures) failures.push({ title: heading[1]?.split(".").at(-1), frames: [] });
+      [captured, printed] = [!inFailures, undefined];
+    }
+    if (captured) continue;
+    printed ??= /^[ >]\s+(?:async\s+)?def\s+(\w+)/.exec(line)?.[1];
+    const [, path, number, code = printed] = /^(\S.*?):(\d+)(?::(?: in (\S+)| |$)|$)/.exec(line) ?? [];
+    if (!path) continue;
+    failures.at(-1)?.frames.push({ path, number: Number(number), code });
+    printed = undefined;
   }
-  return frames.map(({ title: own, ...frame }) => ({ ...frame, functions: own ? [own] : rows }));
+  return failures;
 }
 
 function frameProblem({ cmd, text, source, file }) {
@@ -248,9 +353,15 @@ function frameProblem({ cmd, text, source, file }) {
     const parts = pathParts(path);
     return parts.length <= mostRelativeParts(cmd, file) && isEndOf(parts, file);
   };
-  const isProof = ({ path, number, functions }) => isOfFile(path) && functions.includes(functionAt({ source, file }, number));
-  if (source && file && failureFrames(text).some(isProof)) return null;
-  return `no failed test has a printed frame in its own function in ${file ?? "the reviewer's file"}: it failed before its body, as in setUp, or the output shows no frames, ${NOTHING_PROVES_IT}`;
+  const script = { lines: String(source ?? "").split(/\r?\n/), file };
+  const isInBody = ({ title, frames }) => {
+    const own = frames.filter(({ path, number }) => isOfFile(path) && functionAt(script, number) === title);
+    if (file.endsWith(".py")) return own.some(({ code }) => code === title);
+    // PHPUnit prints the outermost frame last, and none of its own: a closure that the body itself calls ends in the body
+    return own.some(({ number }) => !hasClosure(script, number) || own.includes(frames.at(-1)));
+  };
+  if (source && file && reportedFailures(text).some(isInBody)) return null;
+  return `no failed test has a printed frame in its own function in ${file ?? "the reviewer's file"}: it failed before or after its body, as in setUp or a cleanup, or the output shows no frames, ${NOTHING_PROVES_IT}`;
 }
 
 /**
@@ -276,7 +387,7 @@ export function bodyProof({ cmd, text, source, file, report, vitestReport, phase
   const namesPytestOrPhpunit = NAMES_PYTEST_OR_PHPUNIT.test(cmd);
   if (!namesVitest && !namesPytestOrPhpunit && (report || isNodeRun(cmd) || (importsFrom(script, "node:test") && !importsFrom(script, "vitest")))) return null;
   if (namesVitest || VITEST_SUMMARY_ROWS.test(text) || text.includes("numTotalTests") || importsFrom(script, "vitest"))
-    return vitestProblem({ source, script, file, vitestReport, mustFail });
+    return vitestProblem({ script, file, vitestReport, mustFail });
   const closings = closingLines(text);
   if (closings && !closings.agree) return "the closing lines of pytest or PHPUnit in the output disagree, so no test is counted";
   return mustFail && (closings || namesPytestOrPhpunit) ? frameProblem({ cmd, text, source, file }) : null;

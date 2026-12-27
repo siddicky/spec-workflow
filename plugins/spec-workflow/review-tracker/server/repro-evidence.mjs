@@ -362,7 +362,7 @@ function reportedCounts(output) {
 }
 
 function vitestCounts(file, vitestReport) {
-  const states = (vitestTestsOf(file, vitestReport) ?? []).map(({ state }) => state);
+  const states = (vitestTestsOf(file, vitestReport) ?? []).filter(({ fails }) => fails === false).map(({ state }) => state);
   const failed = states.filter((state) => state === "fail").length;
   return { passed: states.filter((state) => state === "pass").length, failed, red: failed > 0 };
 }
