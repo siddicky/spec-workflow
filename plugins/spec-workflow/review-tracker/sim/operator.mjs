@@ -267,6 +267,9 @@ export class Operator {
   async investigate(why) { const m = this.st?.waves?.at(-1)?.merge; await this.w.repair(`${why} ${JSON.stringify(m?.failing ?? "")} ${JSON.stringify(m ?? "")}`, { investigate: true }); }
   decide(what) { this.decisions.push(what); }
 
+  // the operator went on only by knowing more than the tracker said
+  gap(what) { (this.gaps ??= []).push({ n: this.trace.length, what }); }
+
   // make a hinted call; on a refusal do what the refusal says, once per kind of refusal and step
   async act(a, args = a.args) {
     const r = await this.call(a.tool, args, { hint: a.why || a.tool });
@@ -278,6 +281,7 @@ export class Operator {
   // -> truthy when a call that changes something was accepted
   async recover(tool, args, r) {
     this.lastProblem = `${tool}: ${r.message}`;
+    this.refusedCall = { tool, args };
     if (r.kind === "killed") return true; // a new session reads the status again
     if (r.kind === "env") return true; // the disk has room again: the same call
     if (r.kind === "crash") { const k = `${tool}|crash`; const n = (this.failures.get(k) ?? 0) + 1; this.failures.set(k, n); if (n === 1) { await this.w.repair(r.message); return true; } return false; }
@@ -331,6 +335,15 @@ export class Operator {
     // a hint that only says to wait: the worker this session started has ended (launch waits for it), so ask again, then use the
     // interrupted-lane rule
     if (/restore it in /.test(String(st.next?.[0])) && this.w.restoreSpec() !== false) { this.decide("spec restored"); return true; }
+    if (/restore it in /.test(String(st.next?.[0])) && this.refusedCall) {
+      // the spec is restored and the status still says to restore it: only a call that reads the spec again finds out, and no
+      // text names one. The operator knows which call was refused, and makes it again.
+      this.gap("a restored contract change still blocks in impl_status, and no call is named that reads the spec again");
+      const { tool, args } = this.refusedCall;
+      this.refusedCall = null;
+      if (["assign_wave_merge", "retry_wave_verification"].includes(tool)) return this.merge(tool, null);
+      return (await this.call(tool, args)).ok;
+    }
     const m = String(st.next?.[0] ?? "").match(/^wait for (L-\d+)/);
     if (!m) { this.lastProblem = `no next action: ${clip(st.next?.[0])}`; return false; }
     const r = await this.call("reset_lane", { run_id: this.runId, lane_id: m[1], reason: "its process is gone" });

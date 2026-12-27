@@ -79,6 +79,7 @@ export function summarize(results, toolNames, table = null) {
     not_finished: aborted.length, not_finished_rate: n ? +(aborted.length / n).toFixed(3) : null,
     calls_per_build: n ? +(sum((r) => r.calls) / n).toFixed(1) : null, refused_per_build: n ? +(sum((r) => r.refused) / n).toFixed(2) : null,
     builds_with_untrue_hint: new Set(lying.map((h) => h.seed)).size, untrue_hints: lying.length,
+    gaps: results.flatMap((r) => (r.gaps ?? []).map((g) => g.what)).reduce((m, k) => { m[k] = (m[k] ?? 0) + 1; return m; }, {}),
     crashes: sum((r) => r.crashes.length), invariants_broken: sum((r) => r.broken.length), builds_that_shipped_a_flaw: results.filter((r) => r.flaws_shipped?.length).length,
     faults: results.flatMap((r) => r.faults).reduce((m, f) => { m[f.kind] = (m[f.kind] ?? 0) + 1; return m; }, {}),
     tools_succeeded: ok, tools_only_refused: Object.keys(tried).filter((t) => !ok[t]).sort(),

@@ -91,6 +91,7 @@ export const DIRECTED = [
   S("merge-faults", { faults: [{ kind: "merge_killed", on: "launch_merge", nth: 1, times: 1 }, { kind: "merge_truncated", on: "launch_merge", nth: 2, times: 1 }, { kind: "setup_fails", on: "launch_merge", nth: 3, times: 1 }] }),
   S("stale-gate", { faults: [{ kind: "integration_moved", on: "record_wave_gate", nth: 1, times: 1 }] }),
   S("stale-close", { faults: [{ kind: "integration_moved", on: "close_impl_run", nth: 1, times: 1 }] }),
+  S("retry-budget", { faults: [1, 2, 3].map((nth) => ({ kind: "integration_moved", on: "close_impl_run", nth, times: 1 })) }),
   S("environment-close", { faults: [{ kind: "environment_changed", on: "close_impl_run", nth: 1, times: 1 }] }),
   S("environment-gate", { faults: [{ kind: "environment_changed", on: "open_wave_gate", nth: 1, times: 1 }] }),
   S("findings", { steps: [step(1), step(2)], executor: { "T-1": ["flaw"], "T-2": ["flaw"] }, attester: { "T-1": ["blind"], "T-2": ["blind"] }, acts: [

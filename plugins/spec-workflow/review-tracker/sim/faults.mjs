@@ -43,7 +43,7 @@ export const FAULTS = {
   environment_changed: { on: ["open_wave_gate", "close_impl_run"], oneShot: true, maxNth: 2, apply: (w) => w.changeMergeEnvironment() },
   merge_worktree_dirty: { on: ["assign_wave_merge", "open_wave_gate", "record_wave_merge"], oneShot: true, maxNth: 2, clue: /dirty|uncommitted|README\.md/i, apply: (w) => w.dirtyMergeWorktree(), repair: (w) => w.cleanMergeWorktree() },
   spec_edited: { on: ["route_wave", "assign_wave_merge"], oneShot: true, maxNth: 2, needs: (s) => s.spec, apply: (w) => w.changeSpec() },
-  spec_weakened: { on: ["route_wave", "assign_wave_merge"], oneShot: true, maxNth: 2, needs: (s) => s.spec, apply: (w) => w.weakenSpec(), clue: /restore it in/, repair: (w) => w.restoreSpec() },
+  spec_weakened: { on: ["route_wave", "assign_wave_merge"], oneShot: true, maxNth: 2, needs: (s) => s.spec && s.steps.some((x) => x.n === 2 && !x.noAc), apply: (w) => w.weakenSpec(), clue: /restore it in/, repair: (w) => w.restoreSpec() },
   // the tracker process
   restart: { on: ["record_lane_iteration", "record_lane_attest", "record_wave_merge", "open_wave_gate", "record_wave_gate", "route_wave", "launch_lane", "launch_merge"], oneShot: true, apply: (w) => w.restart() },
   killed_mid_call: { on: ["record_lane_iteration", "record_lane_attest", "record_wave_merge", "open_wave_gate", "record_wave_gate", "route_wave", "assign_wave_merge", "assign_lane_iteration"], oneShot: true, io: "kill" },

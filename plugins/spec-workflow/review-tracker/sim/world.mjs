@@ -276,7 +276,7 @@ export class World {
   moveLaneBranch() { const l = this.run().lanes.at(-1); const wt = l.worktree; this.moved = [wt, git(wt, "rev-parse", "HEAD")]; write(path.join(wt, "late.txt"), "late\n"); git(wt, "add", "late.txt"); git(wt, "commit", "-qm", "late work"); }
   restoreLaneBranch() { if (this.moved) git(this.moved[0], "reset", "-q", "--hard", this.moved[1]); }
 changeSpec() { write(this.specPath, this.specText.replace('E1: "file 1 holds its line"', 'E1: "file 1 holds its line and its date"')); }
-  weakenSpec() { write(this.specPath, this.specText.replace(/\nensures:\n  E1: "file 1 [^\n]*\n/, "\nensures:\n  E1: \"file 1 may hold its line\"\n  E2: \"file 1 exists\"\n").replace(/```contract\nac: AC-2[\s\S]*?```/, "")); }
+  weakenSpec() { write(this.specPath, this.specText.replace(/```contract\nac: AC-2[\s\S]*?```/, "")); }
   restoreSpec() { if (!this.specPath || fs.readFileSync(this.specPath, "utf8") === this.specText) return false; write(this.specPath, this.specText); }
   mergeWt(alias) {
     const repo = this.repos[alias];
@@ -302,7 +302,7 @@ changeSpec() { write(this.specPath, this.specText.replace('E1: "file 1 holds its
   moveIntegration() {
     const wt = this.mergeWt(this.aliases[0]);
     if (!wt) return false;
-    write(path.join(wt, "hotfix.txt"), "by hand\n"); git(wt, "add", "hotfix.txt"); git(wt, "commit", "-qm", "a commit by hand on the integration branch");
+    write(path.join(wt, "hotfix.txt"), `by hand ${(this.hand = (this.hand ?? 0) + 1)}\n`); git(wt, "add", "hotfix.txt"); git(wt, "commit", "-qm", "a commit by hand on the integration branch");
   }
   changeMergeEnvironment() {
     const wt = this.mergeWt(this.aliases[0]);

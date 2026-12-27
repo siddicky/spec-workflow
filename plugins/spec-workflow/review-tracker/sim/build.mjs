@@ -25,7 +25,7 @@ export async function simulate(scenario, { log = null, keep = false, maxCalls } 
       class: op.broken.length ? "invariant_broken" : op.crashes.length ? "crash" : op.outcome,
       waves: last?.wave ?? 0, calls: op.stats.calls, refused: op.stats.refused, repairs: w.repairs, unexplained: w.unexplained ?? [], restarts: w.restarted ?? 0,
       decisions: op.decisions, faults: w.faultLog, struck: struck(w),
-      refused_hints: op.refusedHints, crashes: op.crashes, broken: op.broken,
+      refused_hints: op.refusedHints, gaps: op.gaps ?? [], crashes: op.crashes, broken: op.broken,
       flaws_shipped: complete ? w.flawsShipped() : [],
       tasks: last?.tasks.map((t) => `${t.id} ${t.source} ${t.status}${t.resolution ? ` ${t.resolution.kind}` : ""}`) ?? [],
       edges, guards, ok: op.stats.ok, tried: op.stats.tried, coverage: [...op.coverage], transitions: [...op.transitions],
