@@ -299,11 +299,23 @@ test("P-8.2 a deadlock under the normal configuration alone is no catch", () => 
   assert.match(answer.detail, /^rule: a deadlock was reached/);
 });
 
-test("a deadlock before the witness is reached leaves the change open", () => {
+test("a change after which the model stops before the witness can be reached is caught by the witness", () => {
   const stuck = ruleChange("Budget.tla", "\\/ Done", "/\\ Done");
   const answer = judged(stuck, []);
-  assert.deepEqual([answer.outcome, answer.by], ["open", "witness"]);
-  assert.match(answer.detail, /deadlock/);
+  assert.deepEqual([answer.outcome, answer.by], ["caught", "witness"]);
+  assert.match(answer.detail, /^the witness is not reached in \d+ distinct states$/);
+});
+
+test("a deadlock that comes before a witness that is reached is no catch by the witness, whatever CHECK_DEADLOCK says", () => {
+  const change = ruleChange("Budget.tla", "Refill == /\\ left # Limit", "Refill == /\\ left = Limit");
+  const normal = fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8");
+  for (const dir of [modelDir, modelWith({ "Normal.cfg": `${normal}CHECK_DEADLOCK TRUE\n` })]) {
+    const checks = new Map();
+    const answer = judgeChange({ modelDir: dir, change, runs: [], view, onRun: ({ run, ending, detail }) => checks.set(run, [ending, detail]) });
+    assert.deepEqual(checks.get("rule"), ["deadlock", "a deadlock was reached"]);
+    assert.deepEqual(checks.get("witness"), ["expected", "the witness is reached"]);
+    assert.deepEqual([answer.outcome, answer.by], ["undecided", null]);
+  }
 });
 
 test("the original gives its known results, and not when one of them is another", () => {

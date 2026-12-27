@@ -36,6 +36,8 @@ const CONFIG_KEYWORDS = new Set([
   "SPECIFICATION", "INIT", "NEXT", "INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES", "CONSTANT", "CONSTANTS", "CONSTRAINT", "CONSTRAINTS",
   "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "SYMMETRY", "VIEW", "TYPE", "TYPE_CONSTRAINT", "ALIAS", "POSTCONDITION", "CHECK_DEADLOCK",
 ]);
+const CONFIG_KEYWORD = new RegExp(String.raw`(?<!\w)(${[...CONFIG_KEYWORDS].join("|")})(?!\w)`);
+const CONFIG_REPLACEMENT = /<-\s*(?:\[\s*\w+\s*\]\s*)?(\w+)/g;
 const CONFIG_GAP = /[ \t\n]*/y;
 const CONFIG_NAME = String.raw`(?![WS]F_)[A-Za-z_]\w*`;
 const CONFIG_STRING = String.raw`"[^"\\{}\n\uFFFD]*"`;
@@ -89,7 +91,8 @@ const TOOL_FAILURE = new RegExp([
 ].join("|"), "i");
 
 const wordsOf = (code) => new Set(code.match(WORD) ?? []);
-const namesOf = (code) => new Set(code.match(NAME) ?? []);
+/** The names in the `code` of a definition, without the words after a backslash and the fields that are read from a record. */
+export const namesOf = (code) => new Set(code.match(NAME) ?? []);
 
 /**
  * The source in two versions with every character in its old column: `text` without comments, `code` also without what is
@@ -305,6 +308,18 @@ function readConfig(cfg) {
     config.problems.push(`the configuration cannot be read: ${err.message}`);
   }
   return config;
+}
+
+/**
+ * The names whose definitions a configuration makes the checker read: those that a directive lists and those that replace a
+ * constant (`Name <- Definition`). A value that a constant gets is none, also when it is a model value with such a name.
+ */
+export function namesReadByConfig(cfg) {
+  const [, ...sections] = withoutComments(cfg).code.split(CONFIG_KEYWORD);
+  return sections.flatMap((text, n) => {
+    if (n % 2 === 0) return [];
+    return /^CONSTANTS?$/.test(sections[n - 1]) ? [...text.matchAll(CONFIG_REPLACEMENT)].map(([, name]) => name) : text.match(WORD) ?? [];
+  });
 }
 
 function initAndNext(model, config) {

@@ -483,6 +483,48 @@ test("P-9.3 the self-check fails when the normal configuration shows no action",
   assert.match(nothing.last.detail, /the model has no step/);
 });
 
+test("a model with more states than can be compared gives no answer, with their number, and the self-check fails", () => {
+  const ofGuard = { original: guard.modelDir, changed: guard.modelDir, view: guard.view };
+  const tooMany = /^the model has (\d+) states, more than the (\d+) that can be compared$/;
+  const refusedAt = (mostStates) => {
+    const answer = compareModels({ ...ofGuard, mostStates });
+    const [place, reason] = reasonOf(answer).split(" model: ");
+    assert.equal(answer.checkerFailed, false);
+    return [place, ...tooMany.exec(reason).slice(1).map(Number)];
+  };
+  withChecker(`'${realJava}' "$@"\ncode=$?\nrm ${GRAPH}; exit $code`, () => {
+    const [place, states, bound] = refusedAt(10);
+    assert.deepEqual([place, bound], ["Normal.cfg, original", 10]);
+    assert.ok(states > 10, String(states));
+    assert.deepEqual(refusedAt(states - 1), [place, states, states - 1]);
+    assert.match(reasonOf(compareModels({ ...ofGuard, mostStates: states })), /wrote no states/);
+
+    const { passed, last } = selfChecked({ view: guard.view, mostStates: 10 }, guard.modelDir);
+    assert.equal(passed, false);
+    assert.deepEqual([last.run, last.ending], ["Normal.cfg", "no answer"]);
+    assert.deepEqual(tooMany.exec(last.detail).slice(1).map(Number), [states, 10]);
+  });
+});
+
+test("the folder of a comparison is gone after an error", () => {
+  const temporary = fs.mkdtempSync(path.join(env.root, "temporary-"));
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = temporary;
+  let during;
+  try {
+    const compare = () => {
+      during = fs.readdirSync(temporary);
+      throw new Error("out of memory");
+    };
+    assert.throws(() => selfChecked({ view: guard.view, compare }, guard.modelDir), /^Error: out of memory$/);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  assert.match(during.join(), /^guard-mutate-\w+$/);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+});
+
 test("both folders are only read, nothing is left behind, and a symbolic link in one is refused before anything is written", () => {
   const linked = modelOf(TALLY);
   fs.symlinkSync("Rules.tla", path.join(linked, "GC_Compare.tla"));

@@ -6,10 +6,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { languageOf, mutationsOf } from "../../../review-tracker/server/mutation-rules.mjs";
-import { readModel } from "./replay-trace.mjs";
+import { namesOf, namesReadByConfig, readModel } from "./replay-trace.mjs";
 
 const WITNESS = "Witness";
-const WORD = /\w*[A-Za-z]\w*/g;
+/** The name of a field where a record or a set of records is written, as in `[left |-> 4]` and `[left : 0..4]`. */
+const RECORD_FIELD = /(?<=[[,]\s*)\w+(?=\s*(?:\|->|:(?![>:=])))/g;
 const RESULT_NAME = /^(\d{8}T\d{6}Z)-(\d{3,})\./;
 
 /** Every outcome that a change of a guard can have, and how the numbers of a result name it. */
@@ -22,7 +23,7 @@ const OUTCOME_NAMES = new Map([
   ["open", "open"],
 ]);
 
-const wordsOf = (text) => text.match(WORD) ?? [];
+const namesReadBy = ({ code }) => namesOf(code.replace(RECORD_FIELD, ""));
 
 export const mutationFolder = (specsDir, slug, id) => path.join(specsDir, `${slug}.mutation`, id);
 
@@ -34,7 +35,7 @@ function definitionsReadFrom(model, names) {
     const name = todo.pop();
     if (read.has(name) || name === WITNESS || !model.defs.has(name)) continue;
     read.add(name);
-    todo.push(...wordsOf(model.defs.get(name).code));
+    todo.push(...namesReadBy(model.defs.get(name)));
   }
   return read;
 }
@@ -42,9 +43,10 @@ function definitionsReadFrom(model, names) {
 /** The witness and the definitions that nothing else reads: no other definition, no configuration and not the view. */
 function definitionsOfWitness(model, modelDir, view) {
   if (!model.defs.has(WITNESS)) return [];
-  const ofWitness = definitionsReadFrom(model, wordsOf(model.defs.get(WITNESS).code));
+  const ofWitness = definitionsReadFrom(model, namesReadBy(model.defs.get(WITNESS)));
   const others = [...model.defs.keys()].filter((name) => !ofWitness.has(name));
-  const configured = fs.readdirSync(modelDir).filter((name) => name.endsWith(".cfg")).flatMap((name) => wordsOf(fs.readFileSync(path.join(modelDir, name), "utf8")));
+  const configured = fs.readdirSync(modelDir).filter((name) => name.endsWith(".cfg"))
+    .flatMap((name) => namesReadByConfig(fs.readFileSync(path.join(modelDir, name), "utf8")));
   const readByOthers = definitionsReadFrom(model, [...others, ...configured, ...view]);
   return [WITNESS, ...[...ofWitness].filter((name) => !readByOthers.has(name))].map((name) => model.defs.get(name));
 }

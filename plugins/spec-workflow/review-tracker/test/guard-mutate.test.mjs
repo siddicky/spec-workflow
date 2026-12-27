@@ -239,6 +239,21 @@ test("a command that is stopped ends the checker, removes its temporary folders 
   assert.deepEqual(pids.filter(isAlive), []);
 });
 
+test("a command that fails while changes are judged ends the others at once and removes its temporary folder", async () => {
+  const copy = copyGuard();
+  const before = snapshot(copy.repo);
+  const lines = everyChange(`if once asleep; then sleep 30; touch "$state/woken"; exit 1; fi
+until [ -d "$state/asleep" ]; do sleep 0.1; done
+place=$(dirname "$TMPDIR")
+once taken && { rm -rf "$place"; : > "$place"; }`);
+  const { exit, stdout } = await mutate(copy, { lines, options: ["--jobs", "2"] });
+  assert.equal(exit, 2, stdout);
+  assert.match(lastOf(stdout), /^no result: the run failed: /);
+  assert.equal(fs.existsSync(path.join(copy.state, "taken")), true);
+  assert.equal(fs.existsSync(path.join(copy.state, "woken")), false);
+  assertNothingLeft(copy, before);
+});
+
 test("P-8.5 a run in which nothing was caught ends with open and exit 1, and one in which all is caught with complete and exit 0", async () => {
   const caught = await mutate(copyGuard(), { lines: everyChange(VIOLATED), options: ["--jobs", "8"] });
   const uncaught = await uncaughtRun;
@@ -319,6 +334,38 @@ Witness == /\\ Both
   assert.deepEqual([...linesOf("Rules.tla", [...guard.view, "Often"])], [first, second, "Often == refills > 0"]);
   replaceIn(rules, second, "/\\ (refills # 9 \\/ Few)");
   assert.deepEqual([...linesOf("Rules.tla")], [first, "/\\ (refills # 9 \\/ Few)", "Few == refills < 3"]);
+});
+
+test("a comment, a string, the name of a field and a model value are no use of a definition that only the witness reads", () => {
+  const dir = path.join(env.root, "mentions");
+  fs.cpSync(modelDir, dir, { recursive: true });
+  replaceIn(path.join(dir, "Rules.tla"), "/\\ refills # 9", `/\\ refills # 9 \\* not Few
+                  /\\ [Few |-> "Few"].Few # "Often" (* Often *)
+                  /\\ [Few |-> 1, Often |-> 2] \\in [Few : {1}, Often : {2}]`);
+  replaceIn(path.join(dir, "Rules.tla"), "Witness == left = 0 /\\ refills > 0", "Few == refills < 3\nOften == refills > 0\nWitness == left = 0 /\\ Few /\\ Often");
+  const helpers = () => [...new Set(changesOf(dir, guard.view).map(({ before }) => before.trim()))].filter((line) => /^(?:Few|Often) ==/.test(line));
+  assert.deepEqual(helpers(), []);
+
+  const normal = path.join(dir, "Normal.cfg");
+  const given = read(normal);
+  const [few, often] = ["Few == refills < 3", "Often == refills > 0"];
+  for (const [added, expected] of [
+    ["CONSTANTS Few = Few Often = {Few, Often}", []],
+    ["CHECK_DEADLOCK FALSE \\* Few", []],
+    ["INVARIANT Few", [few]],
+    ["INVARIANTS NeverOverdrawn\n  Few\n  Often", [few, often]],
+    ["CONSTRAINT Few", [few]],
+    ["PROPERTY Often", [often]],
+    ["CONSTANT Limit <- Often", [often]],
+    ["CONSTANTS Limit <- [Budget] Few MaxRefills = Often", [few]],
+    ["CONSTANT Limit = Often INVARIANT Few", [few]],
+  ]) {
+    fs.writeFileSync(normal, `${given}${added}\n`);
+    assert.deepEqual(helpers(), expected, added);
+  }
+  fs.writeFileSync(normal, given);
+  fs.writeFileSync(path.join(dir, "Broken.Few.cfg"), "SPECIFICATION Often\n");
+  assert.deepEqual(helpers(), [often]);
 });
 
 test("a stored result never touches a file that is there and comes after every other one", () => {

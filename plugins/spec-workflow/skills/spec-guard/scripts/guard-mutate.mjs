@@ -257,5 +257,5 @@ async function main(argv) {
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF)) {
   if (process.argv[2] === JUDGE && process.send) serve();
-  else process.exitCode = await main(process.argv.slice(2));
+  else process.exit(await main(process.argv.slice(2)));
 }
