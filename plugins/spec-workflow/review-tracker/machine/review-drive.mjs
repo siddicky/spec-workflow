@@ -102,7 +102,7 @@ export class World {
     const problems = validateArgs(this.api.tools[name].schema, args);
     const rec = { tool: name, args };
     this.log.push(rec);
-    const before = this.run && this.cfg.observe !== false ? this.state() : null;
+    const before = this.run && name !== "create_run" && this.cfg.observe !== false ? this.state() : null;
     if (problems.length) { rec.refused = `invalid arguments for ${name}: ${problems.join("; ")}`; rec.schema = true; return { ok: false, message: rec.refused, schema: true }; }
     try {
       const out = this.api.tools[name].run(structuredClone(args));
@@ -474,12 +474,15 @@ export function trial(api, env, seed, { config } = {}) {
     for (let i = r.int(4); i > 0; i--) w.addIssue();
     w.create();
     wander(w, { steps: r.int(40), p: r.pick([0, 0.1, 0.3, 0.6]) });
-    const saved = snapFiles(w.base); const mem = structuredClone({ issues: w.issues, truth: w.truth, seq: w.seq }); const idx = fs.readFileSync(index);
+    const run = w.run; const saved = snapFiles(w.base); const mem = structuredClone({ issues: w.issues, truth: w.truth, seq: w.seq }); const idx = fs.readFileSync(index);
     const mark = w.log.length; const out = follow(w); out.log = w.log.slice(mark);
     out.cycle = w.state().cycle;
     if (!["OPEN", "N/A"].includes(out.end)) {
-      restoreFiles(w.base, saved); Object.assign(w, mem); fs.writeFileSync(index, idx);
-      out.solved = solve(w); out.solved.log = w.log.slice(mark + out.log.length);
+      // a run that ended at its cap goes on in a new run that carries its ledger
+      if (out.end === "cap" && w.cfg.mode !== "advisory") { w.create({ carry_from: w.run, cycle_cap: 6 }); const n = w.log.length; out.carried = follow(w); out.carried.log = w.log.slice(n); }
+      restoreFiles(w.base, saved); Object.assign(w, mem); fs.writeFileSync(index, idx); w.run = run;
+      const from = w.log.length;
+      out.solved = solve(w); out.solved.log = w.log.slice(from);
     }
     const guards = {}; for (const c of w.log) if (c.guard) guards[c.guard] = (guards[c.guard] ?? 0) + 1;
     return { seed, cfg, ...out, broken: w.broken, crashes: w.crashes, guards };

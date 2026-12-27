@@ -1,0 +1,9 @@
+name = "gateproof"
+defaultTargets = ["GateProof", "gate"]
+
+[[lean_lib]]
+name = "GateProof"
+
+[[lean_exe]]
+name = "gate"
+root = "Main"

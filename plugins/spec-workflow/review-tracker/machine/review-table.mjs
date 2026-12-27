@@ -83,7 +83,7 @@ export function gateClean(state) {
   if (voting.some((l) => !["returned", "dead"].includes(l.status)) || !voting.some((l) => l.status === "returned")) return false;
   if (G.reviewIssues(state).length) return false;
   const consensus = state.gate_rule === "consensus";
-  return G.defectViews(state).every((d) => !d.must_fix || d.dismissed || (d.disposition === "ADOPTED" && (!consensus || d.resolved)) || (state.cycle_scope === "variant" && d.root.variant_id !== state.current_variant));
+  return G.defectViews(state).every((d) => !d.must_fix || d.dismissed || (d.disposition === "ADOPTED" && (!consensus || d.resolved)) || (state.cycle_scope === "variant" && ![d.root, ...d.reports.filter((r) => r.live)].some((x) => x.variant_id === state.current_variant)));
 }
 
 // ---------- edges ----------
@@ -130,6 +130,7 @@ export const TRANSITIONS = [
   T("defect", "attest", ["fixed", "fix_rejected", "resolved"], "resolved", ATTESTS, ["review_fix_attested"]),
   T("defect", "attest", ["fixed", "fix_rejected", "resolved"], "fix_rejected", ATTESTS, ["review_fix_attested"]),
   T("defect", "attest", ["fix_rejected", "resolved"], "fixed", ATTESTS, [], { note: "with force: the same lane replaces its verdict of the cycle by one that is no verdict on the fix" }),
+  T("defect", "own_fix", ["resolved", "fix_rejected"], "fixed", ["assign_task"], [], { note: "a propose task makes the lane the author of a fix, so its own attestation stops counting", suspect: "proposing a fix for a defect already attested; another lane attests it again" }),
   T("defect", "accept", ["fixed", "fix_rejected", "resolved"], "resolved", ["accept_fix"], ["review_operator_ruling"]),
   T("defect", "absorbed", DEFECT, "merged", MERGE, ["review_merge_target"]),
   ...DEFECT.map((to) => T("defect", "absorb", DEFECT, to, MERGE, ["review_merge_target"], { note: "the state of the two defects' events in one order; a report neither answered nor later than its fix can never be hidden" })),
