@@ -11,7 +11,12 @@ const OUTCOMES = new Set([...JUDGED, "did not load"]);
 const ALWAYS_ALLOWED_TIMEOUTS = 2;
 const LINE_CUT = 2000;
 const LEAST_WORDS_OF_REASON = 4;
-const MARKS = /[*_`~\\\p{Cf}]/gu;
+const MARKS = /[*_`~\\\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const PLAIN_KINDS = new Set([
+  "text", "code_inline", "softbreak", "hardbreak",
+  ...["strong", "em", "s", "link"].flatMap((kind) => [`${kind}_open`, `${kind}_close`]),
+]);
+const LEFT_OPEN = /\]\(|\]\[|!\[|<[\p{L}/!?]/u;
 const REFERENCE_LABEL = /\]\[[^\]]*\]/g;
 const COMMENT_START = "<!--";
 const MD = new MarkdownIt({ html: true });
@@ -164,13 +169,21 @@ const bothLines = (row) => [
   ...(row.kind === "condition" ? ["   - New line: none, the old one is left out"] : fenced("New line", row.after)),
 ];
 
+const inlineTokens = (line) => MD.parseInline(line, {})[0].children;
+
+/**
+ * Whether `line` holds only forms whose text every reader sees: text, code spans, bold, italic and struck text, line breaks and
+ * links that are complete on it. Any other form, also one that is left open on the line, makes the whole line not plain.
+ */
+const isPlain = (line) => inlineTokens(line).every(({ type, content }) => PLAIN_KINDS.has(type) && !(type === "text" && LEFT_OPEN.test(content)));
+
 /**
  * The text a reader sees once the Markdown of `line` is shown: a link's text without its address, and nothing for an image, an
  * HTML tag, a comment (also one that a later line ends) or a mark.
  */
 function visibleText(line) {
   let shown = "";
-  for (const { type, content } of MD.parseInline(line, {})[0].children) {
+  for (const { type, content } of inlineTokens(line)) {
     if (type === "code_inline") shown += content;
     if (type === "html_inline" && /^<br\b/i.test(content)) shown += " ";
     if (type !== "text") continue;
@@ -188,7 +201,7 @@ const wordCount = (text) => text.split(/\s+/).filter(lettersOf).length;
 
 function hasReason({ answer, reason }) {
   if (!isText(reason) || isPlaceholder(reason)) return false;
-  return answer !== "EQUIVALENT" || wordCount(visibleText(reason)) >= LEAST_WORDS_OF_REASON;
+  return answer !== "EQUIVALENT" || (isPlain(reason) && wordCount(visibleText(reason)) >= LEAST_WORDS_OF_REASON);
 }
 
 const isConfirmation = (said) => said.answer === "EQUIVALENT" && hasReason(said);
@@ -223,7 +236,7 @@ export function claimsSection({ claims, unanswered = [] }) {
     "Look for an input for which the two behave differently: read the code and its callers, and do not take the reason on trust.",
     `For each of ${claims.map(({ n }) => n).join(", ")}, write one line before the ATTEST line, outside any code block or REPRO block:`,
     ...Object.entries(PLACEHOLDERS).map(([answer, placeholder]) => `- \`CLAIM <n>: ${answer} — <${placeholder}>\``),
-    "EQUIVALENT needs a reason of at least four words, in your own words and without angle brackets around it; anything less counts as no reason. HTML tags, comments and the address of a link do not count.",
+    "EQUIVALENT needs a reason of at least four words, in your own words and without angle brackets around it; anything less counts as no reason. Write it as plain text on that same line, with code in backticks where needed, and links only in the form `[text](address)`, whose address does not count. With an HTML tag or comment, an image or any other kind of link in it, the whole reason counts as none.",
     "A claim that is not EQUIVALENT, or that has no reason, means the task is not FIXED.",
     ...(unanswered.length ? [`Your previous attestation of this head left claim ${unanswered.join(", ")} without an answer: answer every claim this time.`] : []),
     "",
