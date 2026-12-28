@@ -3273,10 +3273,8 @@ export function registerImplTools(tools, H) {
   }
 
   const PUSH_MARK = "#push:";
-  function remoteAddress(repo, name) {
-    const mark = name.indexOf(PUSH_MARK);
-    return mark === -1 ? git(repo, ["ls-remote", "--get-url", name]) : name.slice(mark + PUSH_MARK.length);
-  }
+  const pushedTo = (name) => (name.includes(PUSH_MARK) ? name.slice(name.indexOf(PUSH_MARK) + PUSH_MARK.length) : null);
+  const addressRead = (repo, name) => git(repo, ["ls-remote", "--get-url", "--", pushedTo(name) ?? name]);
   const isLocalAddress = (address) => !address.includes("://") && !address.split("/")[0].includes(":");
   function isMissingForCertain(file) {
     try {
@@ -3292,13 +3290,16 @@ export function registerImplTools(tools, H) {
     const place = (path.isAbsolute(address) ? address : `${repo}/${address}`).replace(/\/+$/, "");
     return [`${place}/.git`, `${place}/HEAD`, `${place}.git`].every(isMissingForCertain);
   }
+  const isUnusable = (repo, name, address) => [address, pushedTo(name) ?? address].every((each) => cannotWork(repo, each));
   const unusableRemotes = (repo, refs) => Object.fromEntries(Object.keys(refs)
     .filter((name) => refs[name] === null)
-    .map((name) => [name, remoteAddress(repo, name)])
-    .filter(([, address]) => cannotWork(repo, address)));
-  function isStillUnusable(s, id, name) {
-    const repo = repoPath(s, id), address = remoteAddress(repo, name);
-    return repoOf(s, id).unusable_remotes?.[name] === address && cannotWork(repo, address);
+    .map((name) => [name, addressRead(repo, name)])
+    .filter(([name, address]) => isUnusable(repo, name, address)));
+  const lastReadings = (s, id) => s.remote_observed?.[id] ?? repoOf(s, id).remote_refs ?? {};
+  function isSkipped(s, id, name, reading) {
+    if (snapSha(lastReadings(s, id)[name]) !== null || snapSha(reading) !== null) return false;
+    const repo = repoPath(s, id), address = addressRead(repo, name);
+    return repoOf(s, id).unusable_remotes?.[name] === address && isUnusable(repo, name, address);
   }
   const unusableRows = (unusable, alias = null) => Object.entries(unusable ?? {}).map(([name, address]) =>
     `${alias ? `${alias}: ` : ""}${name.split(PUSH_MARK)[0]} ${name.includes(PUSH_MARK) ? "push" : "fetch"} address \`${address}\`: it could not be read when the build started, and this local path led to no repository then. A merge skips it only while that stays so`);
@@ -3373,14 +3374,14 @@ export function registerImplTools(tools, H) {
     migrateSnapshots(s);
     const tf = s.tracker_file;
     for (const id of repoIds(s)) {
-      const before = s.remote_observed[id] ?? repoOf(s, id).remote_refs ?? {};
+      const before = lastReadings(s, id);
       const raw = remoteRefs(repoPath(s, id));
       const after = snapRefs(tf, raw); // sidecars are written here, before the caller saves the tracker
       for (const remote of Object.keys({ ...before, ...after })) {
         const was = before[remote], now = after[remote];
         const wasSha = snapSha(was), nowSha = snapSha(now);
         if (wasSha === nowSha && nowSha !== null) continue;
-        if (wasSha === null && nowSha === null && isStillUnusable(s, id, remote)) continue;
+        if (isSkipped(s, id, remote, now)) continue;
         const unavailable = wasSha === null || nowSha === null;
         // the diff needs both sides' text; a side that cannot be had gives no diff, never a crash
         let changes = null, why = null;
@@ -3463,7 +3464,7 @@ export function registerImplTools(tools, H) {
   tools.resolve_remote_hold = {
     description: "Resolve attributable publication evidence and continue the same build. external_movement, verification_restored or acknowledged_publication retains the incident and evidence; never rewrites it as a clean remote check.",
     schema: { type: "object", required: ["run_id", "incident_id", "resolution", "evidence"], properties: { run_id: { type: "string" }, incident_id: { type: "string" }, resolution: { type: "string", enum: ["external_movement", "verification_restored", "acknowledged_publication"] }, evidence: { type: "string" } } },
-    run(params) {
+    async run(params) {
       const s = loadImpl(params.run_id); H.requireOpen(s);
       H.requireString(params.evidence, "attribution evidence");
       const incident = s.remote_incidents?.find((r) => r.id === params.incident_id);
@@ -3472,7 +3473,8 @@ export function registerImplTools(tools, H) {
       if (params.resolution === "verification_restored") {
         migrateSnapshots(s);
         const raw = remoteRefs(repoPath(s, incident.repo));
-        if (raw[incident.remote] == null || Object.keys(raw).some((name) => raw[name] === null && !isStillUnusable(s, incident.repo, name))) throw new ToolError("remote verification still unavailable");
+        const isUnavailable = (name) => raw[name] == null && !isSkipped(s, incident.repo, name, raw[name]);
+        if ([incident.remote, ...Object.keys(raw)].some(isUnavailable)) throw new ToolError("remote verification still unavailable");
         // compared by sha256: the incident's before is a compact ref (or, from an older server, the text itself)
         if (incident.before != null && snapSha(raw[incident.remote]) !== snapSha(incident.before)) throw new ToolError("remote refs differ from pre-outage evidence; resolve external_movement or acknowledged_publication with evidence");
         const snapshot = snapRefs(s.tracker_file, raw);

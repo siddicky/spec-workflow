@@ -119,9 +119,11 @@ const noPushBuild = once(async () => {
   fs.symlinkSync("no-push", place);
   const third = await mergeStep(run, 3);
   const [hold] = third.remote_holds;
+  const restore = () => (hold ? resolve(run, hold, "verification_restored").catch((err) => err) : null);
+  const whileLooping = await restore();
   fs.rmSync(place);
-  const restoring = hold ? await resolve(run, hold, "verification_restored").catch((err) => err) : null;
-  return { run, first, second, third, restoring, report: await reportOf(run) };
+  const onceMissing = await restore();
+  return { run, first, second, third, whileLooping, onceMissing, report: await reportOf(run) };
 });
 
 test("P-4.1 a push address that cannot work is named at the start and holds neither the first nor the second merge", async () => {
@@ -132,11 +134,16 @@ test("P-4.1 a push address that cannot work is named at the start and holds neit
 });
 
 test("P-4.1 the same path holds the merge once it leads through a symlink loop", async () => {
-  const { third, restoring } = await noPushBuild();
+  const { third } = await noPushBuild();
   const hold = assertHeld(third, pushName("no-push"));
   assert.equal(hold.before, null);
   assert.equal(hold.after, null);
-  assert.match(String(restoring?.message), /remote verification still unavailable/);
+});
+
+test("P-4.1 that hold is resolved as restored once the path is missing for certain again, and not before", async () => {
+  const { whileLooping, onceMissing } = await noPushBuild();
+  assert.match(String(whileLooping?.message), /remote verification still unavailable/);
+  assert.equal(onceMissing?.incident?.resolution.kind, "verification_restored", String(onceMissing));
 });
 
 test("P-4.1 local paths that lead nowhere are not watched, whatever their form", async () => {
@@ -188,6 +195,7 @@ for (const [content, fill] of [
     const removed = assertHeld(await mergeStep(run, 3), pushName("no-push"));
     assert.notEqual(removed.before, null);
     assert.equal(removed.after, null);
+    await assert.rejects(() => resolve(run, removed, "verification_restored"), /remote refs differ from pre-outage evidence/);
   });
 }
 
@@ -254,6 +262,69 @@ test("P-4.3 a hold for the fetch repository is resolved as restored beside an ad
   const { incident } = await resolve(run, hold, "verification_restored");
   assert.equal(incident.resolution.kind, "verification_restored");
   assert.deepEqual((await mergeStep(run, 2)).remote_holds, []);
+});
+
+test("P-4.3 the fetch repository is not resolved as restored while a push address that was read last has vanished", async () => {
+  const run = await buildWith(["no-push"], { steps: 3 });
+  assertUnwatched(await mergeStep(run, 1));
+  const place = path.join(run.repo, "no-push");
+  makeBare(place);
+  fs.renameSync(run.fetchRepo, `${run.fetchRepo}.away`);
+  const outage = await mergeStep(run, 2);
+  const names = ["origin", pushName("no-push")];
+  assert.deepEqual(heldNames(outage), names);
+  const [fetchHold, pushHold] = names.map((name) => outage.remote_holds.find((hold) => hold.remote === name));
+  await resolve(run, pushHold, "acknowledged_publication");
+  fs.rmSync(place, { recursive: true });
+  fs.renameSync(`${run.fetchRepo}.away`, run.fetchRepo);
+  await assert.rejects(() => resolve(run, fetchHold, "verification_restored"), /remote verification still unavailable/);
+  await resolve(run, fetchHold, "acknowledged_publication");
+  const vanished = (await mergeStep(run, 3)).remote_holds.find((hold) => hold.remote === pushName("no-push"));
+  assert.notEqual(vanished?.before ?? null, null);
+  assert.equal(vanished.after, null);
+});
+
+test("P-4.3 a hold for a remote that is no longer configured is not resolved as restored", async () => {
+  const run = await buildWith([]);
+  fs.renameSync(run.fetchRepo, `${run.fetchRepo}.away`);
+  const hold = assertHeld(await mergeStep(run, 1), "origin");
+  git(run.repo, "remote", "remove", "origin");
+  await assert.rejects(() => resolve(run, hold, "verification_restored"), /remote verification still unavailable/);
+});
+
+for (const [title, configure, pushed] of [
+  ["an insteadOf rule turns into ssh", (repo) => {
+    git(repo, "config", "url.mirrors/.insteadOf", "short/");
+    git(repo, "config", "url.ssh://127.0.0.1:1/.insteadOf", "mirrors/");
+    git(repo, "config", "remote.origin.pushurl", "short/repo");
+  }, "mirrors/repo"],
+  ["is the name of a remote on ssh", (repo) => {
+    git(repo, "config", "remote.mirror.url", "ssh://127.0.0.1:1/x");
+    git(repo, "config", "remote.origin.pushurl", "mirror");
+  }, "mirror"],
+  ["is on ssh and that an insteadOf rule turns into a missing path for the reading alone", (repo) => {
+    git(repo, "config", "url.ssh://127.0.0.1:1/.insteadOf", "short/");
+    git(repo, "config", "url.missing/.insteadOf", "ssh://127.0.0.1:1/");
+    git(repo, "config", "remote.origin.pushurl", "short/repo");
+  }, "ssh://127.0.0.1:1/repo"],
+]) {
+  test(`P-4.3 a push address that ${title} holds the first merge`, async () => {
+    const run = await buildWith([], { prepare: configure });
+    assert.deepEqual(addressWarnings(run), []);
+    const held = (await mergeStep(run, 1)).remote_holds.find((hold) => hold.remote === pushName(pushed));
+    assert.equal(held?.classification, UNREADABLE);
+    assert.equal(sectionLines(await reportOf(run)), null);
+  });
+}
+
+test("P-4.1 a push address that an insteadOf rule turns into another missing path is named as git reads it", async () => {
+  const run = await buildWith([], { prepare: (repo) => {
+    git(repo, "config", "url.mirrors/.insteadOf", "short/");
+    git(repo, "config", "url.missing/.insteadOf", "mirrors/");
+    git(repo, "config", "remote.origin.pushurl", "short/repo");
+  } });
+  assert.deepEqual(addressWarnings(run), [`remote not watched: ${rowOf("push", "missing/repo")}`]);
+  assertUnwatched(await mergeStep(run, 1));
 });
 
 test("P-4.3 a build that recorded no such addresses at its start holds the merge as before", async () => {
