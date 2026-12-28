@@ -15,8 +15,11 @@ import {
   write,
 } from "./helpers/realign.mjs";
 
-const env = setupTestEnv("rt-structured-receipt-");
-after(env.cleanup);
+// Node reads NODE_TEST_CONTEXT when a file registers its first hook or test, and setupTestEnv deletes it.
+// The hook comes first, or `node --test` reports none of this file's tests.
+let env;
+after(() => env.cleanup());
+env = setupTestEnv("rt-structured-receipt-");
 
 const { tools } = await import("../server/review-tracker.mjs");
 const { synthesizeCheckArgv } = await import("../server/runtime-proof-batch.mjs");
