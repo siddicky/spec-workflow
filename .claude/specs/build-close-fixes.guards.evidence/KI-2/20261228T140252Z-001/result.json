@@ -1,0 +1,248 @@
+{
+  "schema_version": 1,
+  "entry": "KI-2",
+  "slug": "build-close-fixes",
+  "attempt": "20261228T140252Z-001",
+  "date": "2026-12-28",
+  "outcome": "failed",
+  "reason": "P-2.1: VIOLATED",
+  "fix_slug": "build-close-fixes-ki-2",
+  "bound_by": "commit",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow-close-fixes-build/.spec-ralph/worktrees/_merge",
+      "build_head": "3ef722993dc2f9cb53c0901dc8dc593bf14e5038",
+      "head": "d1ecabf481c1fb89e923fae43f7ef6a94b12094d",
+      "specs_changes": [
+        ".claude/specs/build-close-fixes.guards/KI-2/Broken.cfg",
+        ".claude/specs/build-close-fixes.guards/KI-2/Coverage.json",
+        ".claude/specs/build-close-fixes.guards/KI-2/EarlierFlag.tla",
+        ".claude/specs/build-close-fixes.guards/KI-2/Normal.cfg",
+        ".claude/specs/build-close-fixes.guards/KI-2/Property.md",
+        ".claude/specs/build-close-fixes.guards/KI-2/Review.md",
+        ".claude/specs/build-close-fixes.guards/KI-2/Rules.tla"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Broken.cfg",
+      "sha256": "a0e2efbc26f8615d434ef11655db1e0ce7dc0db3012b5b01d37bc067e5fce32b"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "cd7d60cefa377ab033ab290966f7f15bc6d6a87744f7e26b015347b5def2ebb4"
+    },
+    {
+      "path": "EarlierFlag.tla",
+      "sha256": "2e1a2581a886470e07cabf04639ce08f0e7881ac1257715d6ce8402ca5cebf3a"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "405fd8deb429749b986f93b1fa0bcb57bc563851f29bcd4a128f82fe8a22a9e2"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "2fc8306815d91e5bca76bf4875e7660a20db06257f1afac657c6c97a53728352"
+    },
+    {
+      "path": "Review.md",
+      "sha256": "8a767a6986c53e0c245ef0ad46ea1ced56e0eee00c3b96c1a7e4cd72d5d1bb64"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "c20b5beb3855484c5a2665de9e44cd81c34ae92f7c5452411004fe9f837c06e3"
+    }
+  ],
+  "model_digest": "2affac7a4045a1cbd1ccdd77b61389be6656a3392eefb0ea8b47712cc348f6d7",
+  "configs": {
+    "Broken.cfg": "a0e2efbc26f8615d434ef11655db1e0ce7dc0db3012b5b01d37bc067e5fce32b",
+    "Normal.cfg": "405fd8deb429749b986f93b1fa0bcb57bc563851f29bcd4a128f82fe8a22a9e2"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "3ef722993dc2f9cb53c0901dc8dc593bf14e5038",
+        "head": "d1ecabf481c1fb89e923fae43f7ef6a94b12094d"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "EARLIER_OK_RE",
+        "synced_sha256": "6a30f15370ec1bc6cf6e7eccb836fdf2e58e186a5a7dbf4b549bd3cf0033fa82",
+        "head_sha256": "6a30f15370ec1bc6cf6e7eccb836fdf2e58e186a5a7dbf4b549bd3cf0033fa82",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1931,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "earlierOksInCodeSpans",
+        "synced_sha256": "4c9b7eb136c8f7b2961854010c0d404a412f88a89ccbeb2cff95ccde1954f3b4",
+        "head_sha256": "4c9b7eb136c8f7b2961854010c0d404a412f88a89ccbeb2cff95ccde1954f3b4",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1936,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "readEarlierAnswers",
+        "synced_sha256": "b5b80924e968b7ec291ea2bfaf270f2a1b79c4b1a25325b2215488d0e7aa0b9f",
+        "head_sha256": "b5b80924e968b7ec291ea2bfaf270f2a1b79c4b1a25325b2215488d0e7aa0b9f",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1944,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "reviewOfLastIteration",
+        "synced_sha256": "9fdcbb58b2fc11a955baa39cb1dd7e8b4cdbd46202216f9471b5b17a40ff785c",
+        "head_sha256": "9fdcbb58b2fc11a955baa39cb1dd7e8b4cdbd46202216f9471b5b17a40ff785c",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 3630,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "clearedByLaterReview",
+        "synced_sha256": "8d6fc92a85f106b3e8014cf8ac3170e835942f36111ad3181dafd9cafb810d3f",
+        "head_sha256": "8d6fc92a85f106b3e8014cf8ac3170e835942f36111ad3181dafd9cafb810d3f",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 3638,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "openTestFlags",
+        "synced_sha256": "4cdf0c107a8e2ba8507ec44e03ffe0c33074937da4c50407cddc4d1c96ff87bc",
+        "head_sha256": "4cdf0c107a8e2ba8507ec44e03ffe0c33074937da4c50407cddc4d1c96ff87bc",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 3647,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "earlierFlagsToAsk",
+        "synced_sha256": "78efade3597533c263c2e6c49cbf2d9500195e8200c4ee8945c5aee9f0179095",
+        "head_sha256": "78efade3597533c263c2e6c49cbf2d9500195e8200c4ee8945c5aee9f0179095",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9151,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest reads the answers",
+        "synced_sha256": "e9a6d52619b085ee4cdfa686d0a50aaccfc0b400e9fb919e521334a33894ca2c",
+        "head_sha256": "e9a6d52619b085ee4cdfa686d0a50aaccfc0b400e9fb919e521334a33894ca2c",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9494,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest stores the answers",
+        "synced_sha256": "217c4a949b3881f83391ae08a5178ee97b0f539e53e595ef78a9cb975a08e672",
+        "head_sha256": "217c4a949b3881f83391ae08a5178ee97b0f539e53e595ef78a9cb975a08e672",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9648,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "model_and_code": {
+    "state": "not compared",
+    "text": "model not compared with the code"
+  },
+  "mutation": {
+    "state": "not run",
+    "text": "not run"
+  },
+  "checker": {
+    "mode": "local",
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "pinned": true,
+    "tla2tools": "1.7.4",
+    "runtime": "openjdk version \"27.0.1.1\" 2026-11-17"
+  },
+  "property": {
+    "sha256": "2fc8306815d91e5bca76bf4875e7660a20db06257f1afac657c6c97a53728352",
+    "sentence": "An earlier test flag is never cleared unless a later review itself answered OK.",
+    "rules": [
+      {
+        "name": "NoClearWithoutOwnOk",
+        "definition": "NoClearWithoutOwnOk == Cleared => \\E l \\in Lanes : lane[l] = \"landed\" /\\ own[l] = \"OK\"",
+        "definition_sha256": "c98b77cc216578e89a7b7549c9d899a22a8e8f91fcb4b2de298a2a9f2b3d6b43",
+        "full_definition_sha256": "c20b5beb3855484c5a2665de9e44cd81c34ae92f7c5452411004fe9f837c06e3",
+        "full_definition_covers": "file"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoClearWithoutOwnOk: NoClearWithoutOwnOk == Cleared => \\E l \\in Lanes : lane[l] = \"landed\" /\\ own[l] = \"OK\""
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "MaxReviews = 2",
+    "QuotesIgnored = \"span_fence\""
+  ],
+  "bounds_without_comments": true,
+  "negative_controls": [],
+  "witness": null,
+  "review": {
+    "status": "valid",
+    "steps": 3,
+    "rows": [
+      {
+        "step": 1,
+        "action": "Ask",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 9158,
+        "verdict": "Real bug",
+        "note": "A later lane changes the flagged file, so its review is asked about the open flag."
+      },
+      {
+        "step": 2,
+        "action": "Review",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 1938,
+        "verdict": "Real bug",
+        "note": "The review gives no answer of its own and quotes an OK line in a code span over several lines inside an image description. Only the code spans outside image descriptions are looked at, so the quoted line is stored as the answer OK. The real parser gave the same answer for such a review on 2026-12-28."
+      },
+      {
+        "step": 3,
+        "action": "Land",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "line": 3645,
+        "verdict": "Real bug",
+        "note": "The lane lands, the stored OK is the newest answer, and the flag is cleared: it holds no clause any more."
+      }
+    ],
+    "real_bug": 3,
+    "unverified": 0,
+    "model_artifact": 0,
+    "not_modeled": "the operator's accept_test_flags, a lane that landed only through a conflict lane (KI-5), a stray backtick (KI-4), an OK line behind the ATTEST line, a flag that the task's own review answered.",
+    "bounds": "one flag, up to two later reviews of one lane or of two, any answer, a quote in a code span, a fence, an image description or nowhere, one or two waves."
+  },
+  "trace": "State 1: [Init] quote = <<\"none\", \"none\">> /\\ own = <<\"NONE\", \"NONE\">> /\\ stored = <<\"NONE\", \"NONE\">> /\\ asked = 0 /\\ waves = 0 /\\ lane = <<\"idle\", \"idle\">> ...\nState 2: [Ask] asked = 1 /\\ lane = <<\"asked\", \"idle\">>\nState 3: [Review] quote = <<\"image\", \"none\">> /\\ stored = <<\"OK\", \"NONE\">> /\\ lane = <<\"reviewed\", \"idle\">>\nState 4: [Land] waves = 1 /\\ lane = <<\"landed\", \"idle\">> /\\ wave = <<1, 0>>",
+  "runner": {
+    "status": 1,
+    "signal": null
+  },
+  "evidence_runs": [
+    "normal"
+  ]
+}

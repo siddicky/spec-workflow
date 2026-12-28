@@ -1,0 +1,53 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 68 and seed -884531301281978276 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 2787] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.MCgSeh/run1/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.MCgSeh/run1/EarlierFlag.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module EarlierFlag
+Semantic processing of module Rules
+Starting... (2026-12-28 07:02:53)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-28 07:02:53.
+Error: Invariant NoClearWithoutOwnOk is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ quote = <<"none", "none">>
+/\ own = <<"NONE", "NONE">>
+/\ stored = <<"NONE", "NONE">>
+/\ asked = 0
+/\ waves = 0
+/\ lane = <<"idle", "idle">>
+/\ wave = <<0, 0>>
+
+State 2: <Ask line 49, col 11 to line 54, col 58 of module EarlierFlag>
+/\ quote = <<"none", "none">>
+/\ own = <<"NONE", "NONE">>
+/\ stored = <<"NONE", "NONE">>
+/\ asked = 1
+/\ waves = 0
+/\ lane = <<"asked", "idle">>
+/\ wave = <<0, 0>>
+
+State 3: <Review line 58, col 20 to line 63, col 54 of module EarlierFlag>
+/\ quote = <<"image", "none">>
+/\ own = <<"NONE", "NONE">>
+/\ stored = <<"OK", "NONE">>
+/\ asked = 1
+/\ waves = 0
+/\ lane = <<"reviewed", "idle">>
+/\ wave = <<0, 0>>
+
+State 4: <Land line 77, col 12 to line 82, col 53 of module EarlierFlag>
+/\ quote = <<"image", "none">>
+/\ own = <<"NONE", "NONE">>
+/\ stored = <<"OK", "NONE">>
+/\ asked = 1
+/\ waves = 1
+/\ lane = <<"landed", "idle">>
+/\ wave = <<1, 0>>
+
+89 states generated, 65 distinct states found, 48 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 4 (minimum is 1, the maximum 24 and the 95th percentile is 24).
+Finished in 00s at (2026-12-28 07:02:53)

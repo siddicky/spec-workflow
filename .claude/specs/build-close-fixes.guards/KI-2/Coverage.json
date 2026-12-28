@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "repos": {
+    "repo": {
+      "synced": "3ef722993dc2f9cb53c0901dc8dc593bf14e5038"
+    }
+  },
+  "items": [
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "EARLIER_OK_RE",
+      "definition": "^const EARLIER_OK_RE = /\\^EARLIER T-\\\\d\\+\\\\/L-\\\\d\\+\\\\/J-\\\\d\\+: OK\\(\\?:\\\\s\\*\\[—–\\]\\|\\\\s\\+-\\+\\)\\\\s\\+\\(\\\\S\\.\\*\\)\\$/;$",
+      "lines": [
+        1931,
+        1931
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "earlierOksInCodeSpans",
+      "definition": "^function earlierOksInCodeSpans\\(text\\) \\{$",
+      "lines": [
+        1936,
+        1940
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "readEarlierAnswers",
+      "definition": "^function readEarlierAnswers\\(\\{ text, verdictAt, asked \\}\\) \\{$",
+      "lines": [
+        1944,
+        1957
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "reviewOfLastIteration",
+      "definition": "^    const reviewOfLastIteration = \\(lane\\) => \\{$",
+      "lines": [
+        3630,
+        3636
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "clearedByLaterReview",
+      "definition": "^    const clearedByLaterReview = \\(s, flag\\) => \\{$",
+      "lines": [
+        3638,
+        3646
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "openTestFlags",
+      "definition": "^    const openTestFlags = \\(s, task\\) => \\{$",
+      "lines": [
+        3647,
+        3672
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "earlierFlagsToAsk",
+      "definition": "^  const earlierFlagsToAsk = \\(s, lane, attestBase\\) => \\{$",
+      "lines": [
+        9151,
+        9162
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest reads the answers",
+      "definition": "^      const earlierFlags = readEarlierAnswers\\(\\{ text, verdictAt, asked: lane\\.attest\\.earlier_flags \\?\\? \\[\\] \\}\\);$",
+      "lines": [
+        9494,
+        9494
+      ]
+    },
+    {
+      "repo": "repo",
+      "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "symbol": "record_lane_attest stores the answers",
+      "definition": "^        \\.\\.\\.\\(earlierFlags\\.length \\? \\{ earlier_flags: earlierFlags \\} : \\{\\}\\),$",
+      "lines": [
+        9648,
+        9648
+      ]
+    }
+  ],
+  "writers": [
+    {
+      "repo": "repo",
+      "pattern": "earlier_flags: earlierFlags\\b",
+      "label": "the stored answers to earlier flags"
+    }
+  ]
+}
