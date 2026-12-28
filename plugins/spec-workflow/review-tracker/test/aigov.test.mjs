@@ -6,6 +6,8 @@ import path from "node:path";
 import { setupTestEnv } from "./helpers/env.mjs";
 import { makeRepo, claimsOf, execRules, createNewRulesBuild, installFakeDocker, drivers, write, read, git, refused } from "./helpers/realign.mjs";
 import { startFakeAigov, envFor, stateFor, commitOf, KEY } from "./helpers/aigov.mjs";
+import { keyPair, ON } from "./helpers/aigov-attest.mjs";
+import { attestedRun } from "../server/attested-runner.mjs";
 import * as AG from "../server/aigov.mjs";
 
 const env = setupTestEnv("rt-aigov-");
@@ -14,7 +16,7 @@ const D = drivers(tools);
 installFakeDocker(env.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(claimsOf({ steps: 1 })) });
 
 let fake;
-const AIGOV_VARS = ["REVIEW_TRACKER_AIGOV", "REVIEW_TRACKER_AIGOV_URL", "REVIEW_TRACKER_AIGOV_API_KEY", "REVIEW_TRACKER_AIGOV_TIMEOUT_MS", "REVIEW_TRACKER_AIGOV_REVIEWER"];
+const AIGOV_VARS = ["REVIEW_TRACKER_AIGOV", "REVIEW_TRACKER_AIGOV_URL", "REVIEW_TRACKER_AIGOV_API_KEY", "REVIEW_TRACKER_AIGOV_TIMEOUT_MS", "REVIEW_TRACKER_AIGOV_REVIEWER", ...Object.keys(ON), "REVIEW_TRACKER_AIGOV_ATTEST_PUBLIC_KEY", "REVIEW_TRACKER_AIGOV_ATTEST_DIR", "REVIEW_TRACKER_AIGOV_TEST_COMMAND", "REVIEW_TRACKER_AIGOV_TARGET_BRANCH"];
 const saved = Object.fromEntries(AIGOV_VARS.map((k) => [k, process.env[k]]));
 before(async () => {
   for (const k of AIGOV_VARS) delete process.env[k];
@@ -185,5 +187,35 @@ describe("aigov through the tracker", () => {
     const answer = await AG.askPromotion(s, { taskId: "T-1", commit: tip, laneId: lane.id });
     assert.equal(answer.allowed, false);
     assert.match(answer.refusal, /evaluation_reported/);
+  });
+
+  test("enforce, attested and current base required: a signed run of the lane's head merges; a moved target does not", async () => {
+    const keys = keyPair(env.root, "attest");
+    const dir = path.join(env.root, "receipts");
+    const command = "test -f src/f1.txt";
+    const settings = { ...ON, REVIEW_TRACKER_AIGOV_ATTEST_PUBLIC_KEY: keys.pub, REVIEW_TRACKER_AIGOV_ATTEST_DIR: dir, REVIEW_TRACKER_AIGOV_TEST_COMMAND: command };
+    Object.assign(process.env, settings);
+    try {
+      const { repo, run } = await build("ag-attested", "enforce");
+      await attested(run);
+      const state = read(run.state_file);
+      const [lane] = state.lanes;
+      assert.deepEqual(state.aigov.require, { attested: true, base: true });
+      assert.match(await refused(D.call("assign_wave_merge", { run_id: run.run_id })), /no readable attested receipt/);
+      await attestedRun({ repo, commit: lane.last_head_sha, command, runId: run.run_id, taskId: "T-1", keyFile: keys.key, outDir: dir });
+
+      const target = state.integration_branch;
+      const was = git(repo, "rev-parse", target);
+      git(repo, "update-ref", `refs/heads/${target}`, git(repo, "commit-tree", "-p", was, "-m", "moved", `${was}^{tree}`));
+      assert.match(await refused(D.call("assign_wave_merge", { run_id: run.run_id })), /target branch .* moved/);
+      git(repo, "update-ref", `refs/heads/${target}`, was);
+
+      const assigned = await D.call("assign_wave_merge", { run_id: run.run_id });
+      assert.ok(assigned.command);
+      const gate = read(run.state_file).aigov.gates.at(-1);
+      assert.equal(gate.summary.verdict, "VALID", JSON.stringify(gate));
+    } finally {
+      for (const k of Object.keys(settings)) delete process.env[k];
+    }
   });
 });

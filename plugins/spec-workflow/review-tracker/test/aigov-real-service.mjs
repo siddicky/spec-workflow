@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { startAigov } from "./helpers/aigov-service.mjs";
 import { stateFor, commitOf } from "./helpers/aigov.mjs";
+import { makeFixture, git, ON } from "./helpers/aigov-attest.mjs";
 import * as AG from "../server/aigov.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-aigov-real-"));
@@ -49,6 +50,32 @@ test("KNOWN GAP: a receipt that says B while the tests ran on A is accepted", as
   const answer = await ask(s, commitOf("b"), "lying receipt");
   assert.equal(answer.allowed, true);
   assert.equal(answer.summary.verdict, "VALID");
+});
+
+test("attested receipts and current base required: honest is VALID, a relabelled receipt and a moved target are refused", async () => {
+  const f = makeFixture(fs.mkdtempSync(path.join(dir, "attest-")));
+  const env = { ...service.env, ...f.settings, ...ON };
+  const gate = (runId, commit, e = env) => AG.askPromotion(f.state(runId, commit, e), { taskId: "T-1", commit, laneId: "L-1" }, e);
+  // the receipt arrives after the review was reported: the evaluation is withheld, then sent
+  const early = f.state("i-attested", f.a, env);
+  const before = await AG.askPromotion(early, { taskId: "T-1", commit: f.a, laneId: "L-1" }, env);
+  assert.equal(before.allowed, false);
+  assert.equal(f.attest(f.a, { runId: "i-attested" }).status, 0);
+  const honest = await AG.askPromotion(early, { taskId: "T-1", commit: f.a, laneId: "L-1" }, env);
+  assert.equal(honest.summary?.verdict, "VALID", JSON.stringify(honest));
+  assert.equal(honest.allowed, true);
+
+  const made = f.attest(f.a, { runId: "i-relabelled" });
+  fs.copyFileSync(made.file, path.join(f.receipts, `i-relabelled.T-1.${f.b}.json`));
+  const relabelled = await gate("i-relabelled", f.b);
+  assert.match(relabelled.refusal, /something else/);
+  assert.equal((await gate("i-relabelled-off", f.b, service.env)).summary.verdict, "VALID", "off: AIGov believes the tracker");
+
+  assert.equal(f.attest(f.a, { runId: "i-moved" }).status, 0);
+  const s = f.state("i-moved", f.a, env);
+  git(f.repo, "checkout", "-q", "integ");
+  f.commit("moved", { other: "x\n" });
+  assert.match((await AG.askPromotion(s, { taskId: "T-1", commit: f.a, laneId: "L-1" }, env)).refusal, /moved/);
 });
 
 test("a failed receipt: refused", async () => {

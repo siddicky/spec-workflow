@@ -15,6 +15,19 @@ In the tracker server's environment:
 | `REVIEW_TRACKER_AIGOV_TIMEOUT_MS` | default 10000 |
 | `REVIEW_TRACKER_AIGOV_REVIEWER` | a truthful label for the attester, when it is a script |
 
+Two further requirements, both off by default (`1` turns one on; anything but `0`, `1` or empty is an error). They act only
+in `observe` or `enforce`, and only `enforce` blocks. A run created with one keeps it; the environment can add one later,
+never remove it.
+
+| Variable | Meaning |
+|---|---|
+| `REVIEW_TRACKER_AIGOV_REQUIRE_ATTESTED` | a passed evaluation is reported, and the merge allowed, only with a signed receipt for that run, task, commit and tree, for the configured command, with exit 0 |
+| `REVIEW_TRACKER_AIGOV_ATTEST_PUBLIC_KEY` | ed25519 public key (PEM file); unset refuses |
+| `REVIEW_TRACKER_AIGOV_ATTEST_DIR` | folder of receipts; unset refuses |
+| `REVIEW_TRACKER_AIGOV_TEST_COMMAND` | the one command a receipt must have run, byte for byte; unset refuses |
+| `REVIEW_TRACKER_AIGOV_REQUIRE_CURRENT_BASE` | the target branch must be where the tests and review saw it, and contained in the commit; unreadable or not noted refuses |
+| `REVIEW_TRACKER_AIGOV_TARGET_BRANCH` | the target: a branch name or `refs/...`; default the run's integration branch |
+
 `create_impl_run` also takes `aigov: off|observe|enforce`. The stricter of the two wins, and the mode is fixed when the
 run is created (stored as `aigov` in `tracker.json`; an off run has no such key).
 
@@ -35,6 +48,44 @@ Events come from saved tracker state with fixed times and ids, so a retry is a d
 send is sent with the next report. A failed report never fails a tracker call. In `enforce` mode the merge runner is
 given the commit that was asked about, not the branch name. AIGov's answers are kept in `aigov.gates` in the state (and so
 in experiment captures).
+
+## Attested receipts and the target branch
+
+`server/attested-runner.mjs` fetches one full commit id into a new temporary folder, runs the command there with only
+`PATH`, a fresh `HOME` and `TMPDIR`, and `LANG`, and signs run, task, commit, tree, command digest, exit code and times.
+
+```bash
+openssl genpkey -algorithm ed25519 -out ~/attest.pem && openssl pkey -in ~/attest.pem -pubout -out ~/attest.pub.pem
+node server/attested-runner.mjs --repo <repo> --commit <full id> --command "$REVIEW_TRACKER_AIGOV_TEST_COMMAND" \
+  --run <run id> --task <task id> --key ~/attest.pem --out "$REVIEW_TRACKER_AIGOV_ATTEST_DIR"
+```
+
+Nothing starts the runner for you: run it for each lane's head before `assign_wave_merge`. The tracker verifies the
+signature with the public key and takes the tree from git, not from the receipt.
+
+With the requirements on (and `enforce`), each of these is refused, and each is accepted with them off
+(`test/aigov-attest.test.mjs`): a receipt for commit A relabelled B; an edited exit code; a receipt signed by another key;
+a receipt replayed for another task or run, or made with another command; tests that pass only in a dirty tree; a target
+branch moved after approval.
+
+**What this does not stop.**
+
+- **There is no isolation.** The runner and the code it tests run as the same OS user. Any process of that user that can
+  read the private key can sign any receipt, including the tested commit's own code. Leaving the key out of the test's
+  environment only stops it being handed over. To get more, run the runner as another user or on another machine, with a
+  key and a receipt folder the harness and the tested code cannot write; this code does not do that for you.
+- The same user can also change the server's environment at its next start, the public key file, the runner, this code,
+  git's objects, or `tracker.json` (which holds the noted target commits and the repository's path).
+- The command comes from the operator, but the tests it runs come from the commit. A commit that weakens its tests passes.
+- The receipt says nothing about the machine: tools, installed packages, services, network. The checkout has no
+  dependencies or submodules; the command has to set them up. Receipts do not expire.
+- The review is not attested: the gate still believes the harness about who reviewed what and with what verdict.
+- The target check reads the local ref at the moment of the gate. It does not fetch, so a remote branch that moved is
+  unseen, and a move between the gate and the merge (or by another lane of the same wave) is not caught.
+- The target commit is noted when the tracker records a result, not when the tests ran; that the commit contains the
+  target's tip is what covers the gap. A requirement added to a run already going notes earlier rows at the next report.
+- With the default target, a retry after a partly merged wave finds the integration branch moved and refuses the
+  remaining lanes; run them again.
 
 ## The build in `evidence/`
 
@@ -61,6 +112,7 @@ export AIGOV_AUDIT_BIN=/tmp/aigov-core/rust/target/release/aigov_audit AIGOV_POL
 node study/integration/run-e2e.mjs
 cd plugins/spec-workflow/review-tracker
 node --test test/aigov.test.mjs                 # fake service, plus the real tracker, lane-iter and merge
+node --test test/aigov-attest.test.mjs          # the attacks, with the real runner and a real repository
 node --test test/aigov-real-service.mjs         # the adapter against the real binary
 ```
 
@@ -70,7 +122,8 @@ lane receipts, the merge manifest and the stale attempt.
 
 ## Test results (2026-12-28, Node 22.24)
 
-- `test/aigov.test.mjs`: 12 of 12 pass. `test/aigov-real-service.mjs`: 10 of 10 pass.
+- `test/aigov.test.mjs`: 13 of 13 pass. `test/aigov-attest.test.mjs`: 11 of 11. `test/aigov-real-service.mjs`: 11 of 11.
+- The build in `evidence/` was made before the two requirements existed and ran without them.
 - The 42 existing test files that drive the touched tools: 37 pass, 5 fail. The same 5 files fail with the same 152
   failing test names on a clean clone of HEAD: `oracle-headings` (no `zsh` on this machine), `oracle-unread-lines`,
   `replay-ki14`, `replay-ki2`, `replay-ki20`.
@@ -79,7 +132,7 @@ lane receipts, the merge manifest and the stale attempt.
 
 ## Limits
 
-- **A receipt that lies is not caught.** If the receipt says commit B while the tests ran on A, AIGov answers `VALID`
+- **By default a receipt that lies is not caught** (see "Attested receipts" for the opt-in check). If the receipt says commit B while the tests ran on A, AIGov answers `VALID`
   (tested). AIGov sees only what the harness reports.
 - `model_promoted` means the tracker asked to merge; a merge that then conflicts or fails is only in the tracker state.
 - The checks on the merged head (`record_wave_merge`) and the wave gate's review are not reported.

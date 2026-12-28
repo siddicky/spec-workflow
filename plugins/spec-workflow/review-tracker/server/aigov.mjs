@@ -16,8 +16,16 @@
 // Configuration (environment): REVIEW_TRACKER_AIGOV (off | observe | enforce), REVIEW_TRACKER_AIGOV_URL,
 // REVIEW_TRACKER_AIGOV_API_KEY (read at each call, never stored or logged), REVIEW_TRACKER_AIGOV_TIMEOUT_MS,
 // REVIEW_TRACKER_AIGOV_REVIEWER (a truthful label replacing the attester's lane name, for a scripted attester).
+// Two requirements, both off by default, that add to what the gate checks (study/integration/README.md says what they
+// do not stop):
+//   REVIEW_TRACKER_AIGOV_REQUIRE_ATTESTED=1      a passed evaluation needs a signed receipt from attested-runner.mjs;
+//     with _ATTEST_PUBLIC_KEY (PEM file), _ATTEST_DIR (receipt folder) and _TEST_COMMAND (the command it must have run)
+//   REVIEW_TRACKER_AIGOV_REQUIRE_CURRENT_BASE=1  tests and review must have seen the target branch where it still is;
+//     the target is REVIEW_TRACKER_AIGOV_TARGET_BRANCH, else the run's integration branch
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
+import { cleanGit, receiptName, sha256, verifyReceipt } from "./attested-runner.mjs";
 
 export const MODES = ["off", "observe", "enforce"];
 export const aigovProperty = {
@@ -28,14 +36,24 @@ export const aigovProperty = {
 
 const HARNESS = "harness:specflow-tracker";
 const SYSTEM = "specflow-review-tracker";
-const sha256 = (text) => crypto.createHash("sha256").update(text).digest("hex");
+const REQUIRE = { attested: "REVIEW_TRACKER_AIGOV_REQUIRE_ATTESTED", base: "REVIEW_TRACKER_AIGOV_REQUIRE_CURRENT_BASE" };
+
+function flag(env, name) {
+  const value = (env[name] ?? "").trim();
+  if (!["", "0", "1"].includes(value)) throw new Error(`${name} must be 0 or 1 (got "${value.slice(0, 40)}")`);
+  return value === "1";
+}
+// What this run requires: fixed at creation, and the environment can add to it, never take away.
+const required = (s, env) => Object.fromEntries(Object.entries(REQUIRE).map(([k, name]) => [k, flag(env, name) || s.aigov.require?.[k] === true]));
 
 // The stricter of the environment's mode and the option's. An unknown environment value refuses rather than reads as off.
 export function runFields(params, env = process.env) {
   const fromEnv = (env.REVIEW_TRACKER_AIGOV ?? "").trim() || "off";
   if (!MODES.includes(fromEnv)) throw new Error(`REVIEW_TRACKER_AIGOV must be one of ${MODES.join(", ")} (got "${fromEnv.slice(0, 40)}")`);
   const mode = MODES[Math.max(MODES.indexOf(fromEnv), MODES.indexOf(params.aigov ?? "off"))];
-  return mode === "off" ? {} : { aigov: { mode, sent: {}, problems: {}, gates: [] } };
+  if (mode === "off") return {};
+  const require = Object.fromEntries(Object.entries(REQUIRE).filter(([, name]) => flag(env, name)).map(([k]) => [k, true]));
+  return { aigov: { mode, sent: {}, problems: {}, gates: [], ...(Object.keys(require).length ? { require } : {}) } };
 }
 
 export const aigovRunId = (runId, taskId, commit) => `sf.${runId}.${taskId}.${commit}`;
@@ -104,11 +122,72 @@ function receiptChecks(row) {
   }
 }
 
+const repoFor = (s, lane) => (s.repos ? s.repos[lane?.repo] : { path: s.repo, integration_branch: s.integration_branch });
+const baseKey = (lane, row) => `${lane.id}:${row.iter ?? "attest"}:${row.ts}`;
+
+function targetTip(s, lane, env) {
+  const repo = repoFor(s, lane);
+  const name = (env.REVIEW_TRACKER_AIGOV_TARGET_BRANCH ?? "").trim() || repo?.integration_branch;
+  if (!repo?.path || !name) return { name };
+  const read = cleanGit(repo.path, ["rev-parse", "--verify", "-q", "--end-of-options", `${name.startsWith("refs/") ? name : `refs/heads/${name}`}^{commit}`]);
+  return { name, tip: read.ok ? read.out : null, repo: repo.path };
+}
+
+// Notes where the target branch is as each test run and attestation is recorded. A row is noted once: one that could
+// not be read stays null, and the gate refuses it.
+export function recordBases(s, env = process.env) {
+  if (!required(s, env).base) return;
+  const bases = (s.aigov.bases ??= {});
+  for (const lane of s.lanes ?? []) for (const row of lane.history ?? []) {
+    if (row.attest === undefined && !row.head_sha) continue;
+    if (!(baseKey(lane, row) in bases)) bases[baseKey(lane, row)] = targetTip(s, lane, env).tip ?? null;
+  }
+}
+
+// -> why the target branch rules this commit out, or null
+function baseRefusal(s, lane, commit, env) {
+  const { name, tip, repo } = targetTip(s, lane, env);
+  if (!tip) return `the target branch ${name ?? "(unknown)"} cannot be read`;
+  const rows = lane.history ?? [];
+  const tests = rows.findLast((r) => Number.isInteger(r.iter) && r.head_sha === commit);
+  if (!tests) return "no test run of this commit is recorded";
+  for (const [what, row] of [["tests", tests], ["review", rows.findLast((r) => r.attest !== undefined && r.snapshot === commit)]]) {
+    if (!row) continue;
+    const saw = s.aigov.bases?.[baseKey(lane, row)];
+    if (!saw) return `where the target branch was at the ${what} is not recorded`;
+    if (saw !== tip) return `the target branch ${name} moved: the ${what} saw it at ${saw}, it is now at ${tip}`;
+  }
+  // the record is taken after the run; this is what shows the tested tree held the target's commit
+  return cleanGit(repo, ["merge-base", "--is-ancestor", tip, commit]).ok ? null : `the commit does not contain the target branch ${name} at ${tip}`;
+}
+
+// The attested receipt for this task and commit, verified against the tree git gives. -> {receipt, sha256} or {reason}
+function attestation(s, lane, commit, env) {
+  const [publicKeyFile, dir, command] = ["ATTEST_PUBLIC_KEY", "ATTEST_DIR", "TEST_COMMAND"].map((name) => env[`REVIEW_TRACKER_AIGOV_${name}`] ?? "");
+  if (!publicKeyFile || !dir || !command) return { reason: "attested receipts are required, but the public key, receipt folder or test command is not set" };
+  const repo = repoFor(s, lane)?.path;
+  const tree = repo ? cleanGit(repo, ["rev-parse", "--verify", "-q", "--end-of-options", `${commit}^{tree}`]) : null;
+  if (!tree?.ok) return { reason: "the commit's tree cannot be read from git" };
+  return verifyReceipt({ file: path.join(dir, receiptName(s.run_id, lane.task_id, commit)), publicKeyFile, runId: s.run_id, taskId: lane.task_id, commit, tree: tree.out, command });
+}
+
+// The gate's own checks, made here and not left to what AIGov was sent. -> refusal text or null
+function localRefusal(s, { taskId, commit, laneId }, env) {
+  const need = required(s, env);
+  if (!need.attested && !need.base) return null;
+  const lane = (s.lanes ?? []).find((l) => (laneId ? l.id === laneId : l.task_id === taskId) && l.task_id === taskId);
+  if (!lane) return "no lane of this task to check";
+  const attested = need.attested ? attestation(s, lane, commit, env).reason : null;
+  return attested ?? (need.base ? baseRefusal(s, lane, commit, env) : null);
+}
+
 // Every event the saved state calls for, in the order it has to reach the service.
 export function eventsFor(s, env = process.env) {
   const cfg = config(env);
   const out = [];
   const seen = new Set();
+  const need = required(s, env);
+  const saw = (lane, row) => (need.base && s.aigov.bases?.[baseKey(lane, row)] ? { target_commit: s.aigov.bases[baseKey(lane, row)] } : {});
   const add = (task, commit, type, ts, actor, payload) => {
     const runId = aigovRunId(s.run_id, task, commit);
     if (!seen.has(runId)) {
@@ -125,8 +204,11 @@ export function eventsFor(s, env = process.env) {
     for (const row of rows) {
       if (row.attest !== undefined && row.snapshot) {
         const by = cfg.reviewer || `ai-reviewer:${row.by}`;
-        review(lane.task_id, row.snapshot, row.ts, by, row.attest === "FIXED" ? "approve" : "reject", `attestation verdict ${row.attest} by ${by}: ${row.summary || "no evidence given"}`, { verdict: row.attest, lane_id: lane.id });
+        review(lane.task_id, row.snapshot, row.ts, by, row.attest === "FIXED" ? "approve" : "reject", `attestation verdict ${row.attest} by ${by}: ${row.summary || "no evidence given"}`, { verdict: row.attest, lane_id: lane.id, ...saw(lane, row) });
       } else if (Number.isInteger(row.iter) && row.head_sha && typeof row.all_passed === "boolean") {
+        // a claimed pass without its attested receipt is not reported at all; it goes once the receipt is there
+        const attested = need.attested && row.all_passed ? attestation(s, lane, row.head_sha, env) : null;
+        if (attested?.reason) continue;
         const checks = receiptChecks(row);
         const passedCount = checks?.filter((c) => c.exit === 0).length;
         add(lane.task_id, row.head_sha, "evaluation_reported", row.ts, HARNESS, {
@@ -140,6 +222,8 @@ export function eventsFor(s, env = process.env) {
           failing: (row.failing ?? []).map((f) => f.ac ?? f.cmd),
           lane_id: lane.id,
           iteration: row.iter,
+          ...saw(lane, row),
+          ...(attested ? { attested_receipt_sha256: attested.sha256, tree: attested.receipt.tree, command_sha256: attested.receipt.command_sha256 } : {}),
         });
       }
     }
@@ -199,9 +283,11 @@ export async function askPromotion(s, { taskId, commit, laneId = null }, env = p
   const runId = aigovRunId(s.run_id, taskId, commit);
   const approval = eventsFor(s, env).findLast((e) => e.run_id === runId && e.event_type === "human_approved");
   const answer = { lane_id: laneId, task_id: taskId, commit, aigov_run_id: runId, checked_at: new Date().toISOString() };
-  let refusal = null;
+  let refusal = localRefusal(s, { taskId, commit, laneId }, env);
   const problem = problems[runId];
-  if (problem) {
+  if (refusal) {
+    // nothing to ask: the promotion is not posted
+  } else if (problem) {
     refusal = problem.unreachable ? `the AIGov service is unreachable (${problem.unreachable})` : `AIGov refused the ${problem.type} event: ${problem.message}`;
     answer.delivery = problem;
   } else {
@@ -254,7 +340,7 @@ export function reportAfter(tools, names, { load, save }) {
     const report = (params, answer) => {
       const s = load(params.run_id);
       if (!s.aigov) return answer;
-      return sync(s).then((problems) => {
+      return Promise.resolve().then(() => (recordBases(s), sync(s))).then((problems) => {
         save(s);
         const unsent = Object.values(problems);
         return unsent.length ? { ...answer, aigov_unsent: unsent } : answer;

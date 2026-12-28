@@ -34,7 +34,7 @@
   ],
   [
    "Integration",
-   "Working, off by default. All its tests pass, including against the real AIGov service. Next: signed test receipts, so AIGov need not take the harness's word."
+   "Working, off by default. New option: signed test receipts and a check that the target branch has not moved. Six attacks that got through before are now refused. It does not stop a process that can read the signing key."
   ],
   [
    "Experiment harness",
