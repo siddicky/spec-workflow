@@ -85,7 +85,7 @@ ensures:
 - Unknowns settled: which places stop counting (round 1 and the approval, decisions 1, 2 and 5).
 
 ## Open items
-- After this build has closed and before the merge: whether to repeat R-3 of `build-close-fixes` (renew the line numbers in the guard models, run the replays and mutation runs of KI-14 and KI-20, at most one paid Codex review for KI-20). The operator decides after the build. Until it is done `mutation-connected.test.mjs` is expected to fail, and `handover-guards.test.mjs` too when lines have moved; that is no defect of a step. `connected-guards-current.test.mjs` finds the guarded code by its content, so moved lines do not turn it red.
+- After this build has closed and before the merge: whether to repeat R-3 of `build-close-fixes` (renew the line numbers in the guard models, run the replays and mutation runs of KI-14 and KI-20, at most one paid Codex review for KI-20). The operator decides after the build. Until it is done `mutation-connected.test.mjs` is expected to fail, and `handover-guards.test.mjs` too when lines have moved; that is no defect of a step. `connected-guards-current.test.mjs` fails too when lines have moved: one of its parts compares the line numbers stored in the three `Coverage.json` files of `monotonic-gate-convergence`. They are renewed by hand after the build and before the merge (`guard-maintain.mjs resync`, digits only), whatever is decided about R-3. (Corrected on 2026-12-28 with the operator's yes, after a trial of the fix.)
 - At the same time: record guard KI-2 of `build-close-fixes` again on the fixed code. The model changes with the code, and its changed bounds need the operator's approval then.
 
 ## Ambiguity
