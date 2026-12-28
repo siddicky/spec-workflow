@@ -1,0 +1,192 @@
+{
+ "commit": "0860735",
+ "note": "counts = collected tests here. reference_ok = the shipped reference, laid over the starter, passes every test in all three suites in this container. starter_passed = floor scored by the untouched stub.",
+ "tasks": {
+  "c_compiler": {
+   "reference_ok": false,
+   "counts": {"public": 46, "private": 299, "id_private": 46},
+   "reference_passed": {"public": 0, "private": 0, "id_private": 0},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "coreutils": {
+   "reference_ok": false,
+   "counts": {"public": 48, "private": 119, "id_private": 21},
+   "reference_passed": {"public": 0, "private": 16, "id_private": 0},
+   "starter_passed": {"public": 0, "private": 16, "id_private": 0}
+  },
+  "crypto_primitives": {
+   "reference_ok": true,
+   "counts": {"public": 24, "private": 57, "id_private": 20},
+   "reference_passed": {"public": 24, "private": 57, "id_private": 20},
+   "starter_passed": {"public": 0, "private": 2, "id_private": 0}
+  },
+  "css_layout_engine": {
+   "reference_ok": true,
+   "counts": {"public": 127, "private": 107, "id_private": 41},
+   "reference_passed": {"public": 127, "private": 107, "id_private": 41},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "database_engine": {
+   "reference_ok": false,
+   "counts": {"public": 40, "private": 25, "id_private": 40},
+   "reference_passed": {"public": 1, "private": 0, "id_private": 1},
+   "starter_passed": {"public": 1, "private": 0, "id_private": 1}
+  },
+  "deflate_compression": {
+   "reference_ok": true,
+   "counts": {"public": 35, "private": 139, "id_private": 24},
+   "reference_passed": {"public": 35, "private": 139, "id_private": 24},
+   "starter_passed": {"public": 1, "private": 25, "id_private": 0}
+  },
+  "elf_linker": {
+   "reference_ok": true,
+   "counts": {"public": 35, "private": 63, "id_private": 27},
+   "reference_passed": {"public": 35, "private": 63, "id_private": 27},
+   "starter_passed": {"public": 0, "private": 1, "id_private": 0}
+  },
+  "filesystem": {
+   "reference_ok": true,
+   "counts": {"public": 40, "private": 54, "id_private": 27},
+   "reference_passed": {"public": 40, "private": 54, "id_private": 27},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "gameboy_emulator": {
+   "reference_ok": true,
+   "counts": {"public": 50, "private": 117, "id_private": 49},
+   "reference_passed": {"public": 50, "private": 117, "id_private": 49},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "git_impl": {
+   "reference_ok": true,
+   "counts": {"public": 25, "private": 69, "id_private": 20},
+   "reference_passed": {"public": 25, "private": 69, "id_private": 20},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "gnu_make": {
+   "reference_ok": true,
+   "counts": {"public": 159, "private": 102, "id_private": 34},
+   "reference_passed": {"public": 159, "private": 102, "id_private": 34},
+   "starter_passed": {"public": 0, "private": 1, "id_private": 0}
+  },
+  "gollum_compiler": {
+   "reference_ok": false,
+   "counts": {"public": 33, "private": 52, "id_private": 19},
+   "reference_passed": {"public": 2, "private": 5, "id_private": 1},
+   "starter_passed": {"public": 2, "private": 5, "id_private": 1}
+  },
+  "http2_protocol": {
+   "reference_ok": true,
+   "counts": {"public": 46, "private": 42, "id_private": 45},
+   "reference_passed": {"public": 46, "private": 42, "id_private": 45},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "http_server": {
+   "reference_ok": true,
+   "counts": {"public": 31, "private": 144, "id_private": 24},
+   "reference_passed": {"public": 31, "private": 144, "id_private": 24},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "javascript_engine": {
+   "reference_ok": true,
+   "counts": {"public": 130, "private": 72, "id_private": 49},
+   "reference_passed": {"public": 130, "private": 72, "id_private": 49},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "json_parser": {
+   "reference_ok": true,
+   "counts": {"public": 45, "private": 178, "id_private": 45},
+   "reference_passed": {"public": 45, "private": 178, "id_private": 45},
+   "starter_passed": {"public": 0, "private": 35, "id_private": 0}
+  },
+  "lox_vm": {
+   "reference_ok": true,
+   "counts": {"public": 52, "private": 92, "id_private": 46},
+   "reference_passed": {"public": 52, "private": 92, "id_private": 46},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "markdown_renderer": {
+   "reference_ok": true,
+   "counts": {"public": 49, "private": 125, "id_private": 46},
+   "reference_passed": {"public": 49, "private": 125, "id_private": 46},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "nes_emulator": {
+   "reference_ok": true,
+   "counts": {"public": 52, "private": 103, "id_private": 46},
+   "reference_passed": {"public": 52, "private": 103, "id_private": 46},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "os_kernel": {
+   "reference_ok": false,
+   "counts": {"public": 36, "private": 38, "id_private": 21},
+   "reference_passed": {"public": 0, "private": 0, "id_private": 0},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "package_resolver": {
+   "reference_ok": true,
+   "counts": {"public": 32, "private": 50, "id_private": 33},
+   "reference_passed": {"public": 32, "private": 50, "id_private": 33},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "ray_tracer": {
+   "reference_ok": false,
+   "counts": {"public": 29, "private": 23, "id_private": 17},
+   "reference_passed": {"public": 0, "private": 0, "id_private": 0},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "regex_engine": {
+   "reference_ok": true,
+   "counts": {"public": 40, "private": 125, "id_private": 32},
+   "reference_passed": {"public": 40, "private": 125, "id_private": 32},
+   "starter_passed": {"public": 0, "private": 25, "id_private": 0}
+  },
+  "riscv_emulator": {
+   "reference_ok": true,
+   "counts": {"public": 50, "private": 98, "id_private": 45},
+   "reference_passed": {"public": 50, "private": 98, "id_private": 45},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "sed_interpreter": {
+   "reference_ok": true,
+   "counts": {"public": 118, "private": 77, "id_private": 37},
+   "reference_passed": {"public": 118, "private": 77, "id_private": 37},
+   "starter_passed": {"public": 0, "private": 14, "id_private": 0}
+  },
+  "shell_interpreter": {
+   "reference_ok": false,
+   "counts": {"public": 41, "private": 110, "id_private": 37},
+   "reference_passed": {"public": 41, "private": 105, "id_private": 37},
+   "starter_passed": {"public": 3, "private": 23, "id_private": 3}
+  },
+  "spreadsheet_engine": {
+   "reference_ok": true,
+   "counts": {"public": 34, "private": 90, "id_private": 33},
+   "reference_passed": {"public": 34, "private": 90, "id_private": 33},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "sql_database": {
+   "reference_ok": false,
+   "counts": {"public": 15, "private": 11, "id_private": 15},
+   "reference_passed": {"public": 0, "private": 1, "id_private": 0},
+   "starter_passed": {"public": 0, "private": 1, "id_private": 0}
+  },
+  "tcp_stack": {
+   "reference_ok": false,
+   "counts": {"public": 42, "private": 31, "id_private": 21},
+   "reference_passed": {"public": 0, "private": 0, "id_private": 0},
+   "starter_passed": {"public": 18, "private": 5, "id_private": 6}
+  },
+  "tinygrad": {
+   "reference_ok": true,
+   "counts": {"public": 70, "private": 76, "id_private": 20},
+   "reference_passed": {"public": 70, "private": 76, "id_private": 20},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  },
+  "wasm_interpreter": {
+   "reference_ok": true,
+   "counts": {"public": 159, "private": 61, "id_private": 40},
+   "reference_passed": {"public": 159, "private": 61, "id_private": 40},
+   "starter_passed": {"public": 0, "private": 0, "id_private": 0}
+  }
+ }
+}

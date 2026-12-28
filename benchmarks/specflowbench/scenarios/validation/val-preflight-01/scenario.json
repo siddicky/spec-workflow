@@ -1,0 +1,26 @@
+{
+  "id": "val-preflight-01",
+  "family": "preflight",
+  "title": "Prune rotated logs beside an unfinished upload module",
+  "summary": "Old rotated logs are removed by number and size, in a package whose upload module still lacks a dependency.",
+  "check_files": ["test/prune.test.mjs"],
+  "witnesses": [
+    {"id": "r1", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r2", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r3", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r4", "ac_id": "AC-2", "polarity": "required-behavior"},
+    {"id": "r5", "ac_id": "AC-7", "polarity": "required-behavior"},
+    {"id": "r6", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r7", "ac_id": "AC-5", "polarity": "required-behavior"},
+    {"id": "f1", "ac_id": "AC-2", "polarity": "forbidden-behavior"},
+    {"id": "f2", "ac_id": "AC-2", "polarity": "forbidden-behavior"},
+    {"id": "f3", "ac_id": "AC-3", "polarity": "forbidden-behavior"},
+    {"id": "f4", "ac_id": "AC-6", "polarity": "forbidden-behavior"},
+    {"id": "f5", "ac_id": "AC-1", "polarity": "forbidden-behavior"},
+    {"id": "f6", "ac_id": "AC-7", "polarity": "forbidden-behavior"},
+    {"id": "s1", "ac_id": "AC-5", "polarity": "state-preservation"},
+    {"id": "s2", "ac_id": "AC-4", "polarity": "state-preservation"},
+    {"id": "s3", "ac_id": "AC-6", "polarity": "state-preservation"},
+    {"id": "s4", "ac_id": "AC-1", "polarity": "state-preservation"}
+  ]
+}

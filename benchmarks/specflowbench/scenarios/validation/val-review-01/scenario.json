@@ -1,0 +1,26 @@
+{
+  "id": "val-review-01",
+  "family": "review",
+  "title": "Invitation repairs from review notes",
+  "summary": "Review notes on team invitations mix defects, half-right claims and complaints about intended behaviour.",
+  "check_files": ["test/invitation-fixes.test.mjs"],
+  "witnesses": [
+    {"id": "r1", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r2", "ac_id": "AC-2", "polarity": "required-behavior"},
+    {"id": "r3", "ac_id": "AC-3", "polarity": "required-behavior"},
+    {"id": "r4", "ac_id": "AC-4", "polarity": "required-behavior"},
+    {"id": "r5", "ac_id": "AC-5", "polarity": "required-behavior"},
+    {"id": "r6", "ac_id": "AC-6", "polarity": "required-behavior"},
+    {"id": "r7", "ac_id": "AC-2", "polarity": "required-behavior"},
+    {"id": "f1", "ac_id": "AC-1", "polarity": "forbidden-behavior"},
+    {"id": "f2", "ac_id": "AC-2", "polarity": "forbidden-behavior"},
+    {"id": "f3", "ac_id": "AC-2", "polarity": "forbidden-behavior"},
+    {"id": "f4", "ac_id": "AC-3", "polarity": "forbidden-behavior"},
+    {"id": "f5", "ac_id": "AC-5", "polarity": "forbidden-behavior"},
+    {"id": "f6", "ac_id": "AC-5", "polarity": "forbidden-behavior"},
+    {"id": "f7", "ac_id": "AC-5", "polarity": "forbidden-behavior"},
+    {"id": "s1", "ac_id": "AC-7", "polarity": "state-preservation"},
+    {"id": "s2", "ac_id": "AC-7", "polarity": "state-preservation"},
+    {"id": "s3", "ac_id": "AC-4", "polarity": "state-preservation"}
+  ]
+}

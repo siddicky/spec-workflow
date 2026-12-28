@@ -1,0 +1,1 @@
+{ "name": "fx-desk", "version": "0.14.0", "private": true, "type": "module", "scripts": { "test": "node --test" } }

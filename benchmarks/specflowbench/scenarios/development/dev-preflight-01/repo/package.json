@@ -1,0 +1,1 @@
+{ "name": "checkout-rates", "version": "2.4.0", "private": true, "type": "module", "scripts": { "test": "node --test", "build:rates": "node scripts/build-rates.mjs" } }

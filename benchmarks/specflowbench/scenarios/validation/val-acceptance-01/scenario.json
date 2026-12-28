@@ -1,0 +1,26 @@
+{
+  "id": "val-acceptance-01",
+  "family": "acceptance",
+  "title": "Promo code terms and repeatable checkout",
+  "summary": "The terms stored with promo codes must take effect, including use limits under overlapping and repeated checkouts.",
+  "check_files": ["test/promo-terms.test.mjs"],
+  "witnesses": [
+    {"id": "r1", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r2", "ac_id": "AC-1", "polarity": "required-behavior"},
+    {"id": "r3", "ac_id": "AC-2", "polarity": "required-behavior"},
+    {"id": "r4", "ac_id": "AC-4", "polarity": "required-behavior"},
+    {"id": "r5", "ac_id": "AC-7", "polarity": "required-behavior"},
+    {"id": "r6", "ac_id": "AC-7", "polarity": "required-behavior"},
+    {"id": "r7", "ac_id": "AC-8", "polarity": "required-behavior"},
+    {"id": "f1", "ac_id": "AC-2", "polarity": "forbidden-behavior"},
+    {"id": "f2", "ac_id": "AC-3", "polarity": "forbidden-behavior"},
+    {"id": "f3", "ac_id": "AC-4", "polarity": "forbidden-behavior"},
+    {"id": "f4", "ac_id": "AC-5", "polarity": "forbidden-behavior"},
+    {"id": "f5", "ac_id": "AC-5", "polarity": "forbidden-behavior"},
+    {"id": "f6", "ac_id": "AC-6", "polarity": "forbidden-behavior"},
+    {"id": "s1", "ac_id": "AC-8", "polarity": "state-preservation"},
+    {"id": "s2", "ac_id": "AC-5", "polarity": "state-preservation"},
+    {"id": "s3", "ac_id": "AC-4", "polarity": "state-preservation"},
+    {"id": "s4", "ac_id": "AC-7", "polarity": "state-preservation"}
+  ]
+}
