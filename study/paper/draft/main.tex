@@ -29,9 +29,11 @@
 A pull request can be approved at one commit and merged at another.
 The approval, and often the test result beside it, then describes code that is not what landed.
 We study this gap in three parts and report which parts have evidence today.
-First, we define it over public event data and measure it for \LeadMonth: of \Approved{} merged pull requests with a visible approval, in \Repos{} repositories, \StalePct\% (95\% interval \StaleLo--\StaleHi) merged a commit other than the one last approved.
-The source loses events; a first-order correction for lost reviews gives \StaleCorr\%.
-This is a sample of public activity in one month, not a census, and it compares commits, not contents.
+First, we define it over public event data and measure it for two complete months.
+In \LeadMonth{}, of \LeadApproved{} merged pull requests with a visible approval, \LeadStalePct\% (95\% interval \LeadStaleLo--\LeadStaleHi) merged a commit other than the one last approved; in \EarlyMonth{}, \EarlyStalePct\% (\EarlyStaleLo--\EarlyStaleHi) of \EarlyApproved.
+The source loses events; a correction for independently lost reviews gives \LeadStaleCorr\% and \EarlyStaleCorr\%.
+The two months differ in coverage and in who opens pull requests, so we read no trend into them.
+These are samples of public activity, not censuses, and they compare commits, not contents.
 Second, we set the documented behaviour of the hosting platform's free branch settings against the ways such merges arise.
 Third, we describe an independent gate that keys evidence by task and commit, report one end-to-end build with scripted executor and reviewer, and give the design of an equal-compute experiment with and without the gate on tasks withheld from the builders.
 That experiment has not been run, so we make no claim that the gate improves outcomes.
@@ -60,7 +62,7 @@ We do not claim from observational data that agents cause stale merges.
 
 This draft makes three claims, with their current standing.
 \begin{itemize}
-\item \textbf{C1, prevalence.} How often public pull requests are approved at one commit and merged at another. Measured for \MonthsDone{} of \MonthsPlanned{} planned months (Section~\ref{sec:census}).
+\item \textbf{C1, prevalence.} How often public pull requests are approved at one commit and merged at another. Measured for \MonthsDone{} of \MonthsPlanned{} planned months, \MonthsDoneList{} (Section~\ref{sec:census}).
 \item \textbf{C2, what free platform settings leave open, and at what cost.} Documented behaviour is compiled and the census causes are mapped onto it. Behaviour tests on real repositories and the cost measurement are not done (Section~\ref{sec:settings}).
 \item \textbf{C3, an independent gate at equal compute.} The system works on one build. The experiment is designed, not run (Sections~\ref{sec:system} and~\ref{sec:experiment}).
 \end{itemize}
@@ -95,7 +97,9 @@ The experiment isolates agent calls in separate mount and process namespaces.
 
 \textbf{Out of scope.} A harness that reports false evidence; a reviewer who approves bad code; tests that do not exercise the change; administrator bypass; branches no rule covers.
 The first is not hypothetical: in a test, a receipt that names commit $B$ while the tests ran on $A$ is accepted by \Gate{} as valid evidence for $B$.
-The gate's arm also does not check whether the base branch moved after approval; only an up-to-date requirement or a merge queue addresses that.
+Nor does the gate by default check whether the base branch moved after approval.
+An optional client-side check narrows both: a runner tests its own checkout of the commit and signs commit, tree and exit code, and the merge is refused without that signature or when the base branch has moved.
+In unit tests it refuses six manipulations that the default accepts, but any process that can read the signing key can still forge a receipt, and the experiment's arms do not use it.
 
 \section{Prevalence in public repositories}
 \label{sec:census}
@@ -109,12 +113,15 @@ The definition was frozen before any full month was tabulated; later changes are
 \item \textbf{Stale.} The latest approval (ties by higher review identifier) names a commit other than the pull request head in the merge event. The commit that the merge itself creates is never compared, so squash and rebase merging do not count.
 \item \textbf{Already stale when given.} At the review event the branch tip already differed from the approved commit.
 \end{itemize}
-\textbf{Causes} are decided from push events to the head branch between the last approval and the merge, first match wins:
-\emph{untraced} (no push seen, or pushes carry no commit list);
+\textbf{Causes} are decided from push events to the head branch between the last approval and the merge. Each stale merge gets one of five labels; the first that applies wins:
+\emph{pushed before approval} (no push in that interval, and the approval was already stale when given);
+\emph{untraced} (otherwise no push seen, or the pushes carry no commit list or no commit new to the repository);
 \emph{base merge} (every new commit is a merge commit with a standard merge message);
 \emph{same commits rebased} (every new non-merge commit repeats the author name and message of an earlier one on the branch);
 \emph{new commits} (anything else).
 A rebase label does not show that content is unchanged; that needs the differences, which the event data does not hold.
+The first label and the narrower meaning of untraced were added after the blind labelling below and before the months were tabulated together; the stale flag did not change.
+Known errors remain: a base merge with a hand-written message, or into a fork, counts as new commits, and new commits that reuse an earlier message count as a rebase.
 
 \textbf{Groups.} \emph{Declared coding agents} are identified by known agent account names, agent branch prefixes, or (before October 2025) an agent's signature in the description. \emph{Other bots} are bot accounts that are not coding agents. Everyone else is counted as a person, which includes undeclared agents.
 Related large-scale data on agent pull requests exists~\cite{li2026aidev}; prior work reports that many agent pull requests receive no review~\cite{duma2026reviews}, so our approved population is a selected part of agent work.
@@ -128,49 +135,78 @@ We therefore report a sample of public activity with unknown, time-varying and t
 We do not call it a census, and we draw no trend across the platform change without correction.
 This hazard class is long known in repository mining~\cite{kalliamvakou2014perils}.
 
-\textbf{Which errors loss causes.} If the later of two approvals is lost, a fresh merge looks stale.
+\textbf{Which errors loss causes.} If the later of two approvals is lost, a fresh merge looks stale; if the later one was stale, the merge looks fresh.
 If a push is lost, the cause label degrades toward untraced.
 If the only approval is lost, the pull request leaves the population.
 
 \textbf{Coverage.} For each month we estimate review-event coverage $c$ as the share of review comments whose parent review also appears as a review event.
-For \LeadMonth{}, $c=\Coverage\%$ over \CoverageN{} parent reviews.
+It is \EarlyCoverage\% over \EarlyCoverageN{} parent reviews in \EarlyMonth{} and \LeadCoverage\% over \LeadCoverageN{} in \LeadMonth{}.
 
-\textbf{Correction.} Let $n$ be the merges in the population, $s$ the observed stale ones, $f$ those that are fresh only because of their last approval, and $g$ those that are stale but would look fresh without their last approval.
-Assuming each approval is lost independently with probability $1-c$, we estimate
-\[ \hat p = \frac{s - (f-g)\,(1-c)/c}{n}. \]
-This is first order. It ignores multiple losses on one pull request, loss of push events, pull requests that leave the population, and any dependence between loss and staleness.
+\textbf{Correction.} Rank the visible approvals of merge $i$ from the last, $j=1,2,\dots$, and let $f_{ij}=1$ if approval $j$ names a commit other than the merged one. The corrected share is
+\[ \hat p=\frac{\sum_i\sum_j w_j f_{ij}}{\sum_i\sum_j w_j},\qquad w_j=\frac1c\Bigl(-\frac{1-c}{c}\Bigr)^{j-1}. \]
+If each approval is seen independently with probability $c$, the true $k$-th from last contributes in expectation
+$\sum_{h=0}^{k-1}\binom{k-1}{h}c^h(1-c)^{k-1-h}\,c\,w_{h+1}=\bigl((1-c)-(1-c)\bigr)^{k-1}$,
+which is one for the true last approval and zero for every other.
+So numerator and denominator are unbiased for the stale merges and all merges, including merges whose approvals were all lost; their ratio is consistent rather than exactly unbiased.
+The weights alternate in sign and the variance grows quickly once $c$ falls below one half.
+The estimator takes $c$ as known, does not restore lost pushes or correct cause labels, and we give no interval for it.
 
-\textbf{Self-test.} We discard review events of \LeadMonth{} at random and apply the correction for the extra loss only. With all events the observed share is \ThinFullRaw\%. Discarding 10\%, 20\% and 40\% gives raw shares of \ThinNinetyRaw\%, \ThinEightyRaw\% and \ThinSixtyRaw\%, which correct to \ThinNinetyCorr\%, \ThinEightyCorr\% and \ThinSixtyCorr\%.
-The correction removes \ThinRemovedLo--\ThinRemovedHi\% of the added inflation, not all of it: it under-corrects, so the corrected share is probably still too high.
-The test shows only how the formula handles random loss. It says nothing about loss that is not random, and real loss need not be.
+\textbf{Test of the estimator.} We took the \ThinN{} labelled merges of \ThinWindow{} (observed share \ThinFull\%), kept each approval at random with a given probability, and applied the estimator with that probability, \ThinDraws{} times each (Table~\ref{tab:thin}).
+The target is the share before thinning, not the unknown true share.
+With the lowest rate the raw share is \ThinThirtyFiveRaw\%, the corrected mean \ThinThirtyFiveCorr\%, and a single draw varies by \ThinThirtyFiveSd{} points; at higher rates the corrected mean stays close to the target.
+Real loss comes in bursts, and this test does not cover that.
+
+\begin{table}[t]
+\caption{Estimator under random thinning, \ThinWindow{} (\%; means over \ThinDraws{} draws; before thinning \ThinFull).}
+\label{tab:thin}
+\small
+\begin{tabular}{rrrrr}
+\toprule
+Kept & Merges & Raw & Corrected & SD, one draw \\
+\midrule
+\ThinRows
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Validation}
-\textbf{Planted repositories.} A generator builds real local repositories with known histories and writes what the archive would publish about them: \DPlantedScenarios{} scenarios in \DPlantedEras{} payload eras, \DPlantedCases{} cases, each with the true label.
-\PlantedResult
+\textbf{Planted repositories.} A generator builds real local repositories with known histories and writes what the archive would publish about them: \DPlantedScenarios{} scenarios in \DPlantedEras{} payload eras, \PlantedTotal{} cases, each with the true label.
+Of these, \PlantedN{} are in the population and \PlantedOut{} are not. The pipeline gave the right stale flag for \PlantedFlag{} of \PlantedN{}, counted \PlantedWrong{} of the \PlantedOut{} others, and gave the right cause for \PlantedCause{} of \PlantedStale{} stale cases.
 
-\textbf{Blind second labeller.} A second pipeline was written from the definition alone by a separate AI agent that did not see the first pipeline, and is compared on a sample of about \DBlindSample{} pull requests from two windows.
-Both labellers are language-model agents, possibly with shared blind spots; this is not independent human labelling.
-\AgreementResult
+\textbf{Blind second labeller.} A second pipeline was written from the definition by a separate AI agent that did not see the first.
+The two were compared on \BlindN{} pull requests from \BlindWindows{}, sampled so that \BlindStalePct\% are stale by design.
+They named the same approved commit in \BlindCommit{}, the same merged commit in \BlindMerged{} and the same stale flag in \BlindFlag{} cases (Cohen's $\kappa$ = \BlindKappa), and the same cause in \BlindCause{} of \BlindStale{} stale cases (\BlindCausePct\%, $\kappa$ = \BlindCauseKappa).
+Of the \BlindCauseDiff{} cause differences, \BlindBaseDiff{} are base merges that our pipeline calls new commits (Table~\ref{tab:agree}).
+Both labellers read the same archive, so agreement shows that the definition is applied alike, not that the archive is complete.
+Both were written by AI agents and may share blind spots; this is not independent human labelling.
+Causes were compared under the first version of the labels, which had no \emph{pushed before approval}.
+
+\begin{table}[t]
+\caption{Agreement with the pipeline: the blind labeller and the planted truth. Cause is compared on stale cases.}
+\label{tab:agree}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+Against & Flag & $\kappa$ & Cause & $\kappa$ \\
+\midrule
+\AgreementRows
+\bottomrule
+\end{tabular}
+\end{table}
 
 \pending{Validation of a random sample against the platform's REST interface, giving the precision of the stale flag per month, and a hand check by the authors.}
 
 \subsection{Results}
-In \LeadMonth{} the data holds \Merged{} merged pull requests, of which \Approved{} (\ApprovedPct\%) have a visible approval.
-Of these, \Stale{} are stale: \StalePct\% (95\% percentile bootstrap over repositories, \DCensusBootstrap{} resamples: \StaleLo--\StaleHi), or \StaleCorr\% after correction.
-The mean of per-repository shares is \RepoMeanPct\%, and the largest repository contributes \LargestRepoPct\% of rows, so no single repository drives the pooled figure.
-The interval reflects variation across repositories, not the data loss.
-
-\begin{figure}[t]
-\input{fig_prevalence}
-\caption{Share of approved merges that are stale, by month, pooled over pull requests. Months without a point are not yet processed.}
-\Description{Plot of stale share by month. Only processed months show points.}
-\label{fig:months}
-\end{figure}
+In \EarlyMonth{} the data holds \EarlyMerged{} merged pull requests, of which \EarlyApproved{} (\EarlyApprovedPct\%) have a visible approval, in \EarlyRepos{} repositories.
+Of these, \EarlyStale{} are stale: \EarlyStalePct\% (95\% percentile bootstrap over repositories, \DCensusBootstrap{} resamples: \EarlyStaleLo--\EarlyStaleHi), or \EarlyStaleCorr\% after correction.
+In \LeadMonth{} there are \LeadMerged{} merged pull requests, \LeadApproved{} (\LeadApprovedPct\%) with a visible approval in \LeadRepos{} repositories, and \LeadStale{} stale: \LeadStalePct\% (\LeadStaleLo--\LeadStaleHi), or \LeadStaleCorr\% corrected.
+The means of per-repository shares are \EarlyRepoMeanPct\% and \LeadRepoMeanPct\%, and the largest repository contributes \EarlyLargestRepoPct\% and \LeadLargestRepoPct\% of rows, so no single repository drives either pooled figure.
+The intervals reflect variation across repositories, not the data loss.
 
 \begin{table}[t]
-\caption{Stale share by month (\%, 95\% interval).}
+\caption{Stale share by month (\%, 95\% interval). Corr.: corrected for lost reviews. $c$: review-event coverage.}
 \label{tab:months}
-\small\setlength{\tabcolsep}{3pt}
+\small\setlength{\tabcolsep}{2.5pt}
 \begin{tabular}{llrrlrr}
 \toprule
 Month & Source & Approved & Repos & Stale & Corr. & $c$ \\
@@ -181,39 +217,56 @@ Month & Source & Approved & Repos & Stale & Corr. & $c$ \\
 \end{table}
 \pending{\MonthsTodo{} months: \MonthsTodoList.}
 
+\textbf{The two months are not a trend.} They are \MonthGap{} years apart and measured under different conditions.
+\emph{Coverage}: review-event coverage is \EarlyCoverage\% and \LeadCoverage\%, and it says nothing about lost pushes or merges. Untraced stale merges are \EarlyCauseUntracedPct\% and \LeadCauseUntracedPct\%; among them no push at all was seen for \EarlyNoPushPct\% and \LeadNoPushPct\%, which fits lost push events, though the data cannot separate loss from absence.
+The share of merged pull requests with a visible approval also differs (\EarlyApprovedPct\% and \LeadApprovedPct\%).
+\emph{Payload}: both months precede the October 2025 trimming and their push events carry commit lists, but agent signatures in descriptions appear only in the later month.
+\emph{Agents}: \LeadAgentN{} approved merges are by declared agents in \LeadMonth{}. The \EarlyAgentN{} counted in \EarlyMonth{} are \EarlyAgentPrefixed{} merges on branches with an agent's name prefix, which we take to be false matches.
+The difference in the observed rate therefore mixes any change in practice with changes in what was recorded and who was recorded.
+
 \begin{table}[t]
-\caption{\LeadMonth{}: stale share by author group and by declared agent with at least \AgentMin{} approved merges. Agents below that threshold together account for \AgentSmallN{} merges.}
+\caption{Stale share by author group, and in \LeadMonth{} by declared agent with at least \AgentMin{} approved merges (the others have \AgentSmallN{} together).}
 \label{tab:groups}
 \small\setlength{\tabcolsep}{4pt}
 \begin{tabular}{lrrlr}
 \toprule
 Group & Approved & Repos & Stale \% [95\%] & Top repo \% \\
 \midrule
-People & \PersonN & \PersonRepos & \PersonPct{} [\PersonLo, \PersonHi] & \\
-Other bots & \BotN & \BotRepos & \BotPct{} [\BotLo, \BotHi] & \\
-Declared agents & \AgentN & \AgentRepos & \AgentPct{} [\AgentLo, \AgentHi] & \\
-\AgentRows
+\GroupRows
 \bottomrule
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:groups} splits by author group. The intervals of people and declared agents overlap, and we claim no difference between them.
-After correction the shares are \PersonCorr\% (people), \AgentCorr\% (agents) and \BotCorr\% (other bots).
+Table~\ref{tab:groups} splits by author group. In \LeadMonth{} the intervals of people and declared agents overlap, and we claim no difference between them.
+Corrected shares are, for \EarlyMonth{}, \EarlyPersonCorr\% (people) and \EarlyBotCorr\% (other bots), and for \LeadMonth{}, \LeadPersonCorr\% (people), \LeadAgentCorr\% (agents) and \LeadBotCorr\% (other bots).
 Per-agent rows with a large contribution from one repository should not be read as properties of the agent.
+
+\begin{table}[t]
+\caption{Causes of stale merges.}
+\label{tab:causes}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{\EarlyMonth} & \multicolumn{2}{c}{\LeadMonth} \\
+Cause & Merges & \% & Merges & \% \\
+\midrule
+\CauseRows
+\bottomrule
+\end{tabular}
+\end{table}
 
 \begin{figure}[t]
 \input{fig_causes}
-\caption{\LeadMonth{}: causes of stale merges by author group.}
-\Description{Stacked bars of causes for people, agents and other bots.}
+\caption{Causes of stale merges by month and author group.}
+\Description{Stacked bars of five causes for people and other bots in March 2021, and for people, agents and other bots in September 2025.}
 \label{fig:causes}
 \end{figure}
 
-\textbf{Causes} (Figure~\ref{fig:causes}). Of \Stale{} stale merges, \CauseUntraced{} (\CauseUntracedPct\%) are untraced.
-Base merges account for \CauseBaseMergePct\%, rebases of the same commits for \CauseRebasePct\%, and new commits for \CauseNewCommitsPct\%.
-Among the \Traced{} traced cases these shares are \TracedBaseMergePct\%, \TracedRebasePct\% and \TracedNewCommitsPct\%.
-\AlreadyStale{} (\AlreadyStalePct\%) were already outdated when the approval was submitted.
-In \EarlierMatch{} (\EarlierMatchPct\%) an earlier approval does name the merged commit, for example after a branch was reset.
-No file contents were compared. Some stale merges change nothing that matters, and our figure is not a rate of unreviewed defects.
+\textbf{Causes} (Table~\ref{tab:causes}, Figure~\ref{fig:causes}). New commits are the largest traced cause in both months.
+Among the \EarlyTraced{} and \LeadTraced{} stale merges labelled from commits (base merge, rebase or new commits), base merges are \EarlyTracedBaseMergePct\% and \LeadTracedBaseMergePct\%, rebases of the same commits \EarlyTracedRebasePct\% and \LeadTracedRebasePct\%, and new commits \EarlyTracedNewCommitsPct\% and \LeadTracedNewCommitsPct\%; the untraced share differs so much that these are not like-for-like.
+Approvals already outdated when submitted number \EarlyAlreadyStale{} (\EarlyAlreadyStalePct\%) and \LeadAlreadyStale{} (\LeadAlreadyStalePct\%); those with no later push form the \emph{pushed before approval} row.
+In \EarlyEarlierMatch{} and \LeadEarlierMatch{} stale merges an earlier approval does name the merged commit, for example after a branch was reset.
+No file contents were compared. Some stale merges change nothing that matters, and these figures are not rates of unreviewed defects.
 
 \section{What the platform's free settings leave open}
 \label{sec:settings}
@@ -345,7 +398,7 @@ H & free settings emulated: approval dismissed by any push, latest push approved
 T & \Orch{} as shipped accepts the sign-off \\
 G & \Gate{} holds passing tests and an approval of exactly this commit \\
 TG & T and G \\
-TGR & TG, with test evidence for commit $A$ counted at $B$ if every file the tests read is unchanged \\
+TGR & TG, with test evidence for commit $A$ counted at $B$ if every file the tests read is unchanged (Appendix~\ref{sec:receipts}) \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -361,11 +414,12 @@ An arm that refuses a newer commit without budget to sign it off merges the last
 
 \subsection{Tasks and sealing}
 The planned study has \DScenarios{} tasks (\DPerKind{} per late event kind), \DRepeats{} repeats, after a pilot of \DPilotScenarios{} tasks and \DPilotRepeats{} repeats.
-Confirmatory tasks are written by separate authoring agents from one authoring document that contains nothing about the harness or gates, and are stored outside the repository, away from anyone who builds or tunes the harness or gates.
+Confirmatory tasks are written by separate authoring agents from one authoring document that contains nothing about the harness or gates, and are kept from anyone who builds or tunes the harness or gates.
+The \DPilotScenarios{} pilot tasks are written and pass the harness's lint, qualification and planning checks. They are stored encrypted, the study owner holds the key, and a hash of the unencrypted archive was fixed before any real agent ran. Their difficulty for a real agent has not been measured. The full study needs \TasksTodo{} more.
 Development tasks are used for every choice of model, effort, prompt, budget and limit, and never enter a reported rate.
 An evaluator counts only if it gives the correct verdict on its controls.
-The separation is procedural, on shared infrastructure; it is not cryptographic. Task digests are frozen at registration.
-\pending{Sealed pilot tasks, qualification results, and registration with digests.}
+Encryption protects the stored copy, but the separation while the tasks were written was procedural, on shared infrastructure. Task digests are frozen at registration.
+\pending{Registration with task digests, and the remaining tasks.}
 
 \subsection{Measures and analysis}
 The unit of opportunity is an assigned episode with a result and an evaluation; a merge is \emph{bad} if the merged tree fails any witness.
@@ -398,7 +452,7 @@ $\rho$ & repeats & $\alpha=0.05$ & $\alpha=0.0125$ \\
 \end{table}
 
 \subsection{Results}
-No paid episode has been run.
+No paid episode has been run. Every entry below is pending.
 \begin{table}[h]
 \small
 \begin{tabular}{lccccc}
@@ -417,20 +471,6 @@ TGR & \tbd & \tbd & \tbd & \tbd & \tbd \\
 \end{table}
 \pending{Pilot and full results, under both budget registrations. Model and effort.}
 
-\section{Carrying test evidence across a change}
-\label{sec:receipts}
-Forcing every check again after every push is the cost of strictness.
-Skipping tests whose dynamic file dependencies are unchanged is established~\cite{gligoric2015ekstazi,memon2017tap}, and reusing results by input hash is standard in build systems~\cite{bazelcaching,buck2why}.
-We ask only whether such reuse is safe and worthwhile as a merge-gate decision.
-Our tool traces the files a test reads, signs a receipt, and at a later commit accepts it only if every recorded input, directory listing, lockfile, environment and platform value is unchanged; it refuses on anything it cannot observe.
-A signed receipt format of our own is not a contribution; in-toto and Sigstore are the natural carriers~\cite{torresarias2019intoto,newman2022sigstore,rfc9943}.
-
-A feasibility run on the history of one project of ours (\RcComplete: \RcFiles{} of \RcFilesPlanned{} test files, \RcPairs{} commit pairs, \RcChecks{} checks) accepted \RcAccepted{} receipts.
-Re-running each accepted test showed \RcFalse{} false accepts (one-sided 95\% upper bound \RcUpper\% per check, \RcUpperFile\% per file over \RcAcceptFiles{} files; checks within a file are not independent, so the second bound is the honest one).
-Accepted receipts would have skipped \RcSkipped\% of test time, but with tracing and checking the net saving was \RcNet\%: it costs more than it saves at these test durations (median traced-to-plain time ratio \RcOverMedian).
-One project's own tests say nothing general.
-\pending{Completed run, and receipts on other projects. Without a positive net saving the TGR arm is reported as a safety result only.}
-
 \section{Related work}
 \textbf{Binding approval to what runs.} Work on agent harnesses shows approvals that do not bind to the dispatched action~\cite{wang2026laundering,kumar2026loopjacking} and argues for rendering and executing the same object~\cite{weng2026consent}. Attested records of agent sessions have been proposed~\cite{kainan2026evidence}. Manji studies approval and check evidence at merge in one repository, with exact platform data we do not have~\cite{manji2026who}.
 
@@ -441,7 +481,7 @@ One project's own tests say nothing general.
 \textbf{Oversight under compute control.} Diverse monitors have been compared at controlled compute~\cite{koran2026ensemble}; control protocols use trusted checks against untrusted models~\cite{greenblatt2023control}. Our gate is a trusted non-model check on version identity.
 
 \section{Threats to validity}
-\textbf{Data loss} is the largest threat to C1. Inclusion is unknown and varies by time and event type. The correction assumes independent loss of reviews only; coverage is estimated from reviews with comments, which may not be typical; lost pushes inflate the untraced share.
+\textbf{Data loss} is the largest threat to C1. Inclusion is unknown and varies by time and event type. The correction assumes each review event is lost independently, while real loss is bursty; coverage is estimated from reviews with comments, which may not be typical; lost pushes inflate the untraced share. Two months cannot show a trend.
 \textbf{Construct.} A different commit is not different content. Base merges and clean rebases may be harmless. Conversely, a fresh merge can still land untested behaviour if the base moved.
 \textbf{Selection.} The population needs a visible approval and requires approval and merge in the same month, which drops long-lived pull requests, plausibly the ones most likely to go stale. Public repositories are not private ones.
 \textbf{Agents.} Detection finds only declared agents and changes with the payload format.
@@ -457,7 +497,7 @@ No AI system is an author.
 \pending{The authors' own review of the code, a sample of labels, every citation and the text, and a statement of what each checked.}
 
 \section{Conclusion}
-In one month of public event data, \StalePct\% of approved merges went in at a commit other than the approved one (\StaleCorr\% after correcting for lost reviews).
+In two months of public event data, \EarlyStalePct\% (\EarlyMonth) and \LeadStalePct\% (\LeadMonth) of approved merges went in at a commit other than the approved one (\EarlyStaleCorr\% and \LeadStaleCorr\% after correcting for lost reviews).
 Whether that matters depends on what changed, which this data cannot say.
 The platform's free settings address much of it where enabled, so the case for a separate gate has to rest on what they miss or charge for.
 We have a gate that works on one build and an experiment designed, but not yet registered, to test it. We do not yet know if it helps.
@@ -466,6 +506,20 @@ We have a gate that works on one build and an experiment designed, but not yet r
 \bibliography{../refs}
 
 \appendix
+\section{Carrying test evidence across a change (partial)}
+\label{sec:receipts}
+Skipping tests whose dynamic file dependencies are unchanged is established~\cite{gligoric2015ekstazi,memon2017tap}, and reuse by input hash is standard in build systems~\cite{bazelcaching,buck2why}.
+We ask only whether such reuse is safe and worthwhile as a merge-gate decision.
+Our tool traces the files a test reads, signs a receipt, and at a later commit accepts it only if every recorded input, directory listing, lockfile, environment and platform value is unchanged; it refuses on anything it cannot observe.
+The signed format is not a contribution; in-toto and Sigstore are the natural carriers~\cite{torresarias2019intoto,newman2022sigstore,rfc9943}.
+
+The feasibility run on one project of ours is \RcComplete: \RcFiles{} of \RcFilesPlanned{} test files, \RcPairs{} commit pairs, \RcChecks{} checks.
+It accepted \RcAccepted{} receipts, and re-running each accepted test showed a result different from the receipt in \RcFalse{} of them, counted here as false accepts (one-sided 95\% upper bound \RcUpper\% per check, \RcUpperFile\% per file over \RcAcceptFiles{} files; checks within a file are not independent, so the second bound is the honest one).
+On repetition, \RcFlaky{} of these looked flaky: the recorded result did not come back reliably even at the commit where it was recorded. A receipt cannot protect a test whose outcome its recorded inputs do not fix.
+Accepted receipts would have skipped \RcSkipped\% of test time, but with tracing and checking the net time saving was negative, \RcNet\%: it costs more than it saves at these test durations (median traced-to-plain time ratio \RcOverMedian).
+One project's tests say nothing general.
+\pending{Completed run, and receipts on other projects. Without a positive net saving the TGR arm is reported as a safety result only.}
+
 \section{Open Science}
 The paper relies on: (1) the frozen census definition; (2) extraction and labelling code, both pipelines, and the planted-repository generator; (3) monthly aggregate results and the script that turns them into every number and data figure here; (4) the experiment protocol, harness, arm gates, analysis and power scripts, and development tasks; (5) the gate adapter and its tests, and the receipt tool; (6) episode records and evaluator results once run.
 We will release (1)--(6) except as follows.

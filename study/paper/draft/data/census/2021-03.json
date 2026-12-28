@@ -1,0 +1,118 @@
+{
+ "month": "2021-03",
+ "merged": 2635080,
+ "merged_with_approval": 643742,
+ "commit_unknown": 0,
+ "review_event_coverage": 0.9902,
+ "coverage_n": 1196968,
+ "all": {
+  "merged_approved": 643742,
+  "repositories": 108640,
+  "stale": 94174,
+  "share": 0.14629,
+  "ci95": [
+   0.14294,
+   0.14967
+  ],
+  "mean_of_repository_shares": 0.11377,
+  "largest_repository_share_of_rows": 0.00356
+ },
+ "fragile": 30469,
+ "share_corrected_for_lost_events": 0.14576,
+ "corrected_by_group": {
+  "person": 0.15302,
+  "agent": 0.0,
+  "bot": 0.09411
+ },
+ "groups": {
+  "person": {
+   "merged_approved": 564477,
+   "repositories": 99047,
+   "stale": 86681,
+   "share": 0.15356,
+   "ci95": [
+    0.14983,
+    0.15735
+   ],
+   "mean_of_repository_shares": 0.12033,
+   "largest_repository_share_of_rows": 0.00406
+  },
+  "agent": {
+   "merged_approved": 7,
+   "repositories": 4,
+   "stale": 0,
+   "share": 0.0,
+   "ci95": [
+    0.0,
+    0.0
+   ],
+   "mean_of_repository_shares": 0.0,
+   "largest_repository_share_of_rows": 0.42857
+  },
+  "bot": {
+   "merged_approved": 79258,
+   "repositories": 15937,
+   "stale": 7493,
+   "share": 0.09454,
+   "ci95": [
+    0.08724,
+    0.10215
+   ],
+   "mean_of_repository_shares": 0.06403,
+   "largest_repository_share_of_rows": 0.01364
+  }
+ },
+ "agents": {
+  "devin": {
+   "merged_approved": 7,
+   "repositories": 4,
+   "stale": 0,
+   "share": 0.0,
+   "ci95": [
+    0.0,
+    0.0
+   ],
+   "mean_of_repository_shares": 0.0,
+   "largest_repository_share_of_rows": 0.42857
+  }
+ },
+ "causes": {
+  "untraced": 5595,
+  "pushed_before_approval": 4222,
+  "base_merge": 14475,
+  "rebase_same_commits": 8145,
+  "new_commits": 61737
+ },
+ "causes_by_group": {
+  "person": {
+   "untraced": 5333,
+   "pushed_before_approval": 3890,
+   "base_merge": 13098,
+   "rebase_same_commits": 6545,
+   "new_commits": 57815
+  },
+  "agent": {
+   "untraced": 0,
+   "pushed_before_approval": 0,
+   "base_merge": 0,
+   "rebase_same_commits": 0,
+   "new_commits": 0
+  },
+  "bot": {
+   "untraced": 262,
+   "pushed_before_approval": 332,
+   "base_merge": 1377,
+   "rebase_same_commits": 1600,
+   "new_commits": 3922
+  }
+ },
+ "already_stale_when_given": 6221,
+ "some_earlier_approval_matches": 151,
+ "missing_hours": 0,
+ "source": "gharchive",
+ "extras": {
+  "stale": 94174,
+  "untraced_no_push": 1792,
+  "agent_on_prefixed_branch": 7
+ }
+}

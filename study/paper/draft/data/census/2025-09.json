@@ -8,33 +8,33 @@
  "all": {
   "merged_approved": 314363,
   "repositories": 83941,
-  "stale": 51104,
-  "share": 0.16256,
+  "stale": 51095,
+  "share": 0.16254,
   "ci95": [
-   0.15688,
-   0.16774
+   0.15706,
+   0.16794
   ],
-  "mean_of_repository_shares": 0.1291,
+  "mean_of_repository_shares": 0.12907,
   "largest_repository_share_of_rows": 0.01143
  },
- "fragile": 9386,
- "share_corrected_for_lost_events": 0.15681,
+ "fragile": 9358,
+ "share_corrected_for_lost_events": 0.15608,
  "corrected_by_group": {
-  "person": 0.17105,
-  "agent": 0.15902,
-  "bot": 0.11664
+  "person": 0.17061,
+  "agent": 0.15792,
+  "bot": 0.11504
  },
  "groups": {
   "person": {
    "merged_approved": 226060,
    "repositories": 62072,
-   "stale": 40130,
-   "share": 0.17752,
+   "stale": 40125,
+   "share": 0.1775,
    "ci95": [
-    0.16994,
-    0.18461
+    0.16983,
+    0.18494
    ],
-   "mean_of_repository_shares": 0.14808,
+   "mean_of_repository_shares": 0.14807,
    "largest_repository_share_of_rows": 0.0159
   },
   "agent": {
@@ -43,8 +43,8 @@
    "stale": 1281,
    "share": 0.1654,
    "ci95": [
-    0.14508,
-    0.19331
+    0.14411,
+    0.19184
    ],
    "mean_of_repository_shares": 0.13545,
    "largest_repository_share_of_rows": 0.0133
@@ -52,13 +52,13 @@
   "bot": {
    "merged_approved": 80558,
    "repositories": 24820,
-   "stale": 9693,
-   "share": 0.12032,
+   "stale": 9689,
+   "share": 0.12027,
    "ci95": [
-    0.11448,
-    0.12598
+    0.11456,
+    0.12545
    ],
-   "mean_of_repository_shares": 0.08626,
+   "mean_of_repository_shares": 0.08622,
    "largest_repository_share_of_rows": 0.00739
   }
  },
@@ -81,8 +81,8 @@
    "stale": 131,
    "share": 0.24125,
    "ci95": [
-    0.20173,
-    0.28269
+    0.2,
+    0.28419
    ],
    "mean_of_repository_shares": 0.24337,
    "largest_repository_share_of_rows": 0.03867
@@ -93,8 +93,8 @@
    "stale": 210,
    "share": 0.45455,
    "ci95": [
-    0.25532,
-    0.65229
+    0.25886,
+    0.6465
    ],
    "mean_of_repository_shares": 0.27926,
    "largest_repository_share_of_rows": 0.22294
@@ -105,8 +105,8 @@
    "stale": 860,
    "share": 0.14029,
    "ci95": [
-    0.127,
-    0.15444
+    0.12732,
+    0.15418
    ],
    "mean_of_repository_shares": 0.11966,
    "largest_repository_share_of_rows": 0.00816
@@ -117,8 +117,8 @@
    "stale": 15,
    "share": 0.23438,
    "ci95": [
-    0.14493,
-    0.33333
+    0.14286,
+    0.32878
    ],
    "mean_of_repository_shares": 0.2093,
    "largest_repository_share_of_rows": 0.09375
@@ -129,8 +129,8 @@
    "stale": 29,
    "share": 0.16477,
    "ci95": [
-    0.09426,
-    0.26853
+    0.09398,
+    0.2716
    ],
    "mean_of_repository_shares": 0.20626,
    "largest_repository_share_of_rows": 0.25
@@ -141,8 +141,8 @@
    "stale": 36,
    "share": 0.09809,
    "ci95": [
-    0.05575,
-    0.15715
+    0.05516,
+    0.16016
    ],
    "mean_of_repository_shares": 0.13834,
    "largest_repository_share_of_rows": 0.20436
@@ -158,33 +158,42 @@
   }
  },
  "causes": {
-  "untraced": 18783,
-  "base_merge": 4544,
-  "rebase_same_commits": 2415,
-  "new_commits": 25362
+  "untraced": 19274,
+  "pushed_before_approval": 1000,
+  "base_merge": 4540,
+  "rebase_same_commits": 2417,
+  "new_commits": 23864
  },
  "causes_by_group": {
   "person": {
-   "untraced": 14780,
-   "base_merge": 3536,
-   "rebase_same_commits": 1528,
-   "new_commits": 20286
+   "untraced": 15329,
+   "pushed_before_approval": 824,
+   "base_merge": 3532,
+   "rebase_same_commits": 1530,
+   "new_commits": 18910
   },
   "agent": {
-   "untraced": 406,
+   "untraced": 398,
+   "pushed_before_approval": 42,
    "base_merge": 213,
    "rebase_same_commits": 24,
-   "new_commits": 638
+   "new_commits": 604
   },
   "bot": {
-   "untraced": 3597,
+   "untraced": 3547,
+   "pushed_before_approval": 134,
    "base_merge": 795,
    "rebase_same_commits": 863,
-   "new_commits": 4438
+   "new_commits": 4350
   }
  },
- "already_stale_when_given": 1350,
- "some_earlier_approval_matches": 186,
+ "already_stale_when_given": 1343,
+ "some_earlier_approval_matches": 40,
  "missing_hours": 0,
- "source": "gharchive"
+ "source": "gharchive",
+ "extras": {
+  "stale": 51095,
+  "untraced_no_push": 17774,
+  "agent_on_prefixed_branch": 6837
+ }
 }

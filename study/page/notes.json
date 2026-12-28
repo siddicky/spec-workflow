@@ -46,7 +46,7 @@
   ],
   [
    "Reusable receipts",
-   "No wrong reuse so far, but tracing costs more time than it saves. I expect to move this to an appendix."
+   "The safety test found one wrong reuse so far. That test also failed all three reruns at its own original commit, so it is unreliable rather than broken by the change, but it counts. Tracing costs more time than reuse saves, so this moved to an appendix."
   ],
   [
    "Related work",
@@ -54,7 +54,7 @@
   ],
   [
    "Paper",
-   "First draft written. Its experiment section is empty until the pilot runs."
+   "Eight-page draft with both months and the pipeline checks. Its experiment section is empty until the pilot runs."
   ]
  ]
 }

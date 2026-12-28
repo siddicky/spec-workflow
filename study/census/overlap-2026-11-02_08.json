@@ -1,0 +1,57 @@
+{
+ "window": [
+  "2026-11-02",
+  "2026-11-09"
+ ],
+ "events": {
+  "approvals": {
+   "gharchive": 12055,
+   "mirror": 686076,
+   "both": 9883,
+   "gharchive_share_of_mirror": 0.0144,
+   "mirror_share_of_gharchive": 0.8198
+  },
+  "merges": {
+   "gharchive": 87576,
+   "mirror": 4659405,
+   "both": 69441,
+   "gharchive_share_of_mirror": 0.0149,
+   "mirror_share_of_gharchive": 0.7929
+  }
+ },
+ "comment_method_coverage": {
+  "gharchive": 0.0749,
+  "mirror": 0.7865
+ },
+ "gharchive": {
+  "merged_approved": 139,
+  "repositories": 136,
+  "stale": 23,
+  "share": 0.16547,
+  "ci95": [
+   0.1049,
+   0.23188
+  ],
+  "corrected": 0.16547,
+  "corrected_with_measured_coverage": 0.16547
+ },
+ "mirror": {
+  "merged_approved": 354409,
+  "repositories": 85108,
+  "stale": 41294,
+  "share": 0.11652,
+  "ci95": [
+   0.11228,
+   0.12057
+  ],
+  "corrected": 0.10383
+ },
+ "same_merges": {
+  "n": 97,
+  "stale_in_both": 9,
+  "stale_only_in_gharchive": 7,
+  "stale_only_in_mirror": 2,
+  "fresh_in_both": 79,
+  "mirror_share_on_these": 0.1134
+ }
+}
