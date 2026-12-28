@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { setupTestEnv } from "./helpers/env.mjs";
+import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import {
   createNewRulesBuild,
   drivers,
@@ -22,6 +22,7 @@ import {
 let env;
 after(() => env.cleanup());
 env = setupTestEnv("rt-earlier-flags-");
+putRealGitFirstOnPath();
 
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
@@ -43,12 +44,10 @@ const WEAK = testFile("test", KEPT);
 const REPO_FILES = { [A]: GOOD, [B]: GOOD };
 const ownFile = (n) => `src/f${n}.txt`;
 
-const MAX_STEPS = 6;
+const MAX_STEPS = 7;
 const claimsOfStep = (n) => [`AC-${n}`, `P-${n}.1`, `T-${n}`];
-installFakeDocker(env.root, {
-  model: { services: Object.fromEntries(["web", "web-api", "web-web"].map((name) => [name, { build: { context: "." } }])) },
-  exec: execRules(Array.from({ length: MAX_STEPS }, (_, i) => claimsOfStep(i + 1)).flat()),
-});
+const docker = installFakeDocker(env.root);
+const CHECK_ANSWERS = execRules(Array.from({ length: MAX_STEPS }, (_, i) => claimsOfStep(i + 1)).flat());
 
 const tick = (text) => `\`${text}\``;
 const planText = (steps, repos) => [
@@ -100,6 +99,11 @@ let builds = 0;
 async function createBuild(steps, { repos } = {}) {
   const dir = path.join(env.root, `b${++builds}`);
   fs.mkdirSync(dir);
+  const services = repos?.map((alias) => `web-${alias}`) ?? ["web"];
+  docker.setControl({
+    model: { services: Object.fromEntries(services.map((name) => [name, { build: { context: "." } }])) },
+    exec: CHECK_ANSWERS,
+  });
   const place = repos
     ? { workspace: makeWorkspace(dir, "ws", repos, { stateDir: env.stateDir, files: REPO_FILES }).ws }
     : { repo: makeRepo(dir, "repo", { stateDir: env.stateDir, files: REPO_FILES }) };
@@ -107,7 +111,7 @@ async function createBuild(steps, { repos } = {}) {
   write(plan, planText(steps, repos));
   write(path.join(dir, "build.md"), specText(steps));
   const runtime = runtimeFor(steps.flatMap((_, i) => claimsOfStep(i + 1).slice(0, 2)));
-  if (repos) for (const check of Object.values(runtime.checks)) check.service = `web-${repos[0]}`;
+  if (repos) for (const check of Object.values(runtime.checks)) [check.service] = services;
   const run = await createNewRulesBuild(tools, dir, { ...place, plan, runtime, params: { lane_iter_cap: 1 } });
   return { ...run, dir };
 }
@@ -134,10 +138,12 @@ async function answerReview(run, lane, { output_file: file }, ...lines) {
 }
 
 const WORDS = "an assertion was dropped";
-async function acceptWithProblem(run, task, lane) {
-  await answerReview(run, lane, await assignReview(run, lane), `FLAG J-1: PROBLEM — ${WORDS}`, `ATTEST ${task}: PARTIAL — restore the tests`);
+async function acceptWithProblem(run, task, lane, ...unasked) {
+  const attest = await assignReview(run, lane);
+  await answerReview(run, lane, attest, `FLAG J-1: PROBLEM — ${WORDS}`, ...unasked, `ATTEST ${task}: PARTIAL — restore the tests`);
   const { open_flags: open } = await D.call("resolve_task", { run_id: run.run_id, task_id: task, resolution: "accepted", reason: "ship it" });
   assert.deepEqual(open.map(({ name, answer }) => [name, answer]), [[`${task}/${lane}/J-1`, "PROBLEM"]]);
+  return attest;
 }
 
 async function mergeWave(run) {
@@ -189,17 +195,18 @@ const complete = (run) => D.call("close_impl_run", { run_id: run.run_id, outcome
 function originalDiff(run, task, file) {
   const state = stateOf(run);
   const lane = laneIn(state, task);
-  const { base_sha: base } = state.waves.find((wave) => wave.n === lane.wave);
-  return git(state.repo, "diff", `${base}..${lane.last_head_sha}`, "--", file);
+  const { base_sha: base, bases } = state.waves.find((wave) => wave.n === lane.wave);
+  return git(lane.worktree, "diff", `${base ?? bases[lane.repo]}..${lane.last_head_sha}`, "--", file);
 }
 
+const changeInLane = (run, task, files) => writeInLane(run, task, { [ownFile(task.slice(2))]: "ok\n", ...files });
 async function startTask(run, task, files) {
   await route(run, task);
-  return writeInLane(run, task, { [ownFile(task.slice(2))]: "ok\n", ...files });
+  return changeInLane(run, task, files);
 }
 
-async function flaggedBuild(steps, options) {
-  const run = await createBuild(steps, options);
+async function flaggedBuild(steps) {
+  const run = await createBuild(steps);
   await acceptWithProblem(run, "T-1", await startTask(run, "T-1", { [A]: WEAK }));
   await mergeWave(run);
   return run;
@@ -207,11 +214,15 @@ async function flaggedBuild(steps, options) {
 
 const repairedBuild = once(async () => {
   const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1 }, { dependsOn: 2, files: [A] }]);
-  const untouched = await startTask(run, "T-2", {});
+  const untouched = await startTask(run, "T-2", { [` ${A}`]: GOOD });
+  const { base_sha: base } = stateOf(run).waves.at(-1);
+  const { worktree, last_head_sha: head } = laneIn(stateOf(run), "T-2");
+  const { stdout: changed } = spawnSync("git", ["diff", "--name-only", "-z", `${base}..${head}`], { cwd: worktree, encoding: "utf8" });
   const plain = await assignReview(run, untouched);
+  const { earlier_flags: names } = laneIn(stateOf(run), "T-2").attest;
   await answerReview(run, untouched, plain, `EARLIER ${FLAG}: OK — restored`, fixed("T-2"));
   await mergeWave(run);
-  const afterUnasked = { answers: answersOf(run, "T-2"), blocked: await blockedClauses(run) };
+  const unasked = { changed, prompt: plain.prompt, names, answers: answersOf(run, "T-2"), blocked: await blockedClauses(run) };
 
   const lane = await startTask(run, "T-3", { [A]: GOOD });
   const asked = await assignReview(run, lane);
@@ -221,7 +232,7 @@ const repairedBuild = once(async () => {
   await mergeWave(run);
   const landedState = fs.readFileSync(run.state_file);
   const afterMerge = await blockedClauses(run);
-  return { run, plain, afterUnasked, lane, asked, askedState, beforeMerge, afterMerge, landedState };
+  return { run, unasked, lane, asked, askedState, beforeMerge, afterMerge, landedState };
 });
 
 async function atState(run, saved, change, check) {
@@ -256,10 +267,10 @@ test("P-3.1 the review of a task that changes the flagged file is asked about th
   ]);
 });
 
-test("P-3.1 a review that was not asked has no section, and its answer clears nothing", async () => {
-  const { plain, afterUnasked } = await repairedBuild();
-  assert.doesNotMatch(plain.prompt, /## Earlier test flags|EARLIER/);
-  assert.deepEqual(afterUnasked, { answers: null, blocked: ["AC-1.E1", "AC-3.E1"] });
+test("P-3.1 a task that changes only a file named like the flagged file after a space is not asked, and its answer clears nothing", async () => {
+  const { unasked: { prompt, ...rest } } = await repairedBuild();
+  assert.doesNotMatch(prompt, /## Earlier test flags|EARLIER/);
+  assert.deepEqual(rest, { changed: ` ${A}\0${ownFile(2)}\0`, names: undefined, answers: null, blocked: ["AC-1.E1", "AC-3.E1"] });
 });
 
 test("P-3.1 without an open flag the prompt keeps its bytes, and only a flag that can be judged is asked", async () => {
@@ -318,47 +329,6 @@ test("P-3.1 without an open flag the prompt keeps its bytes, and only a flag tha
   assert.match(unanswered, /The earlier reviewer's answer: none\n/);
 });
 
-test("P-3.1 a task of the same wave does not contain the flagged change and is not asked", async () => {
-  const run = await createBuild([{ files: [A], cmd: `node ${A}` }, {}]);
-  await route(run, "T-1", "T-2");
-  const flagged = await writeInLane(run, "T-1", { [ownFile(1)]: "ok\n", [A]: WEAK });
-  const beside = await writeInLane(run, "T-2", { [ownFile(2)]: "ok\n", [A]: `// said twice\n${GOOD}` });
-  await acceptWithProblem(run, "T-1", flagged);
-  const attest = await assignReview(run, beside);
-  assert.doesNotMatch(attest.prompt, /EARLIER/);
-  await answerReview(run, beside, attest, `EARLIER ${FLAG}: OK — restored`, fixed("T-2"));
-  assert.equal(answersOf(run, "T-2"), null);
-});
-
-test("P-3.1 a task that changes only a file named like the flagged file after a space is not asked", async () => {
-  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, cmd: `node ${A}` }]);
-  await route(run, "T-2");
-  const lane = await writeInLane(run, "T-2", { [` ${A}`]: GOOD });
-  const state = stateOf(run);
-  const { worktree, last_head_sha: head } = laneIn(state, "T-2");
-  const { stdout: changed } = spawnSync("git", ["diff", "--name-only", "-z", `${state.waves.at(-1).base_sha}..${head}`], { cwd: worktree, encoding: "utf8" });
-  assert.equal(changed, ` ${A}\0`);
-  assert.equal(await heldByFlag(run), true);
-  assert.doesNotMatch((await assignReview(run, lane)).prompt, /EARLIER/);
-  assert.equal(laneIn(stateOf(run), "T-2").attest.earlier_flags, undefined);
-});
-
-test("P-3.1 in a workspace only a task of the flagged repo is asked", async () => {
-  const run = await flaggedBuild([
-    { repo: "web", files: [A] },
-    { repo: "web", files: [A], dependsOn: 1 },
-    { repo: "api", files: [A], dependsOn: 1 },
-  ], { repos: ["api", "web"] });
-  await route(run, "T-2", "T-3");
-  const sections = {};
-  for (const task of ["T-2", "T-3"]) {
-    const lane = await writeInLane(run, task, { [ownFile(task.slice(2))]: "ok\n", [A]: `${GOOD}// ${task}\n` });
-    sections[task] = sectionOf((await assignReview(run, lane)).prompt);
-  }
-  assert.ok(sections["T-2"]?.includes(`\n-${DROPPED}\n`), sections["T-2"]);
-  assert.equal(sections["T-3"], null);
-});
-
 test("P-3.2 only an OK for exactly this flag, on the last iteration of the lane, clears it", async () => {
   const { run, landedState } = await repairedBuild();
   const heldWhen = async (change) => {
@@ -390,99 +360,172 @@ test("P-3.2 an OK to the earlier flag releases its clauses only once the lane ha
   assert.equal(closed.outcome, "complete");
 });
 
-test("P-3.3 an OK to the later task's own flag on the same file leaves the earlier flag open", async () => {
-  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, files: [A] }]);
-  const lane = await startTask(run, "T-2", { [A]: testFile("test") });
-  const first = await assignReview(run, lane);
-  const own = laneIn(stateOf(run), "T-2").attest.flags.map(({ id, kind, file }) => ({ id, kind, file }));
-  assert.deepEqual(own, [{ id: "J-1", kind: "likely_weakened", file: A }]);
-  assert.doesNotMatch(first.prompt, /T-2\/L-2\/J-1/);
-
-  const repeated = await answerReview(run, lane, first, `EARLIER ${FLAG}: OK — restored`, fixed("T-2"));
-  assert.deepEqual(repeated.unanswered_flags, ["J-1"]);
-  const second = await assignReview(run, lane);
-  assert.notEqual(sectionOf(first.prompt), null);
-  assert.equal(sectionOf(second.prompt), sectionOf(first.prompt));
-
-  const { lane_status: status } = await answerReview(run, lane, second, "FLAG J-1: OK — the step asks for it", fixed("T-2"));
-  assert.equal(status, "done");
-  assert.deepEqual(answersOf(run, "T-2"), [{ name: FLAG, answer: null, words: null }]);
-  await mergeWave(run);
-  const clauses = await clausesOf(run);
-  for (const id of ["AC-1.E1", "AC-2.E1"]) {
-    assert.equal(clauses[id].status, "blocked");
-    assert.equal(clauses[id].reason, `pending_review: J-1 ${A}: likely_weakened (${FLAG})`);
-  }
-  await assert.rejects(complete(run), /contract obligations outstanding: AC-1\.E1 \(blocked\), AC-2\.E1 \(blocked\)/);
-});
-
 const OK = `EARLIER ${FLAG}: OK — restored`;
 const PROBLEM = `EARLIER ${FLAG}: PROBLEM — one case is still missing`;
 const RESTORED = { answer: "OK", words: "restored" };
 const STILL_WEAK = { answer: "PROBLEM", words: "one case is still missing" };
 const MISSING = { answer: null, words: null };
-const KEEPS_OPEN = [
-  { task: "T-2", review: "no answer", lines: [], said: MISSING },
-  { task: "T-3", review: "an OK inside a code block", lines: ["```", OK, "```"], said: MISSING },
-  { task: "T-4", review: "an OK followed by a PROBLEM", lines: [OK, PROBLEM], said: STILL_WEAK },
-  { task: "T-5", review: "a PROBLEM", lines: [PROBLEM], said: STILL_WEAK },
-];
+const inSpan = (line) => ["The form asked for is `", line, "` and nothing else.", ""];
+
+const KEPT_REPAIR_TASK = "T-9";
+const VERDICT = fixed(KEPT_REPAIR_TASK);
 const READINGS = [
-  { lines: [OK], said: RESTORED },
-  { lines: [`EARLIER ${FLAG}: OK - restored`], said: RESTORED },
-  { lines: [OK, `EARLIER ${FLAG}: OK — and stricter`], said: RESTORED },
-  { lines: [OK, `EARLIER ${FLAG}: not sure`], said: MISSING },
-  { lines: [`EARLIER ${FLAG}: not sure`], said: MISSING },
-  { lines: [`EARLIER ${FLAG}: OK`], said: MISSING },
-  { lines: [`I think EARLIER ${FLAG}: OK — restored`], said: MISSING },
-  { lines: [`EARLIER ${FLAG}0: OK — restored`], said: MISSING },
-  { lines: ["EARLIER T-1/L-2/J-1: OK — restored", "EARLIER J-1: OK — restored"], said: MISSING },
-  { lines: [`> ${OK}`], said: MISSING },
-  { lines: ["REPRO R-1: it is still weak", OK], said: MISSING },
-  { lines: [OK, `- **EARLIER \`${FLAG}\`: PROBLEM — one case is still missing**`], said: STILL_WEAK },
-  { lines: [PROBLEM, OK], said: STILL_WEAK },
-  { lines: [`EARLIER ${FLAG}: PROBLEM`], said: { answer: "PROBLEM", words: null } },
+  { lines: [OK, VERDICT], said: RESTORED },
+  { lines: [`EARLIER ${FLAG}: OK - restored`, VERDICT], said: RESTORED },
+  { lines: [OK, `EARLIER ${FLAG}: OK — and stricter`, VERDICT], said: RESTORED },
+  { lines: [OK, `EARLIER ${FLAG}: not sure`, VERDICT], said: MISSING },
+  { lines: [`EARLIER ${FLAG}: not sure`, VERDICT], said: MISSING },
+  { lines: [`EARLIER ${FLAG}: OK`, VERDICT], said: MISSING },
+  { lines: [`I think EARLIER ${FLAG}: OK — restored`, VERDICT], said: MISSING },
+  { lines: [`EARLIER ${FLAG}0: OK — restored`, VERDICT], said: MISSING },
+  { lines: ["EARLIER T-1/L-2/J-1: OK — restored", "EARLIER J-1: OK — restored", VERDICT], said: MISSING },
+  { lines: [`> ${OK}`, VERDICT], said: MISSING },
+  { lines: ["```", OK, "```", VERDICT], said: MISSING },
+  { lines: ["REPRO R-1: it is still weak", OK, VERDICT], said: MISSING },
+  { lines: [OK, `- **EARLIER \`${FLAG}\`: PROBLEM — one case is still missing**`, VERDICT], said: STILL_WEAK },
+  { lines: [PROBLEM, OK, VERDICT], said: STILL_WEAK },
+  { lines: [`EARLIER ${FLAG}: PROBLEM`, VERDICT], said: { answer: "PROBLEM", words: null } },
+
+  { lines: [VERDICT, OK], said: MISSING },
+  { lines: [OK, VERDICT, OK], said: RESTORED },
+  { lines: [`ATTEST ${KEPT_REPAIR_TASK}: PARTIAL — a first impression`, OK, VERDICT], said: RESTORED },
+  { lines: [VERDICT, OK, VERDICT], said: RESTORED },
+  { lines: [VERDICT, OK, fixed("T-1")], said: MISSING },
+  { lines: [VERDICT, OK, "REPRO R-1: a test quotes the verdict", "FILE: test/r.test.mjs", `CMD: node ${A}`, "```js", VERDICT, "```"], said: MISSING },
+  { lines: [VERDICT, PROBLEM], said: STILL_WEAK },
+  { lines: [OK, VERDICT, PROBLEM], said: STILL_WEAK },
+
+  { lines: [...inSpan(OK), VERDICT], said: MISSING },
+  { lines: ["The form is ``", "one ` tick", OK, "``.", "", VERDICT], said: MISSING },
+  { lines: [...inSpan(PROBLEM), VERDICT], said: STILL_WEAK },
+  { lines: [...inSpan(OK), OK, VERDICT], said: RESTORED },
+  { lines: ["The test runs `node` again.", OK, "It has `both` cases.", VERDICT], said: RESTORED },
+  { lines: ["An escaped \\` tick", OK, "and another ` tick", VERDICT], said: RESTORED },
+  { lines: [`EARLIER ${FLAG}: OK — \`assert.equal(2, 2)\` is back`, VERDICT], said: { answer: "OK", words: "`assert.equal(2, 2)` is back" } },
+  { lines: [`EARLIER ${FLAG}: OK — back is \`assert`, ".equal`", VERDICT], said: { answer: "OK", words: "back is `assert" } },
 ];
 
+const KEEPS_OPEN = [
+  { task: "T-2", review: "no answer", said: MISSING },
+  { task: "T-3", review: "an OK only inside a code block, inside a code span over several lines and after the verdict", said: MISSING },
+  { task: "T-4", review: "an OK followed by a PROBLEM", said: STILL_WEAK },
+  { task: "T-6", review: "a PROBLEM", said: STILL_WEAK },
+];
+
+const conflictTaskOf = (run, task) => {
+  const state = stateOf(run);
+  return state.tasks.find(({ conflict_branch: branch }) => branch === laneIn(state, task).branch)?.id;
+};
+const landedOnlyThroughItsConflictLane = (run, task) => {
+  const state = stateOf(run);
+  const { id, superseded_by: by } = laneIn(state, task);
+  return by === "conflict lane" && state.waves.at(-1).merge.already.includes(id);
+};
+
 const keptOpenBuild = once(async () => {
-  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, ...[1, 2, 3, 4, 5].map((dependsOn) => ({ dependsOn, files: [A] }))]);
+  const run = await flaggedBuild([
+    { files: [A], cmd: `node ${A}` },
+    { dependsOn: 1, files: [A] },
+    { dependsOn: 1 },
+    { dependsOn: 2, files: [A] },
+    { dependsOn: 2 },
+    { dependsOn: 4, files: [A] },
+    { dependsOn: 4 },
+  ]);
   const later = {};
-  const reviewAndMerge = async (task, lines, probe = () => {}) => {
-    const lane = await startTask(run, task, { [A]: `${GOOD}// ${task}\n` });
-    const attest = await assignReview(run, lane);
-    await probe(lane, attest);
-    const { lane_status: status } = await answerReview(run, lane, attest, ...lines, fixed(task));
+  const review = async (task, lane, attest, ...lines) => {
+    const { lane_status: status } = await answerReview(run, lane, attest, ...lines);
     const { attest: verdict } = reviewIn(stateOf(run), task);
-    await mergeWave(run);
-    later[task] = { asked: sectionOf(attest.prompt) !== null, status, verdict, said: answersOf(run, task), held: await heldByFlag(run) };
+    later[task] = { asked: sectionOf(attest.prompt) !== null, status, verdict, said: answersOf(run, task) };
   };
+  const land = async (...tasks) => {
+    await mergeWave(run);
+    const held = await heldByFlag(run);
+    for (const task of tasks) later[task].held = held;
+  };
+
+  await route(run, "T-2", "T-3");
+  const weaker = await changeInLane(run, "T-2", { [A]: testFile("test") });
+  const beside = await changeInLane(run, "T-3", { [A]: `// T-3\n${WEAK}` });
+  const first = await assignReview(run, weaker);
+  const { flags } = laneIn(stateOf(run), "T-2").attest;
+  const { unanswered_flags: unanswered } = await answerReview(run, weaker, first, OK, fixed("T-2"));
+  const second = await assignReview(run, weaker);
+  await review("T-2", weaker, second, "FLAG J-1: OK — the step asks for it", fixed("T-2"));
+  await review("T-3", beside, await assignReview(run, beside), "```", OK, "```", ...inSpan(OK), fixed("T-3"), OK);
+  await land("T-2", "T-3");
+  const ownFlag = { flags, unanswered, first, second, clauses: await clausesOf(run) };
+
+  const landConflicting = async (beside, answer, repair, assertion) => {
+    await route(run, beside, repair);
+    const lanes = [
+      [beside, await changeInLane(run, beside, { [A]: testFile("test", KEPT, assertion) }), answer],
+      [repair, await changeInLane(run, repair, { [A]: GOOD }), [OK]],
+    ];
+    for (const [task, lane, lines] of lanes) await review(task, lane, await assignReview(run, lane), ...lines, fixed(task));
+    await land(beside, repair);
+  };
+  const resolveConflict = async (repair, side) => {
+    const task = conflictTaskOf(run, repair);
+    await route(run, task);
+    const { lane: { lane_id: lane }, rec } = await D.iterate(run, task, `git checkout --${side} -- ${A}`);
+    assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
+    return { task, lane, attest: await assignReview(run, lane) };
+  };
+
+  await landConflicting("T-4", [OK, PROBLEM], "T-5", "  assert.equal(3, 3);");
+  const dropped = await resolveConflict("T-5", "ours");
+  await review(dropped.task, dropped.lane, dropped.attest, fixed(dropped.task));
+  await land(dropped.task);
+  dropped.onlyThroughConflictLane = landedOnlyThroughItsConflictLane(run, "T-5");
+
+  await landConflicting("T-6", [PROBLEM], "T-7", "  assert.equal(4, 4);");
+  const kept = await resolveConflict("T-7", "theirs");
   const readings = [];
-  for (const { task, lines } of KEEPS_OPEN) await reviewAndMerge(task, lines);
-  await reviewAndMerge("T-6", [OK], async (lane, attest) => {
-    for (const { lines } of READINGS) {
-      await withState(run, () => {}, async () => {
-        const { lane_status: status } = await answerReview(run, lane, attest, ...lines, fixed("T-6"));
-        readings.push({ status, said: answersOf(run, "T-6") });
-      });
-    }
-  });
-  return { run, later, readings };
+  for (const { lines } of READINGS) {
+    await withState(run, () => {}, async () => {
+      const { lane_status: status } = await answerReview(run, kept.lane, kept.attest, ...lines);
+      readings.push({ status, said: answersOf(run, kept.task) });
+    });
+  }
+  await review(kept.task, kept.lane, kept.attest, OK, fixed(kept.task));
+  kept.heldBefore = await heldByFlag(run);
+  await land(kept.task);
+  kept.onlyThroughConflictLane = landedOnlyThroughItsConflictLane(run, "T-7");
+  return { run, later, ownFlag, dropped, kept, readings };
+});
+
+const doneAfter = (said, held) => ({ asked: true, status: "done", verdict: "FIXED", said: [{ name: FLAG, ...said }], held });
+
+test("P-3.3 an OK to the later task's own flag on the same file leaves the earlier flag open", async () => {
+  const { later, ownFlag: { flags, unanswered, first, second, clauses } } = await keptOpenBuild();
+  assert.deepEqual(flags.map(({ id, kind, file }) => ({ id, kind, file })), [{ id: "J-1", kind: "likely_weakened", file: A }]);
+  assert.doesNotMatch(first.prompt, /T-2\/L-2\/J-1/);
+  assert.deepEqual(unanswered, ["J-1"]);
+  assert.notEqual(sectionOf(first.prompt), null);
+  assert.equal(sectionOf(second.prompt), sectionOf(first.prompt));
+  assert.deepEqual(later["T-2"], doneAfter(MISSING, true));
+  for (const id of ["AC-1.E1", "AC-2.E1"]) {
+    assert.equal(clauses[id].status, "blocked");
+    assert.equal(clauses[id].reason, `pending_review: J-1 ${A}: likely_weakened (${FLAG})`);
+  }
 });
 
 for (const { task, review, said } of KEEPS_OPEN) {
   test(`P-3.4 the flag stays open after a review with ${review}, and the task is done`, async () => {
     const { later } = await keptOpenBuild();
-    assert.deepEqual(later[task], { asked: true, status: "done", verdict: "FIXED", said: [{ name: FLAG, ...said }], held: true });
+    assert.deepEqual(later[task], doneAfter(said, true));
   });
 }
 
 test("P-3.4 after a PROBLEM a later task is asked again, and its OK clears the flag", async () => {
   const { run, later } = await keptOpenBuild();
-  assert.deepEqual(later["T-6"], { asked: true, status: "done", verdict: "FIXED", said: [{ name: FLAG, ...RESTORED }], held: false });
+  assert.equal(later["T-6"].asked, true);
+  assert.deepEqual(later[KEPT_REPAIR_TASK], doneAfter(RESTORED, false));
   assert.deepEqual(await blockedClauses(run), []);
 });
 
-test("P-3.4 only a whole line in the asked form is an OK, and a PROBLEM in any form outweighs it", async () => {
+test("P-3.4 only a whole line in the asked form, before the verdict and outside code, is an OK, and a PROBLEM in any form and place outweighs it", async () => {
   const { readings } = await keptOpenBuild();
   for (const [i, { lines, said }] of READINGS.entries()) {
     assert.deepEqual(readings[i], { status: "done", said: [{ name: FLAG, ...said }] }, lines.join("\n"));
@@ -492,14 +535,14 @@ test("P-3.4 only a whole line in the asked form is an OK, and a PROBLEM in any f
 test("P-3.4 the newest wave with an answer decides, and every answer in it has to be OK", async () => {
   const { run } = await keptOpenBuild();
   const say = (state, task, answer) => { reviewIn(state, task).earlier_flags[0].answer = answer; };
-  await withState(run, (state) => { say(state, "T-5", "OK"); say(state, "T-6", "PROBLEM"); }, async () => {
+  await withState(run, (state) => { say(state, "T-6", "OK"); say(state, KEPT_REPAIR_TASK, "PROBLEM"); }, async () => {
     assert.equal(await heldByFlag(run), true, "a newer PROBLEM opens the flag again");
   });
-  await withState(run, (state) => { say(state, "T-5", "OK"); say(state, "T-6", null); }, async () => {
+  await withState(run, (state) => { say(state, "T-6", "OK"); say(state, KEPT_REPAIR_TASK, null); }, async () => {
     assert.equal(await heldByFlag(run), false, "a missing answer is no answer");
   });
   const landTogether = (state) => {
-    const landed = laneIn(state, "T-5").id;
+    const landed = laneIn(state, "T-6").id;
     const [earlier, newest] = state.waves.slice(-2);
     for (const merge of [earlier.merge, ...(earlier.verification_attempts ?? []).map((attempt) => attempt.merge)]) {
       merge.merged = merge.merged.filter((id) => id !== landed);
@@ -507,8 +550,27 @@ test("P-3.4 the newest wave with an answer decides, and every answer in it has t
     newest.merge.merged.push(landed);
   };
   for (const [answer, held] of [["PROBLEM", true], ["OK", false]]) {
-    await withState(run, (state) => { say(state, "T-5", answer); landTogether(state); }, async () => {
+    await withState(run, (state) => { say(state, "T-6", answer); landTogether(state); }, async () => {
       assert.equal(await heldByFlag(run), held, `beside an OK of the same wave: ${answer}`);
+    });
+  }
+});
+
+test("P-3.2 the OK of a repair that a merge conflict dropped clears nothing", async () => {
+  const { later, dropped } = await keptOpenBuild();
+  assert.deepEqual(later["T-5"], doneAfter(RESTORED, true));
+  assert.equal(dropped.onlyThroughConflictLane, true);
+  assert.deepEqual(later[dropped.task], { asked: false, status: "done", verdict: "FIXED", said: null, held: true });
+});
+
+test("P-3.2 a conflict lane that keeps the repair is asked itself, and its OK clears the flag", async () => {
+  const { run, later, kept } = await keptOpenBuild();
+  assert.equal(kept.heldBefore, true, "before the merge");
+  assert.equal(kept.onlyThroughConflictLane, true);
+  assert.deepEqual([kept.task, later[kept.task]], [KEPT_REPAIR_TASK, doneAfter(RESTORED, false)]);
+  for (const [task, answer] of [[kept.task, null], ["T-7", "PROBLEM"]]) {
+    await withState(run, (state) => { reviewIn(state, task).earlier_flags[0].answer = answer; }, async () => {
+      assert.equal(await heldByFlag(run), true, `${task} answers ${answer}`);
     });
   }
 });
@@ -520,16 +582,47 @@ const weakAndLong = (diffLines, ...first) => {
   return `${WEAK}${added.join("\n")}\n`;
 };
 
-test("P-3.4 a task that changes two flagged files is asked about both J-1 by full name, and its one OK clears one", async () => {
-  const run = await createBuild([{ files: [A], cmd: `node ${A}` }, { files: [B], cmd: `node ${B}` }, { dependsOn: 1, files: [A, B] }]);
+const twoFlagsBuild = once(async () => {
+  const run = await createBuild([
+    { repo: "web", files: [A], cmd: `node ${A}` },
+    { repo: "web", files: [B], cmd: `node ${B}` },
+    { repo: "web", files: [A, B], dependsOn: 1 },
+    { repo: "api", files: [A], dependsOn: 1 },
+  ], { repos: ["api", "web"] });
   await route(run, "T-1", "T-2");
-  for (const [task, file, text] of [["T-1", A, weakAndLong(SHOWN_LINES)], ["T-2", B, weakAndLong(SHOWN_LINES + 1, "// ````")]]) {
-    await acceptWithProblem(run, task, await writeInLane(run, task, { [ownFile(task.slice(2))]: "ok\n", [file]: text }));
-  }
+  const flagged = await changeInLane(run, "T-1", { [A]: weakAndLong(SHOWN_LINES) });
+  const beside = await changeInLane(run, "T-2", { [A]: `// said twice\n${GOOD}`, [B]: weakAndLong(SHOWN_LINES + 1, "// ````") });
+  await acceptWithProblem(run, "T-1", flagged);
+  const { prompt } = await acceptWithProblem(run, "T-2", beside, OK);
+  const sameWave = { prompt, answers: answersOf(run, "T-2") };
   await mergeWave(run);
 
-  const lane = await startTask(run, "T-3", { [A]: GOOD, [B]: GOOD });
+  await route(run, "T-3", "T-4");
+  const lane = await changeInLane(run, "T-3", { [A]: GOOD, [B]: GOOD });
+  const other = await changeInLane(run, "T-4", { [A]: `${GOOD}// T-4\n` });
   const attest = await assignReview(run, lane);
+  const otherRepo = await assignReview(run, other);
+  await answerReview(run, lane, attest, OK, fixed("T-3"));
+  await answerReview(run, other, otherRepo, fixed("T-4"));
+  const answers = answersOf(run, "T-3");
+  await mergeWave(run);
+  return { run, sameWave, attest, otherRepo, answers };
+});
+
+test("P-3.1 a task of the same wave does not contain the flagged change and is not asked", async () => {
+  const { sameWave } = await twoFlagsBuild();
+  assert.doesNotMatch(sameWave.prompt, /EARLIER/);
+  assert.equal(sameWave.answers, null);
+});
+
+test("P-3.1 in a workspace only a task of the flagged repo is asked", async () => {
+  const { attest, otherRepo } = await twoFlagsBuild();
+  assert.ok(sectionOf(attest.prompt)?.includes(`\n-${DROPPED}\n`), attest.prompt);
+  assert.equal(sectionOf(otherRepo.prompt), null);
+});
+
+test("P-3.4 a task that changes two flagged files is asked about both J-1 by full name, and its one OK clears one", async () => {
+  const { run, attest, answers } = await twoFlagsBuild();
   const section = sectionOf(attest.prompt);
   assert.ok(section, attest.prompt);
   const whole = originalDiff(run, "T-1", A);
@@ -543,105 +636,10 @@ test("P-3.4 a task that changes two flagged files is asked about both J-1 by ful
   assert.match(section, /For each of T-1\/L-1\/J-1, T-2\/L-2\/J-1, write one line/);
   assert.match(attest.prompt, /^Write the 2 EARLIER line\(s\)/m);
 
-  await answerReview(run, lane, attest, OK, fixed("T-3"));
-  assert.deepEqual(answersOf(run, "T-3"), [{ name: FLAG, ...RESTORED }, { name: "T-2/L-2/J-1", ...MISSING }]);
-  await mergeWave(run);
+  assert.deepEqual(answers, [{ name: FLAG, ...RESTORED }, { name: "T-2/L-2/J-1", ...MISSING }]);
   const clauses = await clausesOf(run);
   assert.equal(clauses["AC-1.E1"].status, "satisfied");
   assert.equal(clauses["AC-2.E1"].status, "blocked");
   assert.equal(clauses["AC-2.E1"].reason, `pending_review: J-1 ${B}: likely_weakened (T-2/L-2/J-1)`);
   await assert.rejects(complete(run), /contract obligations outstanding: AC-2\.E1 \(blocked\), AC-3\.E1 \(blocked\)/);
-});
-
-async function conflictingRepair(resolution) {
-  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, files: [A] }, { dependsOn: 1 }]);
-  await route(run, "T-2", "T-3");
-  const beside = await writeInLane(run, "T-2", { [ownFile(2)]: "ok\n", [A]: testFile("test", KEPT, "  assert.equal(3, 3);") });
-  const repair = await writeInLane(run, "T-3", { [ownFile(3)]: "ok\n", [A]: GOOD });
-  await answerReview(run, beside, await assignReview(run, beside), PROBLEM, fixed("T-2"));
-  await answerReview(run, repair, await assignReview(run, repair), OK, fixed("T-3"));
-  await mergeWave(run);
-  const { id, conflict_branch: branch } = stateOf(run).tasks.at(-1);
-  assert.deepEqual([id, branch], ["T-4", laneIn(stateOf(run), "T-3").branch]);
-
-  await route(run, "T-4");
-  const { lane, rec } = await D.iterate(run, "T-4", `git checkout --${resolution} -- ${A}`);
-  assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
-  return { run, lane: lane.lane_id, attest: await assignReview(run, lane.lane_id) };
-}
-
-const landedOnlyThroughItsConflictLane = (run) => {
-  const state = stateOf(run);
-  const { id, superseded_by: by } = laneIn(state, "T-3");
-  return by === "conflict lane" && state.waves.at(-1).merge.already.includes(id);
-};
-
-test("P-3.2 the OK of a repair that a merge conflict dropped clears nothing", async () => {
-  const { run, lane, attest } = await conflictingRepair("ours");
-  assert.equal(sectionOf(attest.prompt), null, "the resolution leaves the flagged file as it is");
-  await answerReview(run, lane, attest, fixed("T-4"));
-  await mergeWave(run);
-  assert.equal(landedOnlyThroughItsConflictLane(run), true);
-  assert.deepEqual(answersOf(run, "T-3"), [{ name: FLAG, ...RESTORED }]);
-  assert.equal(await heldByFlag(run), true);
-  await assert.rejects(complete(run), /contract obligations outstanding: AC-1\.E1 \(blocked\)/);
-});
-
-test("P-3.2 a conflict lane that keeps the repair is asked itself, and its OK clears the flag", async () => {
-  const { run, lane, attest } = await conflictingRepair("theirs");
-  assert.ok(sectionOf(attest.prompt)?.includes(`- ${FLAG}: `), attest.prompt);
-  await answerReview(run, lane, attest, OK, fixed("T-4"));
-  assert.equal(await heldByFlag(run), true, "before the merge");
-  await mergeWave(run);
-  assert.equal(landedOnlyThroughItsConflictLane(run), true);
-  assert.equal(await heldByFlag(run), false);
-  for (const [task, answer] of [["T-4", null], ["T-3", "PROBLEM"]]) {
-    await withState(run, (state) => { reviewIn(state, task).earlier_flags[0].answer = answer; }, async () => {
-      assert.equal(await heldByFlag(run), true, `${task} answers ${answer}`);
-    });
-  }
-});
-
-async function assertHeldAfter(output, readings) {
-  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, files: [A] }]);
-  const lane = await startTask(run, "T-2", { [A]: GOOD });
-  const attest = await assignReview(run, lane);
-  for (const { lines, said } of readings) {
-    await withState(run, () => {}, async () => {
-      const { lane_status: status } = await answerReview(run, lane, attest, ...lines);
-      assert.deepEqual({ status, said: answersOf(run, "T-2") }, { status: "done", said: [{ name: FLAG, ...said }] }, lines.join("\n"));
-    });
-  }
-  await answerReview(run, lane, attest, ...output);
-  assert.deepEqual(answersOf(run, "T-2"), [{ name: FLAG, ...MISSING }]);
-  await mergeWave(run);
-  assert.equal(await heldByFlag(run), true);
-}
-
-test("P-3.4 an OK after the ATTEST line that decides the verdict is no answer, and a PROBLEM after it is one", async () => {
-  const verdict = fixed("T-2");
-  await assertHeldAfter([verdict, OK], [
-    { lines: [OK, verdict], said: RESTORED },
-    { lines: [OK, verdict, OK], said: RESTORED },
-    { lines: ["ATTEST T-2: PARTIAL — a first impression", OK, verdict], said: RESTORED },
-    { lines: [verdict, OK, verdict], said: RESTORED },
-    { lines: [verdict, OK, fixed("T-1")], said: MISSING },
-    { lines: [verdict, OK, "REPRO R-1: a test quotes the verdict", "FILE: test/r.test.mjs", `CMD: node ${A}`, "```js", verdict, "```"], said: MISSING },
-    { lines: [verdict, PROBLEM], said: STILL_WEAK },
-    { lines: [OK, verdict, PROBLEM], said: STILL_WEAK },
-  ]);
-});
-
-test("P-3.4 an OK inside a code span over several lines is no answer, and a PROBLEM there is one", async () => {
-  const verdict = fixed("T-2");
-  const inSpan = (line) => ["The form asked for is `", line, "` and nothing else.", ""];
-  await assertHeldAfter([...inSpan(OK), verdict], [
-    { lines: ["The form is ``", "one ` tick", OK, "``.", "", verdict], said: MISSING },
-    { lines: [...inSpan(PROBLEM), verdict], said: STILL_WEAK },
-    { lines: [...inSpan(OK), OK, verdict], said: RESTORED },
-    { lines: ["The test runs `node` again.", OK, "It has `both` cases.", verdict], said: RESTORED },
-    { lines: ["An escaped \\` tick", OK, "and another ` tick", verdict], said: RESTORED },
-    { lines: [`EARLIER ${FLAG}: OK — \`assert.equal(2, 2)\` is back`, verdict], said: { answer: "OK", words: "`assert.equal(2, 2)` is back" } },
-    { lines: [`EARLIER ${FLAG}: OK — back is \`assert`, ".equal`", verdict], said: { answer: "OK", words: "back is `assert" } },
-  ]);
 });
