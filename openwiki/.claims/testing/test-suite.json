@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:9a0cb16b8b9dad12db8ca6c98f619ffa7727a79295a8c4a2b724706a5c6de2d9",
+  "pageVersion": "sha256:e5a6cf9041687539d0f2c1ea96a37a6321b47aa884292a17de5ccacf54a38762",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
       "statement": "Tracker code and deterministic runners own routing, merging, gating and refusals.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L116-L120",
+          "resource": "repo://docs/development.md#L278-L282",
           "version": "repo-lines-v1:sha256:53e571b7f44908eb3f61669912bf95e6870c7912e58b892316f40792eb655677:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTc0MGIwM2MzMmM5Nzc5MTgzYWUyYWQ3NTBkMTA1ZWRlNzA3YTkzNDFkMDcxMGRhY2M3YWEyMTFkYTg0NGVjNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdmYzQ1Mjg3ZjcwYmI1NWNkNTA0ZjUxYWE1ODIxOGVhNTBjNzkwZGU4NmFjNGEzZmE3MDlhN2QzODg3YmZmZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmE1OWYxZGI0OWIxN2NjNjMzYmIwZDhjMTAxNjJjYjY1MTczMjUxNWM3MzE2ZDUzNDcxN2Y2ZjE2MGNhYTE4MiJ9"
         }
       ]
@@ -76,11 +76,11 @@
     },
     {
       "id": "claim_e7069c997ace473390542fd341405460",
-      "statement": "The schema-and-protocol release assertion compares the Claude manifest and marketplace versions without installing the plugin; plan-citation-docs separately checks agreement among plugin manifests, marketplace metadata, direct list_runs output, and release notes.",
+      "statement": "The protocol test compares the Claude manifest and marketplace versions; citation docs separately checks release metadata against manifests, direct list_runs output, server package metadata, and release notes, without installing a plugin.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L116",
-          "version": "repo-lines-v1:sha256:9f6cad6c5c5a905b8962c7350152fde058f18065a443d57dff9e15c3454f488a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3MWIzMTY5NjhkOWZlZGMwN2FkMWQ0YjYzOGY1YzFkNmQ1ZDYwYWU5ZjliMzllYzYwOTk1NmM5OGY3MjM0M2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwZWRmNjQ1YWU5NGJmNjg1Y2IyNjAxZGFkNGNiNTMzODgzOTY4NDExZDhhYmI2NjNhYWE2ZDJlYzgzNzFmODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhM2UwYTdjZmJjNTM5NTg1OWY2NjdmMzNlZWM4ZjI1NzNlOThjNzRjMDcyOTcwYWQzODNhZjA1YTZjMzI3NWIifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L120",
+          "version": "repo-lines-v1:sha256:89ffa8a88e179ffb518453145cd8c8fe523b08fc20960684cabcb1986c3f6a8a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3MWIzMTY5NjhkOWZlZGMwN2FkMWQ0YjYzOGY1YzFkNmQ1ZDYwYWU5ZjliMzllYzYwOTk1NmM5OGY3MjM0M2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwZWRmNjQ1YWU5NGJmNjg1Y2IyNjAxZGFkNGNiNTMzODgzOTY4NDExZDhhYmI2NjNhYWE2ZDJlYzgzNzFmODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQyNzAyYWJjZjAwYjY1OGIzNWNlNzFmOTIyYjhmODAxZWQ3NTMzMjAyZWE4Y2I0OTlhZTdlMzllYTEzY2FlN2YifQ"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs#L229-L236",
@@ -121,7 +121,7 @@
       "statement": "Tracker subsystem tests use Node 22+ and built-in node:test.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L111-L115",
+          "resource": "repo://docs/development.md#L273-L277",
           "version": "repo-lines-v1:sha256:4e39131fc9ecc32460cb628413fede9338f337403a7dbd1ec9a2b53abbb173c2:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODkxMmU2ZDkzODdjY2YyYTJhZmY5NGM1NGIwZThkMzMyMmNhZjU2MmQzMTU2MTZjNTBlMWU3YzhmNjkxOTJkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2Y4Mjc2OTQ5ODUzNjIzZmVjNGUwMWNkMTI0NjNkMzg5MzRkMzQ4ZmM0ZjgxZjEwYzk5NThhZDQ4MmQ0ODU5ZSJ9"
         }
       ]
@@ -232,11 +232,11 @@
     },
     {
       "id": "claim_1b891063518345ccb8d4890159a72910",
-      "statement": "Orca plugin fixtures run separately from the tracker suite.",
+      "statement": "Orca has a separate Node test invocation for its plugin fixtures.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L105-L109",
-          "version": "repo-lines-v1:sha256:87d80a302cfeec42fee95d7ac1c72a4e34ed147aa216d0110d3974ce034ed170:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjE4YjgxYjE1MTg1ODQ3YjljYjY5ZThmY2FmNmY1Yzc0OTY2NDg1ZTQ5YmM0ZDczZTBhMzE1MTFmNzdjNWU2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGVkM2Q2YzAwNDE5M2U1YWI5OWY4MjBhMTdiMzE0NjgxZDQxNDM2MzdkYjAxZjg5NDJhMTkyYjQ4MzIwMzhjMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWFiNzE1MzMzNDNlNjRjMTZlMjNmOGI0Y2I2ZTZiMTY0ZmIzZWFlNjNhNGYxZTMyZWFhZjZiMDM5MTNmNmI1ZCJ9"
+          "resource": "repo://orca-plugin/README.md#L55-L58",
+          "version": "repo-lines-v1:sha256:169b0d6a2f1d2b5217b816bef10ff79a951fc9a8ea2bb265ccbd8a0be929ad78:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjU5OTQ2M2IxZjFiZDBmNzJiNjJjNzQwZDI0ZGZmNDQ5ZjBkZjgxZTIxNjgyNGM5NDJkNGFjNWZjY2UwNGNmNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWNiMWE3ZjQ1ODI2ODkxNjU4ZTdmMTk0OGQzNmQ3YjQ4NTc1MDRlOTA5YTU0NjkxM2RmYzk5YmNlYjIxYTkwYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFkOTFhNGNjNmY1MmM4MmY4NzNiNDljZWMzNzZiZjc0ZDhkOTVjYjE0Nzc3MjZkOWJjOTMxNGEwN2Q1Y2U0OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
         }
       ]
     },
@@ -324,17 +324,75 @@
     },
     {
       "id": "claim_a561d0153daf4df5aceec95860d46fad",
-      "statement": "Narrow repo-aware flag fixtures cover directory options, quoted path expansions, and paths through the workspace root's parent.",
+      "statement": "Focused workspace flag regressions isolate directory options, quoted path expansions, and paths through the workspace root's parent.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L100-L102",
-          "version": "repo-lines-v1:sha256:4cb56cad8a0ea514e72e47bf2fcff139c819a19ecc73067e988b7b2ac38739fe:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjE4YjkyOWM0MWU5ZGNlMzM2ZDBjYjRmMjk3YjRmMDVkMTBjYmExY2VmZjhlYzQ2NjczM2JmOTM0YWIyMDg2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTAxOGE5ZjZmNGZmMjU3OGVmOGNlMzE0ZGE5ZTE0MTE2MTM1ZDAzMTFiZjUxYjA5OTFkYjVmZWNjMzUzMDY3YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWYwMGZjODg3MWQ0NTk4NzM3ZWQwZjYzNTk0YTU0MjQwNzhjYjgyNmFmMzZmNzFkMmJhNjI1ZWZiY2IyZWMxMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTUxMjNjMGRlMjUxOGVkOGZiOWMxMDE2M2NkY2QwZWVhYzI1MDcwZGZlNTE1ZTMxN2JhMzRmZmFkYmViYjZkZiJ9"
+          "resource": "repo://docs/development.md#L96-L99",
+          "version": "repo-lines-v1:sha256:63eb1c0828b91423c6874783c16fd9fd24fd6e6c02fd0cc171d1c2f4734e7315:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGViYzdjNTVkM2VkZmQxNGQ3Mjc2NzU5NmEyNzU2MTRiNmZiOGI4YjVmMmU5ZjRlODllOTNiOWEwYzJhYzQzMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGI5NjMxYWUzYWZhZDUwODliZDY2Y2QzMjMzODZjOTViNDE5YTc5MjMwYWQxY2UzOTM2YzliNTE0N2I5Zjk1YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODY4YzBhZTc2YjllYmU2ZjFiMjc0NmJjMzQ0ZmY0Y2IxMTAwNTI3MmNjMDNjMzc1ODZlOGRlNjM1YWU1MjliNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNiYjAwNTA4NzhlMTU1MWRjMTcyY2JlM2E4NDZiYWRmZTI4M2EyMzE1ZTI0YWU2MmQ0NmI2YjU4ZTVlZTZlNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b61bf8486a724db6a87dec4626169a30",
+      "statement": "Workspace test-edit holds follow checks through on_base and superseded_by, including chained handovers and merge checks; identical checks can hold both criteria, whereas a waived check no longer holds its own criterion.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L191-L233",
+          "version": "repo-lines-v1:sha256:6a0987e709cdcd960b02103c4fff6cf12f87ad37384c934c4e34bcd81e3a64be:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMzYxZmZlZTMwYWZhYWRlZTgyOTQyNmNlZDg3NTIxYzAzNDBlNDJlYzc3YTk5ZWFjZmNkNmI5MTgzYmIzNGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1NDBjZTcwNTk0ZTQwZDNhOWRkMjIzMWRiMDZiOTNjMzlkOWZkMTc2MDUwMDBkMDJhYWIyODc2NjRmMDBkZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJlMTdmMmEzYWZmNDUzMDNmNTY3N2I0ODYxOGNlMTYyYmM2ZmViMDIyYWVlNmEyOTYxNWZiYWM0NzNjNDA0NTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZlNzIwNGNmZGZlNmJjNjMwNGJiODE5ZDBkMzMyNTkzNDVhNDE1MmVlNDBmY2ZhOGZiN2E5OTEzOTExM2U3MGEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2b3966ae378e465fa365a6f4535a565c",
+      "statement": "A workspace test-edit hold can still block complete after on_base, while the single-repo regression expects on_base to clear the resolved task's hold.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L279-L290",
+          "version": "repo-lines-v1:sha256:d45e6850730b789ef94b45334c068ff5b0452c93994358e9adf906d4e9a75d43:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUwY2FjYzEyMzU1ZjgxZGQ4OWU5ZGY4MTdmZDM1MDAyNGEyNWU2ZDJkZWMwYThhMDBkNGMxYzkwMmMyYTE2MTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkMGYyZDNhM2FhZGEyNzU4NjQ1NzhkMGE0MzkxNTYzOGQ1NDNmZWNhMmM5NDg1OGRiOTQxMjExZTg2Y2VmMmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJkMWIzYzcwYTRiOTEzNDU5OTU0NmJiOTkzMDkwNDBkMzA3OTBlMDM0MGI4YTBiZGEyZDY3ZGE5YTBjY2YzZGIifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L449-L458",
+          "version": "repo-lines-v1:sha256:be2ee888e1433b8f9d82dd6087587d77aff44d032bca8bdda127464a05b2c261:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzMWQ5NTk3YTc2ZTM1YzMwNGRlNDM3YzkwNmIwYTY4NmM5OGVkMjgzYTcxZDYwMWZhMzk5YTljNjQwYzg0M2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2OWJhZTM1Y2I0NzQ4NmUyMzE0MjkzNmU3YjhiYzE4ZjM3YmJiNTE0YTY2NzQyYjE2MDBkMzE4NGQ1OTBlMzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5ZDE3ZGEzNzk2OGZlNzRiYjRiMWIzYzdmMmVjOGI2NWNlNzEwNjExNTJkMTcxMDU3YTI5OThiZGY1NDY0YzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYwNDJhY2I2MWMzYmI5ODMzOWFlZjhiOGMyMjUzODc2ZDdjZmIzNzZjMjY2NzVmOWI5MjA4M2ZjZTgyM2ZmODcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_b49cab86687c4b85b6f185b90b45ffd4",
+      "statement": "Workspace test attribution resolves aliases to their configured folders.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L486-L504",
+          "version": "repo-lines-v1:sha256:f71b98c10657979c72cfd578de3ae9d493bbe1dad764758137b83a1cda3c54e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2MDE3ZWE5MjAxYWFkMjFlOWRjN2E0YzBlNzY5N2U5NTIyYWQ4YTZkNWNjNWE3NjFiZTFjMjUyOTNkMzBlYTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE0YTk2ZTdjMDRjNWIyN2JlMmZjYzZiMTk4MjBhYmEzMTFmZDRhYzdiNTg2NjdlMjE5NWQwODNlMWJkNGM0NmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIyMjUxYmMwNTU5MTE0Yjk4NmU0Yzk0OTBlMTRiNjQ2ZjhmMjBiM2I4NDEwNThkM2ZkOGUyZDRjNjk4YjE0MzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZDc2ZGJjMDBkNGRhZWExNWM4MGMxMDAyYTFhYzcwZWRiNTMzZjUwNDFiM2IyN2RmNDhiYTUzYjFmYzk5MjcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f166ef27bae740a1baa2b18304c3a481",
+      "statement": "Guard replay agreement requires rejection of the changed-log and guard-removal controls in addition to matching traces.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs#L195-L216",
+          "version": "repo-lines-v1:sha256:68d0c1bc551257383e9cdbe01aff3d3a6ac90d3914c951c1a48c79a7f649ec25:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljNWIzMmVmZTJmZTM5MDE4NTY2NjE5M2FkYzI2MDMxOTIxZjNjNDBjNWY0OWI3YzMxYTFmYTc4ZmE5ZGRhYjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlMTk3YzUyNTczMmFiNDhiMjU2ZTNkOGIwYWY4MTI1NmVjNmMwMzlhNjUwZGJmYmY4ZGViNDk0MDllMDRkOTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMyZjA5NzQ5YWYwYzhkZDExNzMyNWQ2NjU5YWQ0MzA5OTBhYWQ0ZTU2YWNhMTc4Nzk1MDAwN2QzZDMxNDZlMjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5OWNhMTcyNDFkYWIyMWJkYWQ3ZWI5NWRmY2I2MGE1OTdhNzJmNmViOWFkZGY1NmUyZDFlZmJlNTY0MmRkZWYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs#L320-L355",
+          "version": "repo-lines-v1:sha256:22530eb2ac1fee7ac1933ce43188bdcf82460af5a21b99385d3d521bda54d7b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0NmYxNmY5ZjZmZTIxYTdkNmRjM2UzNjM4MTIxNzEyNGFhYzRhZmE2YmFhNWJmNzJiOGQ0YTE4NjI3MjE5NzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjMzZiYWQ4MGRiZjFjMmQ1Mzc4NjNhMTk1ZDA3ZGY4MzIwNzU3NDc2YjI3MzhkMjllYjc5NmVkYjk1Zjk5ZTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFiNzMyYTE2NTU0ZGQwMTk2ZWY0YmI5NThjMjI1ODU0NWNmODg0ZDgwZTU5YjYwZDg1Yzg3NmUzMGU1YjcyZWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxNDlhOTc5ZmE3ZTUxODg1ODkwNDhhMzg1ZDQwZmNiZDVkZmYxNTM3MWYyMjNmOGQwY2NmZWU5YTk4Yzg2ZjQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e0f616253c044bcba7578e4eec2343d4",
+      "statement": "Guard replay has separate regressions for trace acceptance, verdicts, and whether recording and reporting credit model-to-code agreement.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L113-L122",
+          "version": "repo-lines-v1:sha256:760a5d9ed6eda64fdacb537f32c2fd44548c05af90bcba4e01c03850d776a62f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhOWRkMDQ3MGUyNGUxOWVjZjUwMTEzMDNjZGQ5ZGExN2RjN2ZhNDk2NDlhY2FkNWJjMTY0M2EyMmMwYmU0NzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgxZTYzMTJlYWY1MDI3ZTY1MTNlZDlkMGY0MGUyMGI2NmQ5OGI0N2E2YjFlM2QzODBmNTg1NDFmZTJiNWMwYTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkMzUzOWRkYzFmMjJhYmU2MWJiMWNlMzk3OTgwOGYwM2NmMWRmOGIwMGJkZjQ4MDgyMGVhZTBmZjI1M2IzNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYyYzllMTJhMzJjMjc2Y2FhNGFiMzljZjEyNjAzYWJhYzhjZWQ3MzYzZjcxMWM5OTMwNDY1ZGY3MTcyNTk2NmYifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-27T08:11:18.580Z"
+    "at": "2026-12-28T08:13:53.078Z"
   }
 }

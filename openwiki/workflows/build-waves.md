@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Build Waves and Completion
+title: Worktree Builds and Wave Gates
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-27T08:11:18.580Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -104,7 +104,7 @@ sequenceDiagram
                 end
             end
         end
-        Note over T,L: Task handover transfers kept tests, not execution credit
+        Note over T,L: Handover moves reproductions and notes, not new execution credit
         O->>T: Assign wave merge
         Note over T,M: Snapshot required reproductions as strict checks
         O->>M: Merge eligible branches and run checks
@@ -147,7 +147,7 @@ sequenceDiagram
         T-->>O: Local branch and report
     end
 ```
-*Figure: The orchestrator launches workers and submits evidence; the tracker decides what may proceed.*
+*Figure: Tracker record calls validate lane, merge, and gate evidence before the orchestrator can proceed to the next wave or close.*
 
 ## Before opening a build
 
@@ -176,7 +176,7 @@ Creation persists `rules: 2`, the recipe hashes, and proof reasons. `create_impl
 
 `route_wave` makes no model call. It considers repair tasks first (merge conflicts and Verification fixes), then task ID order. A dependency must **land on integration**, not merely be marked done. The plan preview and live router share the same selection logic. The live router reports `not_ready` for blocked dependencies, `deferred_cap` once `max_lanes` is reached, and `deferred_conflict` when a candidate overlaps a picked task. Paths are scoped to the repository, so the same relative path in two repos does not clash. Live routing also includes recorded protected edits on the current wave base when checking for overlap. If none are ready, no wave opens. An empty candidate list is a separate operation: it can open a merge-only wave to retry unmerged done branches, or to verify a run with no open tasks whose obligations changed since verification. It still counts as a wave and gets a merge and gate record.
 
-Each picked task has a branch and worktree. The wave starts from integration; a returned task may resume its prior branch in a new lane. `assign_lane_iteration` writes the prompt and check inputs and returns the [lane runner](../../plugins/spec-workflow/review-tracker/bin/lane-iter.mjs) command. Launch the picked lanes concurrently and call `record_lane_iteration` as each result arrives. The runner sets up the worktree, measures first-iteration checks before the executor, runs the executor, then checks its output. A `[new]` AC check that genuinely passes in the first iteration’s pre-executor baseline is reported to the lane; it is recorded as `passed_on_base` plan-defect residue when that baseline is the run base. A `[new]` check that skipped missing named test files is separately reported as vacuous and cannot pass while they remain missing. Neither is the repo-wide Verification baseline.
+Each picked task has a branch and worktree. The wave starts from integration; a returned task may resume its prior branch in a new lane. `assign_lane_iteration` writes the prompt and check inputs and returns the [lane runner](../../plugins/spec-workflow/review-tracker/bin/lane-iter.mjs) command. Launch the picked lanes concurrently and call `record_lane_iteration` as each result arrives. The runner sets up the worktree, measures first-iteration checks before the executor, runs the executor, then checks its output. A `[new]` AC check that genuinely passes in the first iteration’s pre-executor baseline is reported to the lane; it is recorded as `passed_on_base` plan-defect residue when that baseline is the run base. A `[new]` check that skipped missing named test files is recorded as `vacuous_on_base` on any wave base, not just the run base, and cannot pass while those files remain missing. Neither is the repo-wide Verification baseline.
 
 **A green rerun is not a new fix.** On a non-conflict lane that already has a diff, `committed: false` with `head_sha` unchanged from the iteration's `base_sha` fails the iteration as `executor`, even if every check passes. Executor exit status alone is diagnostic, not a verdict. If the entire lane diff against the wave base is empty and nothing was committed, passing checks return the task without attestation: resolve it `on_base` only if the step is already satisfied, otherwise re-plan. An empty diff with a failing check can retry if the lane is still under its iteration cap and no kept reproduction is blocked from starting. Two consecutive empty attempts return the task to routing. Conflict lanes are exempt from these no-change rules.
 
@@ -184,7 +184,7 @@ The recorder hard-fails unauthorized changes to a check's own inputs or protecte
 
 ### How open test-edit flags affect contract evidence
 
-This is not Verification scheduling. The tracker attributes a still-open weakening or disabling flag to the source task's ACs and to same-repo tasks that declare the file or name it in an AC check command. A matching `OK` answer for the latest reviewed iteration clears that flag from this calculation. Otherwise the flag can hold evidence for contract obligations linked to those ACs. See [flag attribution](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3396-L3441).
+This is not Verification scheduling. The tracker attributes a still-open weakening or disabling flag to the source task's ACs and to same-repo tasks that declare the file or name it in an AC check command. A matching `OK` answer for the latest reviewed iteration clears that flag from this calculation. Otherwise the flag can hold evidence for contract obligations linked to those ACs. See [tracker implementation](../../plugins/spec-workflow/review-tracker/server/impl.mjs).
 
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
@@ -213,7 +213,7 @@ The operator selects the hold policy independently of `--auto`, via `--hold-poli
 |---|---|
 | `ask` (default) | Wait for the operator without a deadline. |
 | `ask_timeout` | Show the operator the hold and use the returned wait command. If nobody answers, call `answer_plan_hold` with `run_id`, `lane_id`, and `timed_out: true` only. The tracker verifies the deadline and takes `back_to_plan`; it refuses an early timeout or a timeout while paused. Use `ask_timeout:<seconds>` to override the 15-second default (whole seconds, 5–3600). |
-| `auto_policy` | `record_lane_attest` answers immediately: back to plan with iterations left; at the cap, accept and close on a clean, uncontradicted `FAILS-CLOSED` rating with no missing or problematic integrity answers, otherwise return to routing. Both cap outcomes record a `PH-n` known issue. |
+| `auto_policy` | `record_lane_attest` answers immediately: back to plan with iterations left; at the cap, accept and close on a clean, uncontradicted `FAILS-CLOSED` rating with no missing or problematic integrity answers, otherwise return to routing. An unconfirmed twin or mutation claim, or a kept reproduction without a pass on the reviewed head, also prevents automatic acceptance. Both cap outcomes record a `PH-n` known issue. |
 | `always_back` | `record_lane_attest` answers immediately: back to plan with iterations left, otherwise return to routing and record a `PH-n` known issue. Never accepts a deviation. |
 
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
@@ -230,7 +230,7 @@ Those same monotonic container builds can close some `PARTIAL` verdicts as `acce
 
 New rules-2 single-repo builds validate the stored test in the approved service on the reviewed head at `record_lane_attest`. Only a confirmed failure becomes an executor check; fix and merge replay the stored bytes and bind receipts to the environment, revision and attempt. Existing runs without container reproduction validation, legacy-rules runs, and workspace builds use the host lane runner before the next executor: only a demonstrated test failure is kept, not a timeout, infrastructure error, pass, or non-run. Edits and deletions of kept tests reach the next attester. These commands run without individual operator approval; disable handoff with `repro_handoff: false` if that trust is not appropriate.
 
-`closeTask` preserves the handoff when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran: the successor keeps the existing record and its provenance (`moved_from`), with a new ID if necessary to avoid a collision. The same handoff moves filed reproduction notes. An operator can separately use `disposition_repro` to retire an active reproduction or supersede it with a distinct reproduction verified on the original reviewed source and in the same repository; the tracker checks the successor's stored bytes against its digest. `reproMergeRows` selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
+The [tracker's `closeTask` handover](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4839-L4862) preserves reproduction records when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran: the successor keeps the existing record and its provenance (`moved_from`), with a new ID if necessary to avoid a collision. The same handoff moves filed reproduction notes. An operator can separately use `disposition_repro` to retire an active reproduction or supersede it with a distinct reproduction verified on the original reviewed source and in the same repository; the tracker checks the successor's stored bytes against its digest. `reproMergeRows` selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
 
 **Host rows and container receipts are separate.** A standalone container-only merge row is emitted but not run on the host; the approved-service merge receipt decides it. A shared command can still have host rows for its other obligations, but a green host result does not replace container credit. Validation, fix, and merge produce separate receipts; the tracker rejects missing or altered receipt bytes and receipts bound to another revision or attempt. These reproduction receipts do not replace the ordinary claim receipts used at final close.
 
@@ -298,7 +298,7 @@ For the original-base route, use `start_deployment` with the **build run ID** an
 
 See [Build Evidence](build-evidence.md) for how the tracker classifies proof. The checks below determine whether the workflow can close.
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6385-L6453) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6585-L6655) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

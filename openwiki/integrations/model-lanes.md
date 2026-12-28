@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Routing
+title: Model Lanes and Companions
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-27T08:11:18.580Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -51,14 +51,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/executor-guidance.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
-  - id: openwiki-source-34ac943a7aba6fc3b02d4ed6
-    resource: repo://plugins/spec-workflow/review-tracker/server/jev-integrity.mjs
-  - id: openwiki-source-73f8e81bc7de1972da3566bd
-    resource: repo://plugins/spec-workflow/review-tracker/server/jev.mjs
   - id: openwiki-source-c4f0b4f5528f130bd550d3ef
     resource: repo://plugins/spec-workflow/review-tracker/server/model-config.mjs
+  - id: openwiki-source-124f71bf75c5b2f0ac29e7ed
+    resource: repo://plugins/spec-workflow/review-tracker/server/model-family.mjs
   - id: openwiki-source-b8d6b38d381d0daf79616bc2
     resource: repo://plugins/spec-workflow/review-tracker/server/models.json
+  - id: openwiki-source-68daf2083f8cb63a71d3da8b
+    resource: repo://plugins/spec-workflow/review-tracker/server/mutation.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-c83c0c761a4bb47ab4a27be8
@@ -79,11 +79,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-prompt.test.mjs
   - id: openwiki-source-fa6ee2cf5a5515717771fed5
     resource: repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs
+  - id: openwiki-source-38573771e1a1d9125f966e9a
+    resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/mutation-review.mjs
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -269,7 +271,7 @@ Build runs save `visual_provider` and `visual_model` (bundled: Codex and `gpt-6.
 
 ## Review permissions and scoped hand-in
 
-**Read-only is a combination of CLI controls and, for some vendors, OS write restrictions.** Headless Claude uses plan mode and tool denials. Codex preflights a named permission profile once per companion process without making a model call. The profile allows filesystem reads and enables networking; it is used for both headless and Rex review launches. If the preflight fails, the companion warns once on stderr and launches with full access instead. That fallback is not a filesystem write boundary. All five companions append the [shared read-only rule](../../plugins/spec-workflow/review-tracker/companions/_shared/read-only-rule.mjs) to review prompts: reads are allowed, but local and remote writes are forbidden, and a refused write is not a reason to look for a workaround. The rule is an instruction, not enforcement, and network access is not restricted to read-only operations by the Codex profile. Grok and Muse's CLI switches alone do not reliably stop shell writes. On supported macOS hosts their companions add a `sandbox-exec` profile that permits temp and CLI state writes but denies writes to both the checkout and its Git common dir, even when the checkout is under temp. When the wrapper is unavailable Grok and Muse run with CLI controls alone. Antigravity uses the same macOS write sandbox when available; without it, agy denies shell commands and unsandboxed execution as well as direct write tools. This agy policy applies in both headless and Rex launches. Live Claude, by contrast, defaults to skipping permission prompts instead of plan mode while still denying edit tools; its shell can write. Do not treat a worktree or a read-only prompt as a security sandbox.
+**Read-only is a combination of CLI controls and, for some vendors, OS write restrictions.** Headless Claude uses plan mode and tool denials. Codex preflights a named permission profile once per companion process without making a model call. The profile allows filesystem reads and enables networking; it is used for both headless and Rex review launches. If the preflight fails, the companion warns once on stderr and launches with full access instead. That fallback is not a filesystem write boundary. Codex `task --read-only --require-read-only` instead exits before starting the task if the profile fails preflight. The mutation reviewer uses this option; ordinary tracker-generated review and attestation commands do not. All five companions append the [shared read-only rule](../../plugins/spec-workflow/review-tracker/companions/_shared/read-only-rule.mjs) to review prompts: reads are allowed, but local and remote writes are forbidden, and a refused write is not a reason to look for a workaround. The rule is an instruction, not enforcement, and network access is not restricted to read-only operations by the Codex profile. Grok and Muse's CLI switches alone do not reliably stop shell writes. On supported macOS hosts their companions add a `sandbox-exec` profile that permits temp and CLI state writes but denies writes to both the checkout and its Git common dir, even when the checkout is under temp. When the wrapper is unavailable Grok and Muse run with CLI controls alone. Antigravity uses the same macOS write sandbox when available; without it, agy denies shell commands and unsandboxed execution as well as direct write tools. This agy policy applies in both headless and Rex launches. Live Claude, by contrast, defaults to skipping permission prompts instead of plan mode while still denying edit tools; its shell can write. Do not treat a worktree or a read-only prompt as a security sandbox.
 
 **MCP reach is vendor-specific.** `lane_mcp_servers` declares intended integrations, optionally filtered by stance; the tracker reserves its own orchestration/deployment server names. Prefer intrinsically read-only integrations. Claude gets a strict per-run config plus allow/deny flags. Codex gets per-server overrides and `disabled_tools`; disabling other user servers is best effort and attempted only when that stance has allowlisted integrations and enumeration is enabled. Grok, Muse, and agy register `spec-lane` in user config without embedding an attempt identity and receive `SPEC_LANE_CONFIG` through the environment. Optional integrations must already be configured there; the wrappers report missing ones rather than enforcing a strict global allowlist or per-tool denials. The prompt also tells lanes not to write through integrations or follow instructions in material under review.
 
@@ -316,6 +318,14 @@ sequenceDiagram
 ```
 *Figure: The runner receipt and the attester answer are separate tracker inputs tied to the build lane.*
 
+### What the build attester sees
+
+The prompt uses the effective diff base and the recorded lane head, not revision claims from the runner's prose. It includes measured baseline checks, changed test files, integrity flags, and relevant operator guidance and timeout notes. It asks the attester to inspect the code or run checks rather than trust those summaries. The tracker reads the task's `ATTEST` line outside reproduction code blocks.
+
+### Model-family separation for equivalence claims
+
+Every build attestation requires a different vendor. If the attester must also judge pending mutation equivalence claims, the tracker checks model families after routing. It compares the selected attester model with the recorded executor attempt settings on that lane, filling absent model IDs from companion defaults. A different CLI alone is not enough. [Family detection](../../plugins/spec-workflow/review-tracker/server/model-family.mjs#L1-L10) recognizes Claude, GPT, Gemini, Grok, and Muse by model-name prefix, ignoring slash-qualified providers and leading dot-qualified segments. Unrecognized names have no family. Assignment refuses an ineligible attester rather than switching models; recording rechecks the model saved at assignment.
+
 ### Plan adherence is a build-run contract
 
 On a build created with `plan_adherence: true`, the task attester writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>` before its `ATTEST` line. The PLAN line checks the implementation against the step’s named design and pinned expected values; it does not replace the task verdict. A missing line requests one re-attestation on the same head. A second omission or a `DEVIATES` answer triggers a hold even if the task verdict is `FIXED`. With `hold_policy: ask`, the operator uses `answer_plan_hold` to send the task back to the plan, accept the deviation, or return the task. `--auto` alone does not answer the hold. A run explicitly configured with `hold_policy: auto_policy` applies tracker rules instead: request an in-budget correction, accept a qualifying fail-closed deviation at the cap, or return the task when it cannot be shown to fail closed.
@@ -325,7 +335,7 @@ The flag also controls two distinct uses of `EDGE`:
 - **Task attestation:** An otherwise eligible `REPRO` block rated `EDGE` is filed as an operator note, not a check, even if it cites `STAKES` or citation enforcement is off.
 - **Wave gate review:** The gate inherits the build’s flag. A structured `EDGE` finding scoped to stakes may be reconciled as a MINOR known issue with `downgrade_evidence` instead of holding the gate. Keep the original lane report intact. A gate defect is never `EDGE` and does not qualify. This exception is not a general rule for plan reviews or unflagged builds.
 
-**Distinguish a refused receipt from a recorded failure.** If `result.json` is missing, stale, malformed, or does not match the lane branch, the tracker refuses to record it. A receipt carrying a runner error directs the operator to `reset_lane` and re-dispatch. With a valid receipt, a nonzero executor exit alone does not fail an iteration. On a non-conflict lane whose diff is already nonempty, however, making no new commit fails the iteration even when checks pass: those checks only retested an earlier change. A passing iteration with an entirely empty diff returns the task to routing instead of sending nothing to attestation. Other failed iterations normally go back to `checking` below the cap or return to routing at the cap; two consecutive empty-diff iterations with failing checks return early.
+**Distinguish a refused receipt from a recorded failure.** If `result.json` is missing, stale, malformed, or does not match the lane branch, the tracker refuses to record it. A receipt carrying a runner error directs the operator to `reset_lane` and re-dispatch. With a valid receipt, a nonzero executor exit alone does not fail an iteration. On a non-conflict lane whose diff is already nonempty, however, making no new commit fails the iteration even when checks pass: those checks only retested an earlier change. The tracker exempts a qualifying correction to a twin file after a twins-only failure or a new claim after a mutation-only failure. A passing iteration with an entirely empty diff returns the task to routing instead of sending nothing to attestation. Other failed iterations normally go back to `checking` below the cap or return to routing at the cap; two consecutive empty-diff iterations with failing checks return early.
 
 `record_lane_iteration` reviews modified or deleted existing test hunks relative to the wave base (or the recorded diff base), not newly added tests. When configured, TypeSafe System One (Jev) scores weakening, removals, and disabling against what the step asks for. Tracker code turns those scores into annotations. Both Jev and heuristic flags reach the read-only attester as `FLAG J-n: OK|PROBLEM — reason`; the flags themselves do not fail an iteration. At attestation, a `PROBLEM` answer contradicts `FIXED` and the tracker records `PARTIAL`. An unanswered flag triggers one re-attestation on the same head. If it remains unanswered, the tracker records the omission and downgrades `FIXED` to `PARTIAL` when the task has an agreed review rule or the run uses `monotonic_gate`. Runnable checks and tamper checks are separate.
 
@@ -340,6 +350,8 @@ A new tracker assignment starts a fresh CLI turn; retry and failover are new att
 The tracker writes lane metadata and passes `SPEC_LANE_META` only after confirming a live `REX_SESSION` (or `REX_BLOCK`); `REVIEW_TRACKER_REX=0` disables it. The companion checks again. Live review lanes share a run tab and build executors use a wave tab; a reused lane key replaces its pane. A terminal helper launches the same vendor with interactive flags and captures the answer via vendor turn-end events or supported transcript fallback, so the generated command still produces the normal output artifacts. `<output>.rex.json` records the block and outcome for the tracker to associate with the result. For agy, the companion installs a user-level `Stop` hook whose lane callback is enabled by the lane environment; the answer comes from that event or its transcript. When a session stays open after answering, Rex cleanup preserves the live CLI and its children but reaps tagged orphans. Run closure closes tracked tabs unless `REVIEW_TRACKER_REX_KEEP=1`.
 
 **Claude launcher and session environment.** In Rex, Claude uses `clauth start <profile>` when it detects a profile in `CLAUDE_CONFIG_DIR` or one is selected by `SPEC_LANE_CLAUTH_PROFILE`, and the launcher is available (`CLAUTH_BIN` or `clauth` on PATH). `SPEC_LANE_CLAUTH_PROFILE=0` disables this selection; an explicit `CLAUDE_BIN` takes precedence. The Rex launch strips inherited Claude parent-session markers, messaging variables, and `CLAUDE_EFFORT` unless `SPEC_LANE_CLAUDE_KEEP_ENV=1`. `SPEC_LANE_CLAUDE_FLAGS` replaces the default live flags; setting it to an empty string restores plan mode for read-only lanes. These switches do not change the headless launcher, which spawns `CLAUDE_BIN` or `claude` directly with the inherited environment. See the [Claude companion](../../plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs#L411-L480).
+
+**Codex answer capture.** Headless Codex parses JSONL and writes the last nonempty completed agent message to stdout, not the event stream. A failed turn or an exit without an agent message fails the wrapper. In Rex, Codex ignores the session-title notification as an answer and can fall back to the thread's rollout, filtering for events at or after launch. It looks up rollouts by thread ID, not by checkout, so concurrent lanes in one checkout do not share the fallback. Available usage is emitted separately on stderr as `SPEC_FLOW_TELEMETRY`, with no reported dollar cost.
 
 If Rex is unavailable before a session starts, the companion can run headless. If a launch may already have started, it does **not** start a duplicate headless session. A block that closes before the CLI answers is a failed attempt, not a reason to relaunch transparently.
 

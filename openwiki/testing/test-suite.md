@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test Suite and Regression Map
-description: Choose focused offline tests for the review tracker and Orca, and identify when a change needs a live check or runtime evidence.
+title: Maintainer Test Suite
+description: Route tracker changes to focused regressions, end-to-end fixtures, and release checks. Distinguish offline coverage from live validation and build runtime evidence.
 tags: [testing, review-tracker, runtime-evidence, orca]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-27T08:11:18.580Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
@@ -33,18 +33,20 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs
   - id: openwiki-source-28be34796d2fd9a095b72d36
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-verdict.test.mjs
+  - id: openwiki-source-792cfdc621546173c3780ed0
+    resource: repo://plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs
   - id: openwiki-source-e08c4e0ab178189ce06000b3
     resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
   - id: openwiki-source-7ce183d918bc2d44b1682662
     resource: repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs
   - id: openwiki-source-3f8694856b08db2a6cc0ae11
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
-# Test Suite and Regression Map
+# Maintainer Test Suite
 
-Start with the boundary that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
+Start with the invariant that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
 
 ## Run a focused test
 
@@ -55,40 +57,52 @@ node --test plugins/spec-workflow/review-tracker/test/workspace.test.mjs
 zsh plugins/spec-workflow/review-tracker/test/run-all.sh workspace.test.mjs
 ```
 
-The [wrapper](../../plugins/spec-workflow/review-tracker/test/run-all.sh) accepts explicit paths or filenames relative to its test directory. It defaults `SPEC_ROUTING` to `off`, unsets `TYPESAFE_API_KEY`, and uses `RT_TEST_CONCURRENCY` (default `8`). With no file arguments it runs every tracker `*.test.mjs` file. It does not support `RT_ONLY` shards or `--regression`, `--heavy`, and `--live` tiers.
+The [wrapper](../../plugins/spec-workflow/review-tracker/test/run-all.sh) accepts explicit paths or filenames relative to its test directory. It defaults `SPEC_ROUTING` to `off`, unsets `TYPESAFE_API_KEY`, and uses `RT_TEST_CONCURRENCY` (default `8`). With no file arguments it runs every tracker `*.test.mjs` file. There are no `RT_ONLY` shards or `--regression`, `--heavy`, or `--live` tiers.
 
 **Subagents and Claude lanes must run only the named files their change touches.** The [PreToolUse hook](../../plugins/spec-workflow/review-tracker/companions/_shared/no-test-run.mjs) rejects broad or ambiguous selections, including bare suite runs, directories, globs, missing paths, and overly long file lists. Leave full-suite runs to the operator outside those lanes. When filtering by test name, verify that the intended case actually ran. See [Development](../../docs/development.md#running-the-tests).
 
-## Pick the subsystem
+## Pick the boundary
 
 | If you changed… | Start here |
 |---|---|
 | Plan parsing, `Builds on:`, or workspace discovery | [Plan parser](../../plugins/spec-workflow/review-tracker/test/plan-parser.test.mjs) for parsing and grounding; [workspace](../../plugins/spec-workflow/review-tracker/test/workspace.test.mjs) for aliases, discovery, and locks. |
-| MCP schemas, startup, or release metadata | [Schema and protocol](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles schemas and spawns the server directly for `initialize`, tool discovery, and `list_runs`. Its release assertion compares the Claude manifest and marketplace versions; the stdio test checks that `server_version` is nonempty, not that it equals source `SERVER_VERSION`. Neither installs a plugin. |
 | Review, consensus, or gate decisions | [Review lifecycle](../../plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs) covers review creation, structured results, adjudication, and gate decisions. It is not the old PR-stage stdio contract. |
 | Recipe approval, preflight, or creation refusals | [Environment](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs) for recipes and approval; [deployments and preflight](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs) for fake-Docker readiness; [build creation](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs) for missing approval, preflight, runtime coverage, and retired property-pin refusals. |
 | Lane, merge, gate, or close | [Single-repo build loop](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) takes one task through close and checks the report for `## Proof` and `AC-1`. [Workspace build loop](../../plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs) runs two lane commands concurrently for distinct repos, then records, attests, merges, and closes. |
 | Container failures, plan holds, or worktree governance | Use the build-loop fixture for [container failure](../../plugins/spec-workflow/review-tracker/test/build-loop-container-fail-e2e.test.mjs) (green host checks cannot mask a failed container check), [plan adherence](../../plugins/spec-workflow/review-tracker/test/build-loop-plan-adherence-e2e.test.mjs) (hold and manual resolution), or [governance](../../plugins/spec-workflow/review-tracker/test/build-loop-governance-e2e.test.mjs) (shared-file conflicts and lane reset). |
 | Test execution credit or lane test restrictions | [Check delta](../../plugins/spec-workflow/review-tracker/test/check-delta.test.mjs) for zero-test and failure output; [test-selection hook](../../plugins/spec-workflow/review-tracker/test/no-test-run-hook.test.mjs) for command restrictions. |
-| Property guards | [Spec guard](../../plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs) checks that missing `Property.md` exits `2` with `NOT CHECKED` without invoking Java, and covers guard recording, maintenance, and deterministic helpers. |
 
-For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs). It prepares a recipe and requires `ready: true` before creation, even with empty environment rows. For a creation refusal, call `create_impl_run` directly so the helper does not stop at preflight. The helper remains, but the old `realign-e2e.test.mjs` walkthrough is not in the current suite.
+For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs). It prepares a recipe and requires `ready: true` before creation, even with empty environment rows. For a creation refusal, call `create_impl_run` directly so the helper does not stop at preflight. Use the build-loop fixtures for end-to-end coverage; the old `realign-e2e.test.mjs` walkthrough is not in the current suite.
 
-## Focused regression families
+## Distinguish protocol, release, and instruction checks
 
-### Plan citations
+[Schema and protocol](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles schemas and spawns the server directly for `initialize`, tool discovery, and `list_runs`. Its release assertion compares the Claude manifest and marketplace versions; the stdio test checks that `server_version` is nonempty, not that it equals source `SERVER_VERSION`. Do not count this as a PR-stage version-equality check or an installed-plugin check.
+
+The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs) checks version agreement across plugin manifests, marketplace metadata, the direct `list_runs` result, and release notes. It also checks current plan-citation wording in the skill, tracker README, and tool description; it does not replace the old `skill-text.test.mjs` mutation coverage.
+
+## Follow the regression invariant
+
+### Plan citations and reference oracles
 
 Start with [verdicts](../../plugins/spec-workflow/review-tracker/test/plan-citation-verdict.test.mjs) for `attest` and `record_result`: a plan-review finding without a live pin can take `FIXED`, `PARTIAL`, or `NOT-FIXED` from a plan citation. The fixtures check rejection of stale answers and whether the gate still credits a `FIXED` after a revision. An unrelated edit can preserve credit; changing or removing the cited line can reopen the finding. This is plan-review evidence, not build runtime proof. See [Plan Review](../workflows/plan-review.md).
 
-Use [adoption](../../plugins/spec-workflow/review-tracker/test/plan-citation-adoption.test.mjs) for `ADOPTED` from a plan line when every report on the finding is marked `coverage`, and [prompts](../../plugins/spec-workflow/review-tracker/test/plan-citation-prompt.test.mjs) for what the attest prompt and `next_action` ask for. The old skill-text mutation fixtures are absent, but [citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs) checks current wording in the skill, tracker README, and tool description. There is no standalone release test; citation docs also checks version agreement across plugin manifests, marketplace metadata, the direct `list_runs` result, and release notes. That is not a stdio-to-source version comparison or an installed-plugin check.
+Use [adoption](../../plugins/spec-workflow/review-tracker/test/plan-citation-adoption.test.mjs) for `ADOPTED` from a plan line when every report on the finding is marked `coverage`, and [prompts](../../plugins/spec-workflow/review-tracker/test/plan-citation-prompt.test.mjs) for what the attest prompt and `next_action` ask for.
 
-### Reference oracle parsing
+Use [oracle headings](../../plugins/spec-workflow/review-tracker/test/oracle-headings.test.mjs) when changing section detection: preview reports one problem quoting all duplicate headings, and `create_impl_run` refuses the same plans. This includes case variants, suffixes, and underlined headings; headings inside comments or fences do not count. Use [unread declarations](../../plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs) for declarations missed by the reader, as distinct from comments, fences, and table rows. The [prefix](../../plugins/spec-workflow/review-tracker/test/oracle-unread-repro-template-prefix.test.mjs) and [tag](../../plugins/spec-workflow/review-tracker/test/oracle-unread-repro-template-tags.test.mjs) fixtures isolate template-markup cases.
 
-Use [oracle headings](../../plugins/spec-workflow/review-tracker/test/oracle-headings.test.mjs) when changing section detection: preview reports one problem quoting all duplicate headings, and `create_impl_run` refuses the same plans. This includes case variants, suffixes, and underlined headings; headings inside comments or fences do not count. Use [unread declarations](../../plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs) for declarations missed by the section reader, as distinct from comments, fences, and table rows. The [prefix](../../plugins/spec-workflow/review-tracker/test/oracle-unread-repro-template-prefix.test.mjs) and [tag](../../plugins/spec-workflow/review-tracker/test/oracle-unread-repro-template-tags.test.mjs) fixtures isolate template-markup cases.
+### Repo-aware test edits and handover
 
-### Repo-aware test edits
+Use [flagged checks across repos](../../plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs) when changing how a pending test-edit flag holds an acceptance criterion or refuses `complete`. Match the file the check reaches, not just its relative name or the task's repo. A repo tag, `$SPEC_RALPH_WS`, or a `../` path can reach a flagged file in another repo; an unflagged file at the same relative path does not inherit the hold. Narrow fixtures cover [directory options](../../plugins/spec-workflow/review-tracker/test/flagged-directory-option.test.mjs), [quoted expansions](../../plugins/spec-workflow/review-tracker/test/flagged-quoted-expansion.test.mjs), and [paths through the workspace root's parent](../../plugins/spec-workflow/review-tracker/test/flagged-workspace-parent-option.test.mjs).
 
-Use [flagged checks across repos](../../plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs) when changing how a pending test-edit flag holds an acceptance criterion or refuses `complete`. Match the file the check reaches, not just its relative name or the task's repo. A repo tag, `$SPEC_RALPH_WS`, or a `../` path can reach a flagged file in another repo; a check of an unflagged file at the same relative path does not inherit the hold. Narrow fixtures cover [directory options](../../plugins/spec-workflow/review-tracker/test/flagged-directory-option.test.mjs), [quoted expansions](../../plugins/spec-workflow/review-tracker/test/flagged-quoted-expansion.test.mjs), and [paths through the workspace root's parent](../../plugins/spec-workflow/review-tracker/test/flagged-workspace-parent-option.test.mjs).
+In a workspace build, a hold follows the check after `on_base` or `superseded_by`, including chained handovers and checks delivered at merge. If the handed-over check and the receiving task's check use the same command, both criteria can be held. A waived check no longer holds its criterion, but an identical check that still runs can hold its own.
+
+The same fixture checks that repository aliases resolve to their configured folders, and that a workspace hold can still block `complete` after `on_base`. Do not generalize the handover rule to single-repo builds: the single-repo regression expects the hold to clear when the task is resolved `on_base`.
+
+### Property guards and replay
+
+[Spec guard](../../plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs) checks that missing `Property.md` exits `2` with `NOT CHECKED` without invoking Java, and covers guard recording, maintenance, and deterministic helpers.
+
+For model-to-code replay, start with [trace checking](../../plugins/spec-workflow/review-tracker/test/replay-trace.test.mjs) for taken and refused steps, and [replay verdicts](../../plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs) for agreement, disagreement, and `not established`. Agreement needs more than matching traces: the changed logs and guard-removed controls must also be rejected. For changes to persisted evidence, check [recording](../../plugins/spec-workflow/review-tracker/test/guard-record-replay.test.mjs) and [reporting](../../plugins/spec-workflow/review-tracker/test/guard-report-replay.test.mjs) so an inconclusive replay is not reported as model-to-code agreement.
 
 ## What a pass proves
 

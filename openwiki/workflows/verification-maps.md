@@ -5,7 +5,7 @@ description: Map plan claims to automated checks, manual receipts, or operator-a
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-25T08:11:52.194Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -43,7 +43,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-25T08:11:52.194Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -232,6 +232,10 @@ See the [preflight runner](../../plugins/spec-workflow/review-tracker/server/env
 
 ### Static and behavioral checks
 
+In the AC trace table, put witness-polarity tags in the `Verified by` cell outside code spans and Markdown links: `[required-behavior]` for what must still work, `[forbidden-behavior]` for what must not happen, and `[state-preservation]` for state that must stay unchanged. These tags are separate from the check kind. The parser stores them as `witness_polarity` on the AC check: one tag is a string, multiple distinct tags are an ordered array, and untagged checks omit the field. A forbidden-behavior tag without a required-behavior tag for the same AC produces a nonblocking warning about over-restrictive implementations. The tags describe the intended witness; they are not receipts. See the [AC trace table](../../docs/plan-format.md#ac-trace-table).
+
 A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unrecognized tool behind a variable-path shell wrapper is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. Behavioral proof requires a recognized report with a positive executed-test count; an unknown count is not proof. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [wrapper classification rules](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1041-L1068) and the [test suite](../testing/test-suite.md).
+
+Count executed tests, not selected tests or passing test files. Vitest's `Tests` summary counts passing and failing tests, not skips or todos; its separate `Test Files` row cannot prove a test ran. Node's report can likewise show a passing file when no test body matched. After file entries are subtracted, a recognized Node report with zero executed tests is a non-run even if a wrapper relays the report or the check is tagged static. The receipt evaluator also checks output independently of exit status: a reported non-run or test failure blocks an exit-zero deployment check. Deterministic unit proof additionally requires valid executed-test evidence before the expected stdout line can count. See [report counting](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1652-L1664) and [deployment receipt evaluation](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1789-L1822).
 
 For implementation details, see [the Launch-to-snapshot handoff](../../plugins/spec-workflow/review-tracker/server/verification-run.mjs#L138-L162), [the credit guards](../../plugins/spec-workflow/review-tracker/server/verification-map.mjs#L685-L719), and [the cleanup ownership checks](../../plugins/spec-workflow/review-tracker/server/verification-cleanup.mjs#L59-L96).

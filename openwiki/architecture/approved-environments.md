@@ -5,7 +5,7 @@ description: How spec-workflow approves recipes and read-only host mounts, quali
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-27T08:11:18.580Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -27,7 +27,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
 # Approved Environments
@@ -62,7 +62,7 @@ Author or revise outside a build. Do not change the recipe to get a failing lane
 
 ## Map local proof before creating a build
 
-Rules 2 requires a proof disposition for every acceptance criterion, pin, Verification command, and step that lacks a criterion of its own. Use the task ID (`T-n`) for a step with no mapped criterion or one covered only by criteria shared across steps. This coverage is mandatory even without `require_runtime_coverage`.
+Rules 2 requires a proof disposition for every acceptance criterion, pin, and Verification obligation, including deferred ones. New builds also require a disposition keyed by task ID (`T-n`) for each open plan task with no local check of its own. A shared criterion does not replace that disposition. This coverage is mandatory even without `require_runtime_coverage`.
 
 Map each item to an automatic `runtime.checks` entry, an operator-run `runtime.manual_checks` procedure, or an `unprovable` reason recorded at creation. An unprovable reason documents what local proof cannot show; it is not a passing check and does not waive a Verification obligation’s host check.
 

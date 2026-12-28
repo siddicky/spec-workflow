@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-27T08:11:18.580Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
 # Orca Pipeline Panel
@@ -104,8 +104,8 @@ sequenceDiagram
     end
     Claude->>Claude: Re-derive stage and run preflight
     Note over Claude: Brief the operator and omit stage Go when blocked
-    Note over Claude: Apply the human or auto checkpoint before starting a stage
-    Note over Claude: The panel does not choose unattended execution
+    Note over Claude: Stage authorization comes from spec-flow, not panel confirmation
+    Note over Claude: Eligible stages can use saved auto mode, which is separate from unattended execution
 ```
 *The worker turns file changes into UI updates; Go hands off to Claude Code without approving a stage.*
 
@@ -125,7 +125,7 @@ Before the first checkpoint brief, `spec-flow` asks about optional flags and fea
 
 The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup, and build invocations, including resumes. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
-For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. See [Recovery](../operations/recovery.md).
+For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
 
 On build resume, a `resumed: true` response from `create_impl_run` means the run keeps its creation-time gate rules. `spec-ralph` reconstructs progress from `impl_status` and leaves the run alone if a dispatcher is already driving it. The panel’s **Build in progress** preview does not make that determination.
 

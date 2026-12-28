@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:d7083d601a6d2b205e181af35c3d0ecdd5a995fa7a3c4094149616138824857b",
+  "pageVersion": "sha256:2d7c6966fd053ceb951143da61adc04cded18ff6dcd1b1efc7cfbc11ca9ac31a",
   "claims": [
     {
       "id": "claim_79e438399a114cc48615d9d89d9f523c",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -58,15 +58,15 @@
     },
     {
       "id": "claim_aae18cb56ae44b7182cd5f459a3c222f",
-      "statement": "An approved spec is input to planning; the approved plan contains steps with dependencies and file declarations, pins, and review provenance, with deferred issues stored separately.",
+      "statement": "Planning takes an approved spec and produces a plan with service status, step dependencies and file declarations, pins, and review provenance; deferred issues are recorded separately.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L12-L19",
-          "version": "repo-lines-v1:sha256:e7c04d95361d88ae5e8927050a48bc74107dc10636a3a7ce427d94f502147e76:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTE0YWJhMTYzNGYzM2E4YzdhYmQ5YzBlYmY0NTI5YWM0NDI0NzQzNWE2NTE3YjBkNjU0YWY0MDdkNGRlNjVmNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjVhMzYzMGEyN2M5NTYyYTUxNTU5MjkyODFmNjRhMDM5ODkwNWJmMzk3YjI1YWYxYjFhMjdiZDk4N2UxZjcxZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTFhZWQ5OTAwYjQ0ODUzOWJlZWUzYTJlMTc5N2JkNmVlY2UwZDllYmY0NDUyZTI2ODdkZDQ1NWVlYjViMTRiZSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L352-L363",
+          "version": "repo-lines-v1:sha256:d405478ccab3622b574857044c92877595b8d76cd629782ed86961fc4cb523f0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1Y2FmMDIxOTA5Yjg4OGI1NjZlNDYxYzk5MDFiOWVhZDliYzQ5YTM0ZTFmMDEyZTg5M2NmYTI2NTNhNWZjMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNmNDhhNWE4YWQzOTVlYzA1NjhlMmVjNWMyNmY4ZDBkMjE0MTNlMGI4NmNlODk3N2VkZmQyMWE3NTk5ZjRkZTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4MWRiNDA0ZGM5OTBmMmQyNTFhM2Y1MjE5NWVhMzMxNTAwZGNiNjMxMjJiOTkxMDMwNjhhOWIzODYzZGI1ZGYifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L342-L363",
-          "version": "repo-lines-v1:sha256:d119b35f62a46382617c62afe9a1f43e6a84a4c067576b2cf7fe6ce603d49fb3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzMDE4NDYzNjhkODYwODY5ODZlYjIyZTc4NjJlOTgyYmM3OTQ1MDA1MjBhZTkwMzhlODE1ZGQ3NTgzZmYyOTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM1NGYwNGU0NzI3NGFlYWQ0ZmNkMTllNjUyMWY3YTU1YTcyZDQ0NWYwODliYjE3OWRlYjJlZjBkZDdmMzRjZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmMTdkMDA1MGNmMmJkOWJhOWFlYTZjYTBmNjFiZjk1MzkwMzc2MDViZjRmYzU3OTE3NTJlOGI3N2YyNTE3MjIifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L36-L52",
+          "version": "repo-lines-v1:sha256:32534ee619edd338fa952d80b52629a3b947a365896789636eb5075f0e0d3867:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2MDhlZDVhN2IzM2VkMmQzYjMyNjdkODk1MWZiNGU1ODBjYzFiN2M2ZjQ0MTdiZjM5YjFhNWZmZjY4YzQzYzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1ODI2YjU3NWNiODllMzg4MmQ1ODEyNTJjY2E3M2MyNWE1MWJiMDE0NjJmYmQ1OTZiZWFjZThlMzhkYTk3MDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU1ZmVlZjZmYTUxMDFhODU0Y2ZkZjg3MWRhMTdjZTc1NDZhNmZiYmJjY2QyOTRhMmFmOGJiZGFiMmM4NDczOTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMyOTEwMTcxMDZmNmUzMDQ3OTAzMjA0YjkxMzc5NzJkYzZmMDcxNzgxOGUwMWVjNWVhZjg1YzgwMDc5Mjk4YmMifQ"
         }
       ]
     },
@@ -75,11 +75,11 @@
       "statement": "An approved plan enters build or resumes the matching open implementation run via create_impl_run; closing yields a report and local integration branches, one per workspace repo, without delivering them.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6054-L6065",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6254-L6265",
           "version": "repo-lines-v1:sha256:076c4d10383b899671240e0367312fe8d44cc96a6568c02217b79e76db00c323:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5MWQyYTRiZGM2ZjcxNzY0MzQ2NTQ4NDkwYjc1OGM3NTJiYzg0MWFhZGJiZTZjNTdhMzdhNWVmMTMxMDMwNDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5YzEzNTkwNjY1NjMyM2QxYzVlYTQxNjU0ZWU2NmFmYjU4NWFjZGNmYWVhY2ExMjFkNWUzMGJmMTkzZWVkZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiNzNhODUxYTI0N2MxM2U3MWJiMzU2YWE0ZmY2ZTM5MGUxNzc4NTAwMDE5ZDA1YzdhNWY4NzUyNzhkYWMwN2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhkYTZjYzUyNTg0YWRmNTkxOGE5ODNiNjVhOThiZGVjZjdmYjBmYjA5OWJjOTY3ZGI0MTdiMmMzOGQwMjhmN2UifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L242-L246",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L245-L249",
           "version": "repo-lines-v1:sha256:97f44bf15dec3da67cfbaf6fe1acc25cb6e53160580f53e9ef4ee6b5720bdebc:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTUwYzg5OTFhMTg3MDI0Y2FkYWQ0MTRmNTJkMGJkNzRmZDhjODZmYzliMDk3OWIwNmJmYzllYmYzZWQ0MTE1YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjEwMGQwNmUwNzZhMDUwOTNiZDIxYWQ0YjY2MDg4YTdhOGJmYzQ3Njg1Y2MyNmU1NDVkYTFkOWEzYTYwNDE5MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDk3ZWU2YTRlOGFlZDFkMzYyZGZmZjQ1ZTBiNjk1NTdmOTZjOGIyMDBmOGI2MDQ4N2M4NDUzNjE3MzA4ZmZiYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDBmMzllMWRjZDdiNmFhY2YyYmI1ODdlNDZiNmQ0YTM1ZDBlMTA4MmI2NTJkMzg5MzViZjk0MDA1MzM4YmE4OSJ9"
         },
         {
@@ -108,7 +108,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -117,8 +117,8 @@
       "statement": "Planning and build Go require approved input, plan mode off, and tracker 1.29.0 or later with effort_only_routing, visual_verification_routing, auto_mode_audit, acceptance_contracts and evidence_ledger, including light and auto runs. Build readiness also requires approved recipes, clean tracked files and no leftover worktrees from a closed run; spec-flow shows cleanup commands rather than running them.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L151-L166",
-          "version": "repo-lines-v1:sha256:d8597c13c9015d29381ab954c32ae57e09ab018876f998770281b30d6f46f302:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkZWE3ZjdmNmZkMGIwOGI1NWM5YjdkNmJkZDI1MzJlZDgwNTUxZDk2MjgzODRjMjE0ZjIyZGUxN2UwODhiMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM2ZmIzNjM2MDJlOThlYzgxOTA5NTBlMDJlYzZmNjE4NWRkMTIyNjlmYzVjNzQ0ZGYzMTMwNTk5ODA3YTdhMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlYzVlYWQ0NzQxNTM2YTNkODJmNGE3Y2U4MjAwZDEwZjgzYzcyMmIzODU3NTUxYjRkYzI4NDg1ZWIxZjJhNTAifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L154-L169",
+          "version": "repo-lines-v1:sha256:25bf6ee3bc40f8f1f471a82c32b4564a15b67f533bdf41ac742777e0c4cbefc3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2M2IwODdkMGJmZmE5NDVkMDlhMzBmNzVlYTEzZjk2MDJlOGEzZmJlOTViY2FhN2IzNmYxYmYwMWMzOGY5NjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM2ZmIzNjM2MDJlOThlYzgxOTA5NTBlMDJlYzZmNjE4NWRkMTIyNjlmYzVjNzQ0ZGYzMTMwNTk5ODA3YTdhMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlYzVlYWQ0NzQxNTM2YTNkODJmNGE3Y2U4MjAwZDEwZjgzYzcyMmIzODU3NTUxYjRkYzI4NDg1ZWIxZjJhNTAifQ"
         }
       ]
     },
@@ -202,11 +202,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:d9e35689c38aebbd8729ad56fb8cfa5e893d80f761ae9ea659fce53181b14a0d"
+          "version": "repo-file-v1:sha256:a9fa2197a2c7b86a6846a849eac85b642c7a685f87b8ae81df07b9ac6b4032d9"
         }
       ]
     },
@@ -216,7 +216,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
@@ -226,19 +226,23 @@
     },
     {
       "id": "claim_a20f6c1c55e547719044edd747f8c5cd",
-      "statement": "Planning records deferred edges separately with trigger, production signal and candidate fix; build gates can append without changing the locked plan. Planning does not downgrade Stakes damage and neither stage downgrades a gate defect as EDGE. At a plan-adherence build gate, citing Stakes alone does not disqualify an otherwise EDGE finding from deferral. Deferred issues are risks, not build tasks or blockers unless brought back into scope.",
+      "statement": "Planning records deferred edges separately with trigger, signal and candidate fix; build gates append without editing the locked plan. Planning preserves Stakes severity and neither stage downgrades gate defects as EDGE. A plan-adherence wave gate can defer otherwise EDGE findings even when they cite Stakes. Deferred issues are risks, not tasks or blockers unless brought back into scope.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L224-L224",
-          "version": "repo-lines-v1:sha256:01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmNTZhNzk2OGZjYmY1MDFmM2FjOWRmM2Y3MzViNmQxNmQ2NzM0YmIyYjViM2I4OWE3MzVlYWNiMzk3ZGU0NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWQ3Njk2MTQxYTM0OTczN2JkM2FlNzBmYjVhM2I3ZTI2MDRlYTQ1YWVmOWE0Y2Y1Nzc5ZjNhMjg4ZjI5OTAyZSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L225-L225",
+          "version": "repo-lines-v1:sha256:01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDk3YmM4MWU0NDMwNjY1NGJjZWFkMDkwMWEyN2YzMjhmYTEzYWExNjVkZWUxYTU0ZjMyMTFiZTI3MWEyNmRjOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGJiZjNmZGYyMmRmYzE4NDMwMWUyNGY0ZGEwZGVlZjM2N2Y5ZTg5ZDdkNDRlNTAzYjJlNTBhMmUxNTdjYTgwNCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L183-L183",
-          "version": "repo-lines-v1:sha256:6d609c505eb1058214a5bad20010deb9daa9958c8e05b69c6cc4a9c45eb188c1:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmQ2MDljNTA1ZWIxMDU4MjE0YTViYWQyMDAxMGRlYjlkYWE5OTU4YzhlMDViNjljNmNjNGE5YzQ1ZWIxODhjMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNmQ2MDljNTA1ZWIxMDU4MjE0YTViYWQyMDAxMGRlYjlkYWE5OTU4YzhlMDViNjljNmNjNGE5YzQ1ZWIxODhjMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWU0MWY3MzY4NmNmNzBhZTJhYWRmNWZmYTBlZDliOWZkODQyN2Y0NzA0N2ZiNjRjMDAwYzU4YWExMmU1Yzc4MSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjUyNmRhM2M3YjE2NGVkMjg0ZGY1ZDQzMTc0NmVmZDdhNjBiZGY5MDBkZjU4YTQwYzU4OTcxMzA4NTAxNmMxMSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L204-L204",
+          "version": "repo-lines-v1:sha256:6d609c505eb1058214a5bad20010deb9daa9958c8e05b69c6cc4a9c45eb188c1:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmQ2MDljNTA1ZWIxMDU4MjE0YTViYWQyMDAxMGRlYjlkYWE5OTU4YzhlMDViNjljNmNjNGE5YzQ1ZWIxODhjMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNmQ2MDljNTA1ZWIxMDU4MjE0YTViYWQyMDAxMGRlYjlkYWE5OTU4YzhlMDViNjljNmNjNGE5YzQ1ZWIxODhjMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOGIxODRiOTBhZGEyZjIxZDc1YTNmMzUxYTRiMTA2MzlkOGRlYTBkZjQ1YTZmNmUxY2ZkMTFlNTg4MzIyMzk0YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjUyNmRhM2M3YjE2NGVkMjg0ZGY1ZDQzMTc0NmVmZDdhNjBiZGY5MDBkZjU4YTQwYzU4OTcxMzA4NTAxNmMxMSJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L286-L291",
-          "version": "repo-lines-v1:sha256:f58e5afbd92b1e961fe8a15eb3c322ac390dd931ad8243fa3b0595592b2f6fe9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTYxMDhkYjg2NzA1ODEyOTBiMTE0NzNkZjU3Y2E4N2E2YzUxZjg2MzRkOGUxZjhmN2UyYjVhNjBlMTVmMWNlYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTdhOTI0ZjJjZGM5YTk2N2QzOGNmZmFmMGU0NGJiYmFmNjI2YTdkMjFmYmY5ODdjN2M3NDlkODVhZDBkNGIxZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmQ2OThlZGQ5ZGU0NzBmZmVkZWUwZTdjMzU5ZDNlMmI4ODBiYTlkZDcwZWFlNjc0MjE0NDI0MDk3ODA2MGQ1OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZWJlYmMwZGEzOTJmOTE4YTUyNzcxODE0MjIyZTJjNTYzZTBjNGZhMTVmZTE3MzMwYzNiMjc0NzViMTE2MmIxMyJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L292-L297",
+          "version": "repo-lines-v1:sha256:90b274a74121cd710a645e8fd273a41ffac2e1d75e25b81691c1a545ad8f0ca3:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTgwYTM0ZGY1M2I2YzE3MzY1Njc0MjhmN2VhM2RiMzJlZDRiNzM2ZDI1ZGVjMTY1Njg0NTRmYmJiZWE4NjlmYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTc5NzRhMWMzNjhiMDcxZWM0MTc2MDM4MmVmMzg0NjFhODBmODQ3YTdiZGQwZDk5YzdlZGZlNWE4ZmRjN2Y1NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmNkYWFmNGI5N2Y0OTk2YTE0NDk0OGZkN2YyYTBmOGY0ZjFmNTNhNDhiYzJkMjlmOTE3MTI4MTZiMWQ4ZmQzMCJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L352-L352",
+          "version": "repo-lines-v1:sha256:e5caf021909b888b566e461c9901b9ead9bc49a34e1f012e893cfa2653a5fc17:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTVjYWYwMjE5MDliODg4YjU2NmU0NjFjOTkwMWI5ZWFkOWJjNDlhMzRlMWYwMTJlODkzY2ZhMjY1M2E1ZmMxNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTVjYWYwMjE5MDliODg4YjU2NmU0NjFjOTkwMWI5ZWFkOWJjNDlhMzRlMWYwMTJlODkzY2ZhMjY1M2E1ZmMxNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2Y0OGE1YThhZDM5NWVjMDU2OGUyZWM1YzI2ZjhkMGQyMTQxM2UwYjg2Y2U4OTc3ZWRmZDIxYTc1OTlmNGRlNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzY3ZjY5M2Q0MDNiODljYjhiYjQ0OTg5ZWI1Zjk5MjI2ZDc1YTFjNDM0MmZiM2MxYjkwZjFlNTY1MjFkNWFjMyJ9"
         }
       ]
     },
@@ -247,11 +251,11 @@
       "statement": "The final build brief checks whether workspace claims cleared and shows outcome, local integration branches and logs, report, QA receipts, and risks including waivers, gaps and available review or waiting diagnostics. Ineffective plan checks go back to planning and require a rebuild of the affected steps; merging, pushing, and opening a PR remain operator actions.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L224-L226",
-          "version": "repo-lines-v1:sha256:bd646da881e3d3280130da19bd9b7b7b603a367dcd3fd6e0f1c1e2f4014bcbe4:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTUxYjhhMTE3ZWE1Y2IxYjhiMzA0Njk0MGFiOGFhMTYwMDA5OTBkM2Q5YjZmY2FlNGYzMGM5MjBkNjA4NTRmNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmNTZhNzk2OGZjYmY1MDFmM2FjOWRmM2Y3MzViNmQxNmQ2NzM0YmIyYjViM2I4OWE3MzVlYWNiMzk3ZGU0NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTBhYzI0MjQ4NjMxNDIzYTkxY2JiYjE1YjExNzBjNmQ4ZDRjNTBlMTJjNWQxMjM4NDlmYzU2OWFkZDgzNjQ5MiJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L227-L229",
+          "version": "repo-lines-v1:sha256:ffa62ca1e8a815ec2d4f1d1ff3cfa3d269faa9fa5cd1b9fdb90c663cb501ebd9:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTIxMmQ4NDNmZTYyYmY4ZDRlMzA2OTEzMWYyZmM2YTRkYmEyZDNlOTQ5NjM1ZTkxZjllYjVmN2Y0OGM0OTFhYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmNTZhNzk2OGZjYmY1MDFmM2FjOWRmM2Y3MzViNmQxNmQ2NzM0YmIyYjViM2I4OWE3MzVlYWNiMzk3ZGU0NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTBhYzI0MjQ4NjMxNDIzYTkxY2JiYjE1YjExNzBjNmQ4ZDRjNTBlMTJjNWQxMjM4NDlmYzU2OWFkZDgzNjQ5MiJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L243-L245",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L246-L248",
           "version": "repo-lines-v1:sha256:4d48e48f378380dfbc66eaf21ce63ea517d0fa917fc2ea632eb92f40e0938e7f:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjRjZmU2NDMyZTk5ZDAzYWI0MDY0ZjI4NDk4Y2NlY2Y3MzZjZDU3ZmQwM2JhMzhjN2JjZTUzZDUyM2Y1MTkzOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2I3YmFjYTMyY2Y2YWNjZThiNGQ4MThlOTRjYTVlYWYxOTAyODJkMGZhZDllNWJjMTUyNDMwYTcwYTQyNTg1YyJ9"
         }
       ]
@@ -262,11 +266,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
+          "version": "repo-file-v1:sha256:c877971fc60cb1553f9079de56ef9276a3824d2adb9a2d9e83a79220f6982887"
         }
       ]
     },
@@ -276,7 +280,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
+          "version": "repo-file-v1:sha256:c877971fc60cb1553f9079de56ef9276a3824d2adb9a2d9e83a79220f6982887"
         }
       ]
     },
@@ -286,7 +290,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
+          "version": "repo-file-v1:sha256:c877971fc60cb1553f9079de56ef9276a3824d2adb9a2d9e83a79220f6982887"
         }
       ]
     },
@@ -296,7 +300,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md",
-          "version": "repo-file-v1:sha256:ed072d68f531c6a7c113ef22679e32a4d37017aebc6c5f4e5c9d1cdae2369255"
+          "version": "repo-file-v1:sha256:c877971fc60cb1553f9079de56ef9276a3824d2adb9a2d9e83a79220f6982887"
         }
       ]
     },
@@ -313,8 +317,8 @@
           "version": "repo-lines-v1:sha256:0cd8f86645bff942f7141c185a982f2b094592ee950affa70863723783152ab1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2NmE3MGU2ZTMzNzY5ZWFjOGFlZjE3MzViNTIxMDM0YjYwYzFmNzY1OWEwZTkxMDY0ZmY5YTdkZTI4YjA3ODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViNWUwYTk1MzVkNzY4ZTEwODgwNDVhNDNlNmQ0MjNjMDgxNWQ4ZjEwN2Q5MmIxZGZjNDgyMWFhZjcyNzQ4YzQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI4YmFkZDY1OWJhMTNiNDk3YWNjZDU5Nzc5MTg0MWViYmJiMzk1Yjk1MGZmN2U5ZDNmMmZkMDkxNWMyZTdiZmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjllOGZlZDFjZmQ3ZTQzNGZiOWY2NjEyMTMyNzU3NDI0ODgxOTQyMmNhMDJlODU5ZDhlYzlmMGNjOWYyNTNjOTYifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L246-L254",
-          "version": "repo-lines-v1:sha256:2cb2c9f6946e3fc8e6bf5e8c56705ad762c689baf1333ede3d71a0bcabfe0a20:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjEwMGQwNmUwNzZhMDUwOTNiZDIxYWQ0YjY2MDg4YTdhOGJmYzQ3Njg1Y2MyNmU1NDVkYTFkOWEzYTYwNDE5MSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzA3YjY1MzgzMTA5NGIyODQ1YTlkYmE4ZWI3MDI1NDI1MGZkZGNlYzgwNjk1NTlhMmM4NzJkMjNhZTI0YTc3MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ0OGU0OGYzNzgzODBkZmJjNjZlYWYyMWNlNjNlYTUxN2QwZmE5MTdmYzJlYTYzMmViOTJmNDBlMDkzOGU3ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzc1MTM4NGI3MjZhMTU4ZmMzZjBhMDAxMzdjODY5YzI2OWY0Nzk3ODYyN2FhYzFhMzdlZjUwZmU1N2ViMGViMSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L249-L257",
+          "version": "repo-lines-v1:sha256:a7137a61a15b45bffdbc3213e7e7a5b698e5b9b2888b3918aaa6f95c4a29f501:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjEwMGQwNmUwNzZhMDUwOTNiZDIxYWQ0YjY2MDg4YTdhOGJmYzQ3Njg1Y2MyNmU1NDVkYTFkOWEzYTYwNDE5MSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzA3YjY1MzgzMTA5NGIyODQ1YTlkYmE4ZWI3MDI1NDI1MGZkZGNlYzgwNjk1NTlhMmM4NzJkMjNhZTI0YTc3MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ0OGU0OGYzNzgzODBkZmJjNjZlYWYyMWNlNjNlYTUxN2QwZmE5MTdmYzJlYTYzMmViOTJmNDBlMDkzOGU3ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzc1MTM4NGI3MjZhMTU4ZmMzZjBhMDAxMzdjODY5YzI2OWY0Nzk3ODYyN2FhYzFhMzdlZjUwZmU1N2ViMGViMSJ9"
         }
       ]
     },
@@ -333,7 +337,7 @@
       "statement": "The build brief discloses TypeSafe availability; missing TypeSafe falls back to deterministic test-edit heuristics without blocking Go, and the server's create_impl_run view wins over the preview on disagreement.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L143-L143",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L144-L144",
           "version": "repo-lines-v1:sha256:af34bf7f2f9e13fda2bbed784b6a2b75bc8ecba9e5b233b56c1bb7b6a726bf52:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWYzNGJmN2YyZjllMTNmZGEyYmJlZDc4NGI2YTJiNzViYzhlY2JhOWU1YjIzM2I1NmMxYmI3YjZhNzI2YmY1MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWYzNGJmN2YyZjllMTNmZGEyYmJlZDc4NGI2YTJiNzViYzhlY2JhOWU1YjIzM2I1NmMxYmI3YjZhNzI2YmY1MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDc2OGQxYTBjMWIyOTIyMzg3NmIwODg3MTA0N2FhOTU1ZDcyM2RlMTMwZGUxNmE3NTNiMWEyZWFmMjFkYmRhYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDM3MDlmOTNjYWZkZDM5ZGFlZmI1N2Y5ZmIzNzY0OGRhZjVhYjAyNGZiNTM2NDE0NGNkODIyM2YxZDk0MzczZiJ9"
         },
         {
@@ -348,7 +352,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -362,7 +366,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:d9e35689c38aebbd8729ad56fb8cfa5e893d80f761ae9ea659fce53181b14a0d"
+          "version": "repo-file-v1:sha256:a9fa2197a2c7b86a6846a849eac85b642c7a685f87b8ae81df07b9ac6b4032d9"
         }
       ]
     },
@@ -371,16 +375,16 @@
       "statement": "Missing Builds on lines warn; unavailable citations are problems. Both return the plan to planning before build Go, and planning withholds approval until corrected; create_impl_run rejects problems, not missing-line warnings.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L4980-L4991",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5175-L5186",
           "version": "repo-lines-v1:sha256:73fc846dade112b86a299091a546123c69470e9e528a391eb733674cceb80324:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3Y2U1NzI5NmIwOWJlOWJiNmMxNDI3NzA3NDgzMDY0NWYwNGYwYTYyZWY3OGU2YzA0MTg0ZWU1ZmVlZWU1YmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ1YmQ3MzQyMzM1NDMwYmZjMjgzMWI2YjY3NDMzNTMxYTU5NWNjOGFhODBlYTY5NjM3MzM3YmQ0NmU3MzE3NDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjOWRiMjFmZjk2MDAzYzZkODAzN2ZhMzU3ZTQwYTllOGQ5MDU4ZTIwYWQzODcxODAzZjFmNjg0MmE3YjU0YzgifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L205-L214",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L208-L217",
           "version": "repo-lines-v1:sha256:212e6246bb068acb36e26b325013cf878646dbd5130d7d53b5271bb6af98e916:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOGY3YTMzMTIwMzNjNDNmNWNkMmJjMDNmYTI0OTQyNzQ0YmE5MDYyZDE0YTY0NzVhYWEyZjJmOWUwYjEyNzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhN2M0MzA3ZmFlOWI3NmY5YjExZDBlZjk3YmVhNjJmMzYyN2JlNWI5ZTdmNzM1MjkwOGQ3Mzg5YTBlMGNjNDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVhNzFhN2I3ODY1NjcxNGQzMzJlNDM2YzZiNTQxNzljNzc2ZmIyZTFiOTMxMmIzMzQ4NjQ0OTY3NzlhOTdhNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM5NDc3NzY5MDcyNTI5MDhiYWNhMjQ1ZjI5ZWIwYjk5ODlhZTMyZmYxOTE5N2NlNWIwNjhmZTZkOGY3OGQ4MmQifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L49-L66",
-          "version": "repo-lines-v1:sha256:7a78e3a1904d9556cbce85b8b8d89cbb9a71895f9cce37910755a491a9d38c76:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjMWE3YjliM2M1YjBkMWExOTkyZGMwYzA4NTQxMDk2ODUzMjU4MWViMjBjMzg0ZDhmNmYzM2MwMzUzMTQ2MDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJjODdkZmI5NjIwZjM5YjQ3YzgzMmFjODMwNjhiMGUxMTM4NGIyMjFkODI0MDg5M2Y1NTEwZGI5NjQxNWU5MWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZkZTUzYWYxNTEyZDUxNzNiNGI3OGVjZTI3NmMzZmU3YTQ0N2M5ZTY0MDFkMWVjOTc2NTA2OWExOGMyYmEwNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ5NzcxNTMyZWI2YWM5NzUzYmRjOTc3ZjQ1MDk3MDkyOGE5YmQzZGJkY2Q3MmE0ZWE4MjgyYjU2MGMxNWMzMWYifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L49-L74",
+          "version": "repo-lines-v1:sha256:18af7cd59b88896d7d4015124c00afa71a541778d445739ab485efb97cd3e4cd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjMWE3YjliM2M1YjBkMWExOTkyZGMwYzA4NTQxMDk2ODUzMjU4MWViMjBjMzg0ZDhmNmYzM2MwMzUzMTQ2MDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1NjVkOTc4OTk0NWFhOWI4YWI5YmY2NmZmOTc5OTg3MDgzZjNhNzBjY2FhNjYwODc3ZDFjM2JjYTJiM2I2NTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZkZTUzYWYxNTEyZDUxNzNiNGI3OGVjZTI3NmMzZmU3YTQ0N2M5ZTY0MDFkMWVjOTc2NTA2OWExOGMyYmEwNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ5NzcxNTMyZWI2YWM5NzUzYmRjOTc3ZjQ1MDk3MDkyOGE5YmQzZGJkY2Q3MmE0ZWE4MjgyYjU2MGMxNWMzMWYifQ"
         }
       ]
     },
@@ -394,7 +398,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -424,7 +428,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:b39e3f43cb3d72001e5dc2ef212f0808c99a16170fae9e30385ed9ded4ba594f"
+          "version": "repo-file-v1:sha256:86d3e15db68f864b23ba722adbef527fe7da6d5c4d15c35474ae01c12fc1fb3b"
         }
       ]
     },
@@ -433,7 +437,7 @@
       "statement": "After Go and before creating a new build, spec-ralph calls preflight_impl_run with the proposed creation arguments, including require_runtime_coverage: true. It trials the approved recipe in a temporary base-commit worktree and probes Verification by default. Creation requires a matching, unused pass. A run created before 1.26.0 resumes under its original rules without the recipe or local proof gate.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6223-L6235",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6426-L6438",
           "version": "repo-lines-v1:sha256:27216c4ad997196efd8f190fd440c5cc7ebc5e044a319b51c17b3c0354194270:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNmMWI0ZjY0MTYzZDdmMDNmMDI4ZGQ4ZmZmODE2NDg1YmM4MDQ3MWNjNDhiN2QwN2RhOGU5N2ZjYTFjZjNkMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4MDQ0ZTZjMTk1ZDA4ZDUyNzA0ZjczMjg4MWVmNTZiZTYzMjlkZTAzMTg1MGJkMTZmMTE0NGM3ZWNmYjBjNjAifQ"
         },
         {
@@ -448,7 +452,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -458,11 +462,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:d9e35689c38aebbd8729ad56fb8cfa5e893d80f761ae9ea659fce53181b14a0d"
+          "version": "repo-file-v1:sha256:a9fa2197a2c7b86a6846a849eac85b642c7a685f87b8ae81df07b9ac6b4032d9"
         }
       ]
     },
@@ -472,7 +476,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:4705800192a0e494425548e6e9d53f574ec6c8dfc6550b24e7ab0816f9ec6600"
+          "version": "repo-file-v1:sha256:2b1a664cca09d2d8e83e55f3aab1c7a36947435c946832025e25fc7fa5fa41ca"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
@@ -496,7 +500,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -505,8 +509,8 @@
       "statement": "Planning and build briefs disclose routing mode and applicable effort menus. Routing changes effort, not provider or model, except that a high-tier executor pass in live build routing uses the configured executor_high_model. The build brief also identifies the visual target.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L118-L132",
-          "version": "repo-lines-v1:sha256:ba34454fed56e1005273da2a756494559d864ace591f6cee704b487739804eea:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkZjJlM2M5ODkxZWVkNjE1OTVlODM1NDVhMzhmNjU2ZjVhNWE2NjkxODVjM2Q2ZjJiNmM0OTkyNGI4ZTQ1N2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM4NTE0MDY3NjM0YTVjYmQ4MTFiM2VmZWRlYmIzM2Q5YzcyNGRiMzZmZTY2NjYzMDViNDdmOTU2MTA2YmZiN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdkNWI4MTUzZTE2ZWI1MWFlZWMyYWFjNWJiZmRmNWQ2MmEwMTQzZjYwMTYzMDNlNWEwNGVjYWEwMGEwZDM0ZmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQzMGY2ZjhmNWY0Y2E5OTNlYWQ2NjM4ZWI2OTM0ZGY2ODJiZWY4ZjRiMTU4MmJhNTJjNzc4ZTFlZTcxN2I4ZWUifQ"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L118-L133",
+          "version": "repo-lines-v1:sha256:5bcf8533399d32358b1c6335cf355f9426fe5f080a37c37fff3ef968e772d154:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkZjJlM2M5ODkxZWVkNjE1OTVlODM1NDVhMzhmNjU2ZjVhNWE2NjkxODVjM2Q2ZjJiNmM0OTkyNGI4ZTQ1N2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM4NTE0MDY3NjM0YTVjYmQ4MTFiM2VmZWRlYmIzM2Q5YzcyNGRiMzZmZTY2NjYzMDViNDdmOTU2MTA2YmZiN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdkNWI4MTUzZTE2ZWI1MWFlZWMyYWFjNWJiZmRmNWQ2MmEwMTQzZjYwMTYzMDNlNWEwNGVjYWEwMGEwZDM0ZmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQzMGY2ZjhmNWY0Y2E5OTNlYWQ2NjM4ZWI2OTM0ZGY2ODJiZWY4ZjRiMTU4MmJhNTJjNzc4ZTFlZTcxN2I4ZWUifQ"
         }
       ]
     },
@@ -515,12 +519,12 @@
       "statement": "Verification map status is advisory at build Go. Build QA runs credited features covering changed flows, and a complete build briefs their execution records and coverage gaps; authoring missing coverage or maintaining a drifting procedure is a separately authorized, non-shipping-gate environment action.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L216-L225",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L219-L228",
           "version": "repo-lines-v1:sha256:9238071c0b2255e57a9cb2f37947013e28129aab521d8fbd53de66c35603a23e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwYTg3NTUzOTEzMTQ4MzJlMWFhMzI5NTYyMGQ3N2VhNmI5NmM5Mzg4NzVkMDhjMzZlYTM5ZjY2NjE0N2ZhMDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMjEzZDYwY2ZhOTgwMDljMzM2MmY1NTcxNjMwYjY4ZDIwMjZkOTBiNTAwZjIyZTgyODY5ZWQ3ZmQ3MzgxNjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1ZTcwNDQxYTc5ZjQ2NjUwYTJmNDM1ZmQ3OWY3ODAxOGExOGI0OWViNTRmOTdiYmQyN2Q1YzdkY2UzMDIzZmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAzMjljZThhNGY0ODlhYTQyYzBkMDZiNDBhMjA4YTg1NTVmOTZhOTVkNDhmZWNkODRiYmU4OWY5M2JmYjA5ZWQifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L248-L252",
-          "version": "repo-lines-v1:sha256:c73a4245881479bcf066bd50bef90ab0b4224249faf63bb21e0853a0d68575dc:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTc5ZTRiMTg0YjNiZjMxNGU3ZjY1MzNkMDA3MGRmNjQ3OGVhNDNmZmUxODdiNGU5NjBlNGQwNDRmNTZhZWE3ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2RiNDc2NDVkMDQ3YTRiNjAxZTgxNzAxOWZkZjdmNDViODJhZDg4NmJmZjQxYzhmYWM5NzVlZWViM2NkN2MxMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZmYTIwN2VhMGQzZjJlY2VlNzYzNTY0YTVkMDE4YmQzYjg2YTFlYjE0ZWJjYWI0YjE0YjhlMGM3MTA4MTVkMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTA1MDVlMTc3YjM5NzRhNDg4ZTRlOWU5NzE0ZTgzNWQ1ZjcxMDA2MTdmZTBmMWY4MzQ2Zjc1ZWYzNDZiODc3MCJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L251-L255",
+          "version": "repo-lines-v1:sha256:fd43c7e34a10b6ba6e15474e6ac00e8989185409cdca7fb22b4fc4e92a8709bb:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODVlYjA5MjgwNmZjMzBiMjJjYzJjMmUyNWFlMGRiMGRmYjI5NTNjMjNmZDkyNWE5ZjEzMzA2Nzg5MzY2NGIxOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2RiNDc2NDVkMDQ3YTRiNjAxZTgxNzAxOWZkZjdmNDViODJhZDg4NmJmZjQxYzhmYWM5NzVlZWViM2NkN2MxMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZmYTIwN2VhMGQzZjJlY2VlNzYzNTY0YTVkMDE4YmQzYjg2YTFlYjE0ZWJjYWI0YjE0YjhlMGM3MTA4MTVkMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTA1MDVlMTc3YjM5NzRhNDg4ZTRlOWU5NzE0ZTgzNWQ1ZjcxMDA2MTdmZTBmMWY4MzQ2Zjc1ZWYzNDZiODc3MCJ9"
         }
       ]
     },
@@ -533,8 +537,8 @@
           "version": "repo-lines-v1:sha256:c8aba0f31853a85a123e4b92f97e610c0edb2a6b93c5f92a2c6f594f8cff08d3:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmFjN2ExNWVhMmY1ZDg4Y2NkNTYyMDAyZWMxNjBiYTRiMmJiZjg2YmU1MmVhZWJjODhiY2JjNjQwYzM5ZDlkMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTg1NTdkMjE5YmY3MDM4ZDM3NWU1ZTllYzQwYzQ0ZTgzZmM5MDRhYmU0Njk0ZTQ1ZGNlM2U2MWMxYjhhNDlhZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzUzYWM1YjZkN2QyZWIzY2MyM2ZlYjI4MTk1MmIzOTUxNGY2Y2VmZTBkZmI3ZDJkYjljMjQwZTAxZTc3Y2YzNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzEzYTVhN2NlZmUzYWJmMmI4ZmE3NWFjZWFlYTJjNGUyNjliNzQ5NzBiNGNhZDZlYjczMWJmNjkxNzM0ODU4NiJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L66-L72",
-          "version": "repo-lines-v1:sha256:fef848d3c8c04bda5ecdefc7ec59fdadcea6d592b12d7326f9833f699bb1cb93:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmM4N2RmYjk2MjBmMzliNDdjODMyYWM4MzA2OGIwZTExMzg0YjIyMWQ4MjQwODkzZjU1MTBkYjk2NDE1ZTkxYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDk5MzI0ODk3YzJhMzBiMWIxYzRhOTNmNThhOTcwZjEyZGI5ZjljODViNjcwNjZjYzI0M2ZhN2ZmM2Q5YjEzYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTNjNTY5NWI5OGJhYTJkMTk0NTg5ZGU1NGJmYzhkYWQ5MmRkOWU3ODBiNzgzZjM2Njk0OWZkNDBiOGQ1ZjBkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmRhZmFmNTQyMmFmMDNlMWYzOTRiY2ZhY2ZhYmY1ZTlhZjQ4YmQzZTgxYTFjNmVjYWExZWU4N2RlNTQ2NGI5NSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L74-L80",
+          "version": "repo-lines-v1:sha256:d4e744dca84924f15d6f4bbb47f12ff0c49041f4e50846984ccb7bba059c7909:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjU2NWQ5Nzg5OTQ1YWE5YjhhYjliZjY2ZmY5Nzk5ODcwODNmM2E3MGNjYWE2NjA4NzdkMWMzYmNhMmIzYjY1NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDk5MzI0ODk3YzJhMzBiMWIxYzRhOTNmNThhOTcwZjEyZGI5ZjljODViNjcwNjZjYzI0M2ZhN2ZmM2Q5YjEzYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTNjNTY5NWI5OGJhYTJkMTk0NTg5ZGU1NGJmYzhkYWQ5MmRkOWU3ODBiNzgzZjM2Njk0OWZkNDBiOGQ1ZjBkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmRhZmFmNTQyMmFmMDNlMWYzOTRiY2ZhY2ZhYmY1ZTlhZjQ4YmQzZTgxYTFjNmVjYWExZWU4N2RlNTQ2NGI5NSJ9"
         }
       ]
     },
@@ -543,8 +547,8 @@
       "statement": "An optional plan- or step-level Verification profile maps evidence obligations to existing acceptance criteria without replacing the acceptance and receipt contract.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L66-L70",
-          "version": "repo-lines-v1:sha256:8fe471dd0a0e12260eb01b985ebe7b84e249ac2fdb6dafc348a61dca6f33970b:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmM4N2RmYjk2MjBmMzliNDdjODMyYWM4MzA2OGIwZTExMzg0YjIyMWQ4MjQwODkzZjU1MTBkYjk2NDE1ZTkxYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk0NzQyYjUwMjU4ZTJmYmYwMjM1ZjI0ZDRlOTU5NmMwMzMwMjUyMWI2Y2RjMTcwOTRjNjg1M2FjNDUzZTllNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTNjNTY5NWI5OGJhYTJkMTk0NTg5ZGU1NGJmYzhkYWQ5MmRkOWU3ODBiNzgzZjM2Njk0OWZkNDBiOGQ1ZjBkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTQ5NzFkNTY4MTk2ZTgyYjRmNzY1OGMzNGZlNDJiMzFlNjc0MzcwNTRhNDBjMjEzOGVjOWIxN2ZkOTFmM2VkYiJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L74-L78",
+          "version": "repo-lines-v1:sha256:05625fde049b3a818e1a506209b9c468991f2f9c46cf164b0ae6360b24834614:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjU2NWQ5Nzg5OTQ1YWE5YjhhYjliZjY2ZmY5Nzk5ODcwODNmM2E3MGNjYWE2NjA4NzdkMWMzYmNhMmIzYjY1NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk0NzQyYjUwMjU4ZTJmYmYwMjM1ZjI0ZDRlOTU5NmMwMzMwMjUyMWI2Y2RjMTcwOTRjNjg1M2FjNDUzZTllNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTNjNTY5NWI5OGJhYTJkMTk0NTg5ZGU1NGJmYzhkYWQ5MmRkOWU3ODBiNzgzZjM2Njk0OWZkNDBiOGQ1ZjBkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTQ5NzFkNTY4MTk2ZTgyYjRmNzY1OGMzNGZlNDJiMzFlNjc0MzcwNTRhNDBjMjEzOGVjOWIxN2ZkOTFmM2VkYiJ9"
         }
       ]
     },
@@ -553,7 +557,7 @@
       "statement": "Spec-flow resolves auto once: explicit --auto or --no-auto overrides the saved setting, which defaults off. It forwards the resolved flag to planning, environment setup and verification or maintenance, and builds including resumes.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L134-L141",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L135-L142",
           "version": "repo-lines-v1:sha256:7377137322678f5fcc01c33fa1c01c7a918a989884fd9bf4388358f260a1cb9e:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTM2OTBmNGRiYTZiMjIzZWRlY2ViOTQ2ZTAxNjEyOGNjN2ZmYWUwNDk5MTA3ZDcwZDVkOTcxMjQxNGEzNWU0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE4OTZhYjU3ZjI5MmFhY2RkNjlhMWI5MjJlY2UyMzg3NjRhY2YyMTQyYWNmNzg2MzExMDY0YTEwMmVkMTg3ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWViNjExZDUwOTVmNzhjZmUzN2RjYTk3MzBjNDg2ZjVjN2FlZmM4YTZhMzZiZDk0NmUyYmQ1NGZiZDBiNDE4OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzNiYWFlNGVmZTZmMTAzNmVmMGM5MDIyNWQ4YzM1YjE3NThlMDdjNzYyZmE3ZTIyMWY2ZWI2YTcxYjE1MzdjYiJ9"
         }
       ]
@@ -564,15 +568,15 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:b39e3f43cb3d72001e5dc2ef212f0808c99a16170fae9e30385ed9ded4ba594f"
+          "version": "repo-file-v1:sha256:86d3e15db68f864b23ba722adbef527fe7da6d5c4d15c35474ae01c12fc1fb3b"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:d9e35689c38aebbd8729ad56fb8cfa5e893d80f761ae9ea659fce53181b14a0d"
+          "version": "repo-file-v1:sha256:a9fa2197a2c7b86a6846a849eac85b642c7a685f87b8ae81df07b9ac6b4032d9"
         }
       ]
     },
@@ -581,7 +585,7 @@
       "statement": "Auto does not clear remaining blockers or paused runs, override a HELD review, edit a plan via Patch plan first, supply operator reasons for unprovable or preflight bypass, answer substantive rejection decisions, accept fixes, waive or accept task resolutions, answer operator plan holds, approve held contract changes, start optional guards, push, or open PRs. An explicitly selected timed hold policy may still return work to the plan on timeout.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L134-L141",
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L135-L142",
           "version": "repo-lines-v1:sha256:7377137322678f5fcc01c33fa1c01c7a918a989884fd9bf4388358f260a1cb9e:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTM2OTBmNGRiYTZiMjIzZWRlY2ViOTQ2ZTAxNjEyOGNjN2ZmYWUwNDk5MTA3ZDcwZDVkOTcxMjQxNGEzNWU0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE4OTZhYjU3ZjI5MmFhY2RkNjlhMWI5MjJlY2UyMzg3NjRhY2YyMTQyYWNmNzg2MzExMDY0YTEwMmVkMTg3ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWViNjExZDUwOTVmNzhjZmUzN2RjYTk3MzBjNDg2ZjVjN2FlZmM4YTZhMzZiZDk0NmUyYmQ1NGZiZDBiNDE4OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzNiYWFlNGVmZTZmMTAzNmVmMGM5MDIyNWQ4YzM1YjE3NThlMDdjNzYyZmE3ZTIyMWY2ZWI2YTcxYjE1MzdjYiJ9"
         }
       ]
@@ -591,19 +595,19 @@
       "statement": "Review and build trackers persist auto as an audit boolean without relaxing review gates or human-decision validation.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L11043-L11049",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L11497-L11503",
           "version": "repo-lines-v1:sha256:61c1f20b6e4d7c5b2c33b17b0dd73957682066b20ee75c68b934a70314db5ce9:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWE5NzhiNDczMWQ4ZGRmZGUwY2I1NjBkYmQyMjU4MTczNTlkODkxNTRkMzFlNWI1MjlhNGUyMTlkZmEwYmUwNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjY5OWU1MGQ2OGQ2OThhYWI4ZjI3ZWMwZTk1MDBhOWEwMmM0ZWRiN2UyMmRlNWM1NTVmYTY0YTU2YzVhYzgzMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2UyYTVjMjg4MDhkMTkwYzNlY2IxZTljMjQ5ZjJhNGQ5MmNhMTc0M2JiMjhhNTEwMTlhNGEzM2VlNzlkNDU5NSJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L11125-L11133",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L11579-L11587",
           "version": "repo-lines-v1:sha256:33aca1f3da69bae4c4b31dbef8a4322bf2bdf741469feb1371df45d6f4839639:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTEwMWNiNzI5YWZmNGExZTA0MDIzYzJmYTNlMGUzMGY2OGY2Y2NjZWU1YmE4ZmFkN2E1ZWM5ZWM4NjAyM2MxYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNGMyMmViYWIxYjljNDY4N2FjNWY0YzMxODAxODQ0ZjUyYzc1MDQ5NWIwMWUwNWE5MTE2ZjlhZTc4NDJhZWU5NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZThjOTNjZmJiZGE3ZDBlMDY2ZWJkODFmYThhYjQ0NjZlN2M4MTM5OTNkMmRjZGJmZGJiYWQwMWZjMWFiMTBhNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMWI2ZmU3NTQ4OWYzNzZkNmZkYzNlMzAyYmYyOGM3YjA5ZmNlMzMxODU3MzVhOTAyNDgxOTk5YzI4NzBkOTUwZCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1717-L1724",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1720-L1727",
           "version": "repo-lines-v1:sha256:cb954d19d6fe2c674a25b2bf63044823f2d13b5ce1f811be80704a857ab49460:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODBlYjI0YmM4ODcyYzkyMjZjODg0ZmVmYjRmOWVhMjk5ZDBlYWE1NDk1ZWRhZTczMDBhNzc1NTg4MGUwNjRlZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmM1NGEzMWI1ZjA1ODMxNGUxZDdjYmU1ZTliY2NkMjRhOGUxMzdhOTM1ZmEyOWE3Y2E0OGNlYjQ1ODZjMjY3YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWJiNzUxMDU2OGU1OWZlNzhhNGIzYWJhOWM5OWFlZWRhMDA1OTc2MDVlY2ZhYmFhNDQ0NDI4MzA3NGI5ZWRmNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTdmNzJjMzZiNDU3NTg5NDU2MmUyYWM5MThhZjQ3Mzg3MzI5NjE1ZmY0ZDg3ZGRhZjI5M2M4Y2NjMmYzOWUwOCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1997-L2004",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L2003-L2010",
           "version": "repo-lines-v1:sha256:9ad23e169507bbff8769b8f1c4c268ae953cd72681b8464d4d13eadf71d5cd83:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FhNjFjZjY2MTdkYmI4MzcwYzhjNGJlNWZlNDkwNjI2NTA1YTU1Y2M0NmI3NzlmMTBiMWYyZGIwZDY5MmIyZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2EyOWFiYzBkYzhmYTIyYmVmYjdmOGZhYWJhYTQzNTRhYjJiYWQ1YTE5MWUwNzJkZmZlNjYyZWJlM2U3M2VlNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWQyYzM2NzBkZTFiZWY0YzI1ZDk0YWMzMmYxN2YwY2M0ZjU0YmEwYzNlN2FiZDZiOTQyODU1MzI3MzhhMWMzYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmQxYTJmNmI4NzFkOWVjMGFkYzI5YjAwZDM0NDE1MDI2Y2JkNzNkM2JlODI5MDQ3YzFhYmQwZTM1NzZiMTViZiJ9"
         }
       ]
@@ -617,7 +621,7 @@
           "version": "repo-lines-v1:sha256:e42832c16b90094d408f9f7fc04a8440dfe159b3fc3576590cc7b1d6156b1a28:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyMGE4N2M4YmIyZTMzZTljZGMzZWI5NDU2N2YyOGY5MGY3M2YyNTY0ZjU5ODE3Yzc2N2I2ZWI0Mjg4NjJmNzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwY2I1OGU3MDVhOThjMTdmZDY3Y2M2YTUzMGZjYzk1NTc3ODU3NzZhNDE3OTc1YmJmMWUyZjM3ZTdmNWE4ZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdkZTU3MDVjNTgzMmJhYjgyMjgzZmQ4N2Q3NTg0MGY5M2FkNGRiYjZkZTE3MmQxODI2MzIwMWYwMDlhZThlMTUifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L328-L328",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L400-L400",
           "version": "repo-lines-v1:sha256:257aa2de8cdb9aa30eaca7f9dc9a28fd071ccd42af204fdb288d93d43e5bb7e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjU3YWEyZGU4Y2RiOWFhMzBlYWNhN2Y5ZGM5YTI4ZmQwNzFjY2Q0MmFmMjA0ZmRiMjg4ZDkzZDQzZTViYjdlMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjU3YWEyZGU4Y2RiOWFhMzBlYWNhN2Y5ZGM5YTI4ZmQwNzFjY2Q0MmFmMjA0ZmRiMjg4ZDkzZDQzZTViYjdlMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2FiYzMzMDA0ODA4YTczMzA2Y2UzNmE5MTFkNjQ1MDNmODA3MGI2MTIxM2RkZGYxOWRjZGNlNWY3YTVjMTdhZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTRjNDNiMjBlZTRjM2UyMGI0MTY4ZGIzYzY2YzM4MzIyNGU3NDM1ZjU0MzAyZjNjMWQyOGEzYmYwNmM0MTZiYiJ9"
         }
       ]
@@ -667,11 +671,11 @@
       "statement": "The preflight pass is bound to the approved recipe, base commit, path_env, set of repos, and Verification policy. A new preflight invalidates the older pass for affected repos even when the new attempt fails.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5054-L5074",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5249-L5269",
           "version": "repo-lines-v1:sha256:4286a67a48f8169d28af333be3ba8c32ffcf09b9cb0971ac1b19feb005f18e0b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkwYmQ1ODFkMzAyMDc2NGEzN2U5YTMxOGZmY2NhZmZmYzdjOGI3YWJlNmRlODk1MGM3ZTAzZTg0MmE2MTQ5ZTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0YTZhZmQ1NmM5ODU2YWUzZjQ4ODY0MGJkMDg0Nzk5ZmVjZGI0NDk3OTdkOTRiOWE5ZDFiYWJkYmFiNGRmNTAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6223-L6235",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6426-L6438",
           "version": "repo-lines-v1:sha256:27216c4ad997196efd8f190fd440c5cc7ebc5e044a319b51c17b3c0354194270:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNmMWI0ZjY0MTYzZDdmMDNmMDI4ZGQ4ZmZmODE2NDg1YmM4MDQ3MWNjNDhiN2QwN2RhOGU5N2ZjYTFjZjNkMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4MDQ0ZTZjMTk1ZDA4ZDUyNzA0ZjczMjg4MWVmNTZiZTYzMjlkZTAzMTg1MGJkMTZmMTE0NGM3ZWNmYjBjNjAifQ"
         }
       ]
@@ -691,11 +695,11 @@
       "statement": "Before writing approval metadata, spec-ralplan finalizes the review with the gated plan SHA-256 and selected gate as expected_snapshot and expected_gate. The tracker refuses if the snapshot or gate has changed, requiring gate re-evaluation and renewed approval; the Review record uses gate_at_close.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5948-L5975",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5956-L5983",
           "version": "repo-lines-v1:sha256:03eecc762551fcf451d7e04c44b62406562b6cd2095e82f343b652793c5cedab:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5NmRkNTNmMzk5ZDkzZDdmNDEwOGZkNmQwNTExNTZiYTU0ZDRiZGJhNGFlZGZiODY3MjI5ZTM0ODAxMWE4YTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzN2MzNWQ3ODlmZWZkZjMwYzdlNjhkMzAzMjZiZDZlN2VkNzhiZjNkOWQ3YTM1NjZkOTUzYTZmMmNjMTE0MmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlNDY0ZGViNDFkMjRhOTBiMWM1ZjdiMDg4ODg4NTUxZDhhYzRkN2MxYTI2NmU0OTJmOWQ5MTA4NzZmNTBiOGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZlZTQyOTBiZDI0OGEwMTQ3MjQyNDFmZGEzYmNmOTI4YWI1YzdlNmEyMmM3OTdjZWNjZjE2NjAwMDYyZTE1NWMifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L355-L362",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L363-L370",
           "version": "repo-lines-v1:sha256:4467197f05a530ffc96310970fc058bea96f73f47812555582487cd0df8b3227:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMGZhYzRiNjA3YzgxNDBjYzNiMTJiNDlmZTAxMjkyZmMxZGUyMzZiNTQ3MWE3NWVkNjljNjlhYTM3NDdkYWYzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWQ0Zjg2NDhlMzk4ZDM2YTg4NzY1YzQyNjdmN2I2NTQ3ZTlkYzNjMGU5ZTJjYzUwYzczYmQwOTU0M2YxMzNkOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjU0Y2U4MjU5OTc1YzY0OGVmODVjMGIyYTZmMjE5MjZhMzc3NDQ2MDMxYzQ3ZDU3NDkwMTIzODQyZTE2YjNkNyJ9"
         }
       ]
@@ -705,11 +709,11 @@
       "statement": "On build resume, follow live impl_status actions and reconcile the resume note against tracker state and current attempt IDs. Launch nothing while a live dispatcher owns the run.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L110-L111",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L129-L130",
           "version": "repo-lines-v1:sha256:f5ea6b2c1865a754b3f3a16ee2102cfc4b57dac05ff7eace01fb6c96fa56ccb3:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTkwNzZjYzE5MjY2OGY5NDExMWE4YjE2MmYwYjAyMWRmYzNiYzMwNDYxZjgwMGJlNDhlOGUyNWU5YTQyYTNmNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjc1Y2Y5NTFhZDMzNzY5YjViNjg1ZDU1NjdmMjk2MjY2MTY4Y2Q0OTEyOGQ3NDk0YzRmYWMzOTNjNzZkYTJiNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTlkZjdhNDEwODYwZjA4Zjk0MTU3OTQzMDA5OWVjM2FiMjk1YThhMzI5NmNkMmM4MWE2OTFlNTc5NmYxMzFiMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMWFjM2NhNTIzZTRjMWJlOWExZWMwNjliMGE5YmI5YWZjNGRkNDk4NzZjYWQzMjhjYjdiYzRhZTAxODQzMDk5ZSJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L130-L140",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L149-L159",
           "version": "repo-lines-v1:sha256:a7d4463ecdeb3c6d2ab25c72fafc1892ecb742ed16764c8e340d7b2f296eeb60:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4ZTU0NGU0NTUyOGZhYmUxODZmZjZlNzQ5OWQ3YmVhYWEyZDRjYTE0ZDU2NjRmZmUwZDExYjMyOWQ3Y2RiYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2OTIxZDY0ODQxZGQ0MTAwZDY1NjJhZWNkODg4NjY4YjQ1ZjhiNmE5NTI5MmYzMjk3ZjE1MDQ5MGIyYTVhY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkZTAwNjg4YjhlNmVlN2M2Zjc1NDlhNTNhZTQ3YjJkZjc3MDY0YWM0ZGZlMmVkMTkzZWU1NTE5NTdhNDk5NTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhlYzI3ZDZjZDllNmY5ODRjMTU1ZTJiMmY3MTJkOWJhZGZiODFiZTlkYjQxMjU2NjBjYmI4MjAwMzMzMzZkMDMifQ"
         }
       ]
@@ -719,7 +723,7 @@
       "statement": "An unresolved service status blocks only a step whose behavior would differ between service states; other steps record behavior in either state, who verifies the status, and when.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L219-L224",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L227-L232",
           "version": "repo-lines-v1:sha256:8c47ddd14979b03c0deadf756c6076127b6b53d1a33a38edea43bf63cd9b680f:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjNkZmYzN2U0MWM1NjExMjc1NGM0NmIwOWExYTc0Y2RiMDBlNTRlMGY4NDRiZGU3NGE5MzQ5OTI4Y2QyNmM0YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2Y5YmI1ZTNiNjZlMjIyMzlkODM0MGZkYWVkYzFhNjRjZmQ0NjU2MmJhYjgzOTlkMTdjOTRkYzVjYzU5YWFkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjY0NzUwY2Q0ZmM3MmRmYzkxNjNlOThlYjE2MDNhOGRmODQ5ODdkMjM3ODlhZWE4NGViM2M4MGQ2NTc2MDM3MSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzRlZWYxZGRjNTcyYWE5MDcxOTk0NTgzMWQwNTgyZTE2YzNlNGNkZTk0ZmQzY2Y4ZTQ4Y2FmMTU1MTAwYjA2MiJ9"
         }
       ]
@@ -753,11 +757,11 @@
       "statement": "When a Research bases table is present, build preflight and creation compare the recorded SHAs to each repo's HEAD, separately from the preview's Builds on check. Drift requires reviewing and reapproving the plan, except when the diff includes the plan and changes only it or its companion approval artifacts.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L4992-L5017",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5187-L5212",
           "version": "repo-lines-v1:sha256:0b35af9b054dbff5b3e6613e69e6017a28b5ba40f402770a2ffc8c3d2d1b4c49:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YjNjOWE5MDQ2MjY5Y2Y1OTViNTI0YzM2ZmNmZGM3MmQxNDc1OWMwZjA1Zjc5Y2I3YzMxNDgyZDg5OGJjYmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiOGMxM2I2ODU2OTNkNWM0ODFhMzU4NzJhODU0MDY3NmE5MTBhYTVmMjZkODA5OGE5MTA2YTFlYjYxZjQxN2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY3YTk5ZWRlMDQwMWM4OTE2MzE0MmVmMmM0YTU3YjNkZmM4YTkxZDJkYmU4MmRhMjFjYzU0YWJiYjhhZTU4NDAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6223-L6233",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L6426-L6436",
           "version": "repo-lines-v1:sha256:8a5fd349886ef31706f9139f6ff13b3eb9ac72f8b95807911c174825c4ada9f1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNmMWI0ZjY0MTYzZDdmMDNmMDI4ZGQ4ZmZmODE2NDg1YmM4MDQ3MWNjNDhiN2QwN2RhOGU5N2ZjYTFjZjNkMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliNjJmNjBkODU5MGE1NzljZjQ2ZjhkNjczNzhjNGM1NzJiOTYyY2VjY2RiOTBjN2E1ZjdiNDJiOTYwNzgyYTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ4Mjg3OGY1NjcwNGE5MGNhY2I2MzViZDMxNjk4ZDUyMzA0MzExZmEzNTQyYzQ5NzMwZTA2NmE0OWQ4ODdlNTIifQ"
         },
         {
@@ -771,7 +775,7 @@
       "statement": "For an implementation run ID, next_action returns kind implement and mirrors impl_status's next, next_actions, and completion_blockers; impl_status remains the full board and review IDs still use the review cycle's next_action.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4970-L4990",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4977-L4997",
           "version": "repo-lines-v1:sha256:0fc5ec9f9e618e8f515039324cae216b08c7380aca8e28979d84bce3993a04bd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhOGQ2OGI1ZGZlZDEyMmI0MDZiYjQzZWM1NjBlZjFhNzQ0ODgzNDk0MjZlMDFhMTEyOGJlY2Q5YzJmYzUyMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ5MzAzYzk4MGFlYzkzYTRmOTE0NmJlMTBkYzZjYWM5MjllOTA0MTQ2MzcxMDVhMDAxMDkyYWM0NmRjMmNiNzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM3MzI0MzE2YjQ5OGFjOGRlZjNlNTFhMGI4MGVlNzI3NDNlNmJjMzVlZTU5YmViMGViMDk0NzExMjE4NDExNTMifQ"
         }
       ]
@@ -781,8 +785,8 @@
       "statement": "Paths cited only in Builds on are read dependencies, so sharing a citation alone does not keep steps out of the same wave.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L49-L55",
-          "version": "repo-lines-v1:sha256:4e882434b14cb349b27c5719f9156b87e0a870be45f3fbd2aacfbf1d0b2e3cc7:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGMxYTdiOWIzYzViMGQxYTE5OTJkYzBjMDg1NDEwOTY4NTMyNTgxZWIyMGMzODRkOGY2ZjMzYzAzNTMxNDYwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDU0Mzc4NmIxZjUwMWU1ZDdhZTE5MTRjYjA5ZGI5MzFlZGU4ZjM5MmYwYzc0ZTA4ZmE3MjJhYzk4MzRkY2UzNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmRlNTNhZjE1MTJkNTE3M2I0Yjc4ZWNlMjc2YzNmZTdhNDQ3YzllNjQwMWQxZWM5NzY1MDY5YTE4YzJiYTA1NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDAyNzk1NmVkNzM5OGU3OGE1ZGRjNmI0MWY4OWQwMjQ3OWY1MzlmYTlmY2ZjMWUyNTBiNGI2MDE0OTYyODQ2MiJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L49-L63",
+          "version": "repo-lines-v1:sha256:1c2c332d1db8366b5b4e97a92189d4280f0eb66169f3364f8eb92d17c6e5f0c9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjMWE3YjliM2M1YjBkMWExOTkyZGMwYzA4NTQxMDk2ODUzMjU4MWViMjBjMzg0ZDhmNmYzM2MwMzUzMTQ2MDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1NDM3ODZiMWY1MDFlNWQ3YWUxOTE0Y2IwOWRiOTMxZWRlOGYzOTJmMGM3NGUwOGZhNzIyYWM5ODM0ZGNlMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZkZTUzYWYxNTEyZDUxNzNiNGI3OGVjZTI3NmMzZmU3YTQ0N2M5ZTY0MDFkMWVjOTc2NTA2OWExOGMyYmEwNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwMjc5NTZlZDczOThlNzhhNWRkYzZiNDFmODlkMDI0NzlmNTM5ZmE5ZmNmYzFlMjUwYjRiNjAxNDk2Mjg0NjIifQ"
         }
       ]
     },
@@ -792,7 +796,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L69-L87",
-          "version": "repo-lines-v1:sha256:0eb6eff7326131433129594652f0dbaf2239312161176a738bff4a74e5a8a0a9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5MWQ2ZGIzODk5Y2E3MTA2ODc4OTI2NDQ0NjA1MGZkZDE5MTRmYjhhNGI1Y2NiOGY4MDM0MzZkMGZkYWE4MjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1NWM3Nzg5NjdkZmNlMGVjOTZjZjFkNmY2ZWZhNDdkYmM0ZTNhN2Q3M2E0NjBmY2M1ZjYyYzZlNWUyZjIzNWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjNzExY2NlYTEzYWQ5NGNjYzg0ZTJkN2VjMzBkZGEyZGM5NjFmZDkzZGY1ODZjMjRmOWVhMmYyMmU0ZWI0NDgifQ"
+          "version": "repo-lines-v1:sha256:18cba79b43d61cfd0827940ab1639fde97940feaf4eca112d21364e206443240:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5MWQ2ZGIzODk5Y2E3MTA2ODc4OTI2NDQ0NjA1MGZkZDE5MTRmYjhhNGI1Y2NiOGY4MDM0MzZkMGZkYWE4MjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1NWM3Nzg5NjdkZmNlMGVjOTZjZjFkNmY2ZWZhNDdkYmM0ZTNhN2Q3M2E0NjBmY2M1ZjYyYzZlNWUyZjIzNWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjNzExY2NlYTEzYWQ5NGNjYzg0ZTJkN2VjMzBkZGEyZGM5NjFmZDkzZGY1ODZjMjRmOWVhMmYyMmU0ZWI0NDgifQ"
         }
       ]
     },
@@ -802,7 +806,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:ac05ba4addd0bf7db005eb5b059bfafc0c446e714f12c80fe2cdb615adc6d5e1"
+          "version": "repo-file-v1:sha256:bdcb84b7855b96898fb15ad0a0737012a93a4b2942aa64c30e005184c4fae30c"
         }
       ]
     },
@@ -811,7 +815,7 @@
       "statement": "Under default hold_policy ask, a deviation or two missing plan stances holds the lane and blocks wave progress. Auto cannot answer it, and an unattended dispatcher pauses without starting a headless decider.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L215-L239",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L252-L276",
           "version": "repo-lines-v1:sha256:8d43e143ef76768523c8ebe55858e99937dc7ccdd4eeeaf0a9b1aa48aab6fab2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4NmVjMTMxMTRlMjJhMjMzNDk4ZTllNTViMWUzYWZhNjQ5Nzc5MDI5OWZiNWZjYjNlNDQ1NjVmOThhMWZmNjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDVmYmUzNTBlM2U0MmMxZGI5NDM4MTE3ODBjYjZhMTQzZDA2OWI3ZDI0ZTE2OTAxYjE3YTFjNGNkNjdjNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZjNmE3NTAyNTMxZWYyN2FhYjIzYzg3N2RhOTU3NTYyNDU4NGY0NzZiOGQ0ZmQwMzMzODkzMDJmYzYyN2Y4MDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiZGI0OGE2ODlhNWM4NDU3YTU4NTk5ZjJhOWQxMjRhMTcxNmNkYzQ2NTc2MGJlZTU4MTA5Mjc2ZTcyMDY0YWMifQ"
         }
       ]
@@ -821,7 +825,7 @@
       "statement": "Under ask, the operator supplies a reason and decision reference. Back_to_plan adds guidance or returns work at the cap, accept_deviation records the exception and applies the verdict, and return_task returns work to routing. Answers are reported; unpausing is separate.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L221-L237",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L258-L274",
           "version": "repo-lines-v1:sha256:e29196324ee1868e45827cc96a708ceeb9aca3f95a17ecb43f9f6e745b870f8f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzNjA3MWU1ZDQxYTRmNDcxNmI5MTNkZDkxYzIyNmRmYzdmOTJjNWViYmM5YmIyYjcyYjk1MGJlMzRmNjZlY2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2MjI2NmQzOWU0NmIwNzk2ZDU1ZTZjMTNmM2EwOTViNTcwOGRmNzhiZDBhZjk1NmY0MTk3MWQ1OTE1NDYxNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkZjhhNjZkM2QzYjdiMjk2ODBmZmQ2NDRmMzFkMzQ3ZjYxZjFmYzcxZjI3NDBjMzI1MWZlYzM0ODJjOTM4YTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ3MTUxYWY5YWM4NmE5OGFmYWYwMmNkNjMwNGRhOTBhMDJiZWM4ZWI1ZTQ3NTM3MmM1Y2FiNjQwNDFkYzRmMmEifQ"
         }
       ]
@@ -841,8 +845,8 @@
       "statement": "Under auto_policy the tracker sends held work back while iterations remain; at the cap it accepts only a clean FAILS-CLOSED deviation, closing the task and treating remaining findings as notes, or returns the task. Both terminal outcomes are filed as known issues without stopping the dispatcher.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L239-L247",
-          "version": "repo-lines-v1:sha256:30b232640d8da3b5c5fced9394c7cb28c444bdfc3096935c275d48facdcdd871:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTUwNWZiZTM1MGUzZTQyYzFkYjk0MzgxMTc4MGNiNmExNDNkMDY5YjdkMjRlMTY5MDFiMTdhMWM0Y2Q2N2M0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk4MjA4MzM2NTM1YjZkNmFlNzkyYWY1YTkyYTAyYWU4MmYxYTgyNzRkNmQ2ZDg4NTI0NzY3YjljNjRkZDUzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDIwNzY4OTM5ZTBjOGMzM2QwYTcxNDJiYzMwNzk1MjRjY2E3ZjRjZDU5YzkzNTUzNDQ3OGI0OGU3NmI1MmIzMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE2ZTVhMjA4Mjk3Mzg3YzQ0ZmY1OTVhZTc3Y2MyYTlhMjU3MmNjYjRhMWRjMDE3Yzc1ZGI0Njg1NzFiODEzZiJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L276-L284",
+          "version": "repo-lines-v1:sha256:691baac46569ee867a25d23e63998fb9764ba3af9383b3afd7c7f155c3e0b24b:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTUwNWZiZTM1MGUzZTQyYzFkYjk0MzgxMTc4MGNiNmExNDNkMDY5YjdkMjRlMTY5MDFiMTdhMWM0Y2Q2N2M0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk4MjA4MzM2NTM1YjZkNmFlNzkyYWY1YTkyYTAyYWU4MmYxYTgyNzRkNmQ2ZDg4NTI0NzY3YjljNjRkZDUzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDIwNzY4OTM5ZTBjOGMzM2QwYTcxNDJiYzMwNzk1MjRjY2E3ZjRjZDU5YzkzNTUzNDQ3OGI0OGU3NmI1MmIzMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE2ZTVhMjA4Mjk3Mzg3YzQ0ZmY1OTVhZTc3Y2MyYTlhMjU3MmNjYjRhMWRjMDE3Yzc1ZGI0Njg1NzFiODEzZiJ9"
         }
       ]
     },
@@ -855,8 +859,8 @@
           "version": "repo-lines-v1:sha256:3c09532558d17bc5f5ff1225ae7a0339376039907ec99b3ce0b8a3b0325e570e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZhODg1OTAxZjc2NmU0MDBlMjVjNTIxYWY0YzZmZjQzMGYzNDE0ZmQ4ZGYzMGQ5M2IxZjdiNWExZDM5ZDhhNWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc2Mzg5NGY3MDAxNWUyMTU0OTMyZjhhNmQwZmMwZTk5YWM2YjlmOWRjNWRhZjA3YzZjOTRmNjU2NTU0MTJiOWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzMDIxMzliYWZkOWY3MGI3OWIyZTc4YTJhZmFiZjAxZWE4MWNhMzk0NDFjOTZhNDg3OGQ0MGNhZjg0M2RmYmYifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L63-L68",
-          "version": "repo-lines-v1:sha256:d623ff85c3c1ba409aa999009a6ef286d2ac6c370e4a1a12700c7d864bef314c:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2M2MGRmZGU2NmFlMDcxZmNiZjQ4MTVmMmIzNmM2MDQ1YmQyOTYyMDE4NDk5NDdkYzhjMmE0YTUzNzllOTRmYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzg3MzcyNzdlMWRhNmU3NTYwMmQ0Y2IxNzhiODc2NThjMDZiMTAwNjc4ZDA1YTVlODRlMjM2OTY4YzViMTZmOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2E4NWE0NmIyN2FlOTRmMmNkYzQ3YWEyMGFmY2U0YmQ5M2Q1NWQzM2QxOWY3ZmYyZjJhMGQyZGRkMmExODRjNyJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L71-L76",
+          "version": "repo-lines-v1:sha256:160021b4e08c22eb42173462a7bf0e1f93652f0a0c7de5733431822bdc1bde7b:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2M2MGRmZGU2NmFlMDcxZmNiZjQ4MTVmMmIzNmM2MDQ1YmQyOTYyMDE4NDk5NDdkYzhjMmE0YTUzNzllOTRmYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzg3MzcyNzdlMWRhNmU3NTYwMmQ0Y2IxNzhiODc2NThjMDZiMTAwNjc4ZDA1YTVlODRlMjM2OTY4YzViMTZmOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2E4NWE0NmIyN2FlOTRmMmNkYzQ3YWEyMGFmY2U0YmQ5M2Q1NWQzM2QxOWY3ZmYyZjJhMGQyZGRkMmExODRjNyJ9"
         }
       ]
     },
@@ -865,7 +869,7 @@
       "statement": "New builds with a companion spec reject missing or malformed contracts and missing or unknown clause citations; a plan without a companion spec warns and has no obligations. Contracted builds can close complete only when every obligation is satisfied or operator_accepted.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L251-L255",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L288-L292",
           "version": "repo-lines-v1:sha256:1506029402bf389fadfcc490f8c5f786034901d3e53cc33e7f90e82b6ab761d7:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDc0ZDFhNjNmNTM3YWE4ZjliOTRlZDZhNjdmMzk0ODc1YWNmZDAyMDUyM2YzNzM5NmU0ZTIyYWIxMmIzMTg0MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTM2YzgwNmJhZmY4ZDI3NzliNTNmYzczNWQzOWUyM2E4MDVhNjI1MzhhMThiMWExYmRiNmM4YmUwODVjOTY0ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDE2ZTVhMjA4Mjk3Mzg3YzQ0ZmY1OTVhZTc3Y2MyYTlhMjU3MmNjYjRhMWRjMDE3Yzc1ZGI0Njg1NzFiODEzZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWJhOTg4YTQxYTE5MjZlNjlkNDllZWU0ZTlkZGU2MzhiZDY3OTkxM2U5OWUxZWUwY2VkNDYwNTdjYmRiN2UzYyJ9"
         }
       ]
@@ -875,7 +879,7 @@
       "statement": "On resume and before routing, merging, or closing a build, the tracker checks for contract drift. A removed promise blocks those calls until restored; held changes require operator approval, never auto or headless approval.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L257-L257",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L294-L294",
           "version": "repo-lines-v1:sha256:785902cbfb4673305044a9f5f5f00615f0eb9111437b3a8e89c4f7822c1d56f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzg1OTAyY2JmYjQ2NzMzMDUwNDRhOWY1ZjVmMDA2MTVmMGViOTExMTQzN2IzYThlODljNGY3ODIyYzFkNTZmNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzg1OTAyY2JmYjQ2NzMzMDUwNDRhOWY1ZjVmMDA2MTVmMGViOTExMTQzN2IzYThlODljNGY3ODIyYzFkNTZmNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjMyMTgyNWQ1NGNjMTNhY2YxM2M4MDM2OTczMDVmZTJmMDcwNWRiYTY1NWQxNWUzMjM2ZmU3ZGQ4MDMzNGRmMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTljYjk5NjYwNDNhMzY5MmIxNTllOTY2ZDVlYzU0NjZiN2NiYzU5ODc0NmYwYmRkMTIzNGZiYWJhYTQwNjhiMyJ9"
         }
       ]
@@ -885,7 +889,7 @@
       "statement": "Assumption checks run on the merged head each wave. A violation blocks only dependent obligations, not the merge; unverified and undefined assumptions do not block completion.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L260-L264",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L297-L301",
           "version": "repo-lines-v1:sha256:162f9c7b197efecbbd13b0c80f64b38681b09ef39ceb96a201713eac11397aaf:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjBlOTZiMmQ0ODkyMGU0ZDBlZGRiNjkzNzVmOTEzOGMzNTBlMjk4M2Y1ZTNlNmVhNzc1OTNhMDg2NjBhOTlhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGI3NDJjNTU5NDBjN2MxMDBiZjBjYTc2ODhiNWVjNjUxZDEzNWZlODQyYzM3M2Y2YTcxNzVjMGJiMTU1YTczMCJ9"
         }
       ]
@@ -895,30 +899,30 @@
       "statement": "Passing obligation evidence can carry across merges that leave tracked dependencies unchanged. Receipts and reference-oracle results never carry; a stale review obligation requires a new task for the affected acceptance criterion.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L265-L270",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L302-L307",
           "version": "repo-lines-v1:sha256:e0da3cb8c6a1cd4e5a85577c5be24a0181317de5f9b3b5dd786950f4bf9a8848:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmEyZDNiNjM3ZjI2MDRiNTQ0NjNkZTIxOWFhMWQ5ZjNjOWZkMzhlNjVmOTUzOGNiMmMxNDAyNjJjYTgwYmYxNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzA4ZGE0N2Q0YzI2NmFjNDBiNjczZDM3Y2MwMDFjYzU5ODRmNTcwOWJmOGRlYTUzMDA1OGMwZTJhMDZjNjcxMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTE1NmVjOTRlNDhlMmE4ODY4ODE2MWEyZWY5N2QyMzExZWJiMjQ1OTQ2MjZiMWVmZTExZjBmY2VkNDU1Y2FjOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjIwMzRiYTg1ZWVjMzQ1MTg3MjBhNWJhYTM0N2UyOTZjMzg3MDEyMjczNzhkMTU4NzRkYWE5MzIxNmNiZDg1OCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L281-L281",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L318-L318",
           "version": "repo-lines-v1:sha256:dc584f7d84a82afb404e8f6bac0fa7be23c1208402aa54f63a7956fc6efd753e:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZGM1ODRmN2Q4NGE4MmFmYjQwNGU4ZjZiYWMwZmE3YmUyM2MxMjA4NDAyYWE1NGY2M2E3OTU2ZmM2ZWZkNzUzZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZGM1ODRmN2Q4NGE4MmFmYjQwNGU4ZjZiYWMwZmE3YmUyM2MxMjA4NDAyYWE1NGY2M2E3OTU2ZmM2ZWZkNzUzZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMThiYTIxNTdlODY3ZDU0YjY0MjNmMTRmNmQ5MzIzODM2NzQ1YWViZmI3ZTRjN2ZlZGM4OTcwZDk1YThkZmZhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDgwNjFlOGMwNDA4MDM2MDY5Mzk4NjAyMjY2NmEyYmVjMGM2MmI3OGY4ZjkwMzZiZjUzODgxYjhjMzU0MTM0OCJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L295-L295",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L332-L332",
           "version": "repo-lines-v1:sha256:e548e45ca76170f4e0000aa309a2c8e272945d0a1c9b2c03049ed11a44ad7c98:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTU0OGU0NWNhNzYxNzBmNGUwMDAwYWEzMDlhMmM4ZTI3Mjk0NWQwYTFjOWIyYzAzMDQ5ZWQxMWE0NGFkN2M5OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTU0OGU0NWNhNzYxNzBmNGUwMDAwYWEzMDlhMmM4ZTI3Mjk0NWQwYTFjOWIyYzAzMDQ5ZWQxMWE0NGFkN2M5OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmM1YTg0MzEyNzJjZTY4ZmY0NTY2MDlmMTYzNDFjYmNmMDFmZWQwYzE2Nzc1MWM5YTJhNjM4OTc1NTUwODM2YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjhhNTc3NmMxNTg1ZmYyYWU0YzUwNTM2YjM2Nzg4Y2EzMzZjYzQ4OTMzMzJkY2U1OWM1NjU2MDUwYTdiMWUxYiJ9"
         }
       ]
     },
     {
       "id": "claim_e5274a25143d4423a7af5a91032acf88",
-      "statement": "The final brief separates tracker-run evidence, reviewer judgment, operator acceptance with the associated tasks and operator's words, bounded models, unverified assumptions, out-of-scope items and obligations not established. Optional guard evidence is not part of the build report.",
+      "statement": "The final brief separates tracker-run evidence, reviewer judgment, operator acceptance with its tasks and operator's words, bounded models, unverified assumptions, out-of-scope items and obligations not established. Bounded-model evidence is absent at build close; post-build guard attempts are recorded separately and guard-report.mjs refreshes only the bounded-model section, crediting eligible revision-bound passes and withholding credit when replay disagrees.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L147-L147",
-          "version": "repo-lines-v1:sha256:edc523bcdcda6d52f8cd286ba48595f1888d8e931ce62cd545e04a2c64690dba:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWRjNTIzYmNkY2RhNmQ1MmY4Y2QyODZiYTQ4NTk1ZjE4ODhkOGU5MzFjZTYyY2Q1NDVlMDRhMmM2NDY5MGRiYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWRjNTIzYmNkY2RhNmQ1MmY4Y2QyODZiYTQ4NTk1ZjE4ODhkOGU5MzFjZTYyY2Q1NDVlMDRhMmM2NDY5MGRiYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjJiZmQzM2U3ZmIzMWFmOThmMzUzNzBiMWE0Y2Y2OWZkOTg5NTJmN2M4YzBhYjFlNWIwNWQxYmUyYmVmZDFmMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzZmYjM2MzYwMmU5OGVjODE5MDk1MGUwMmVjNmY2MTg1ZGQxMjI2OWZjNWM3NDRkZjMxMzA1OTk4MDdhN2EyMSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L150-L150",
+          "version": "repo-lines-v1:sha256:edc523bcdcda6d52f8cd286ba48595f1888d8e931ce62cd545e04a2c64690dba:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWRjNTIzYmNkY2RhNmQ1MmY4Y2QyODZiYTQ4NTk1ZjE4ODhkOGU5MzFjZTYyY2Q1NDVlMDRhMmM2NDY5MGRiYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWRjNTIzYmNkY2RhNmQ1MmY4Y2QyODZiYTQ4NTk1ZjE4ODhkOGU5MzFjZTYyY2Q1NDVlMDRhMmM2NDY5MGRiYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTZhYTdiYTkyYjYxNWNlMTZjOGFjZjAyZGY3OWJlZDkwNmY2MTVkMjgwOTE0M2YxZDRiNTZlNzhhNmQ2ZGNlYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzZmYjM2MzYwMmU5OGVjODE5MDk1MGUwMmVjNmY2MTg1ZGQxMjI2OWZjNWM3NDRkZjMxMzA1OTk4MDdhN2EyMSJ9"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L283-L283",
-          "version": "repo-lines-v1:sha256:f609fe921b121a4ea012b87beddedf24f14f6be720cc95a3cad9c05f160e3a26:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjYwOWZlOTIxYjEyMWE0ZWEwMTJiODdiZWRkZWRmMjRmMTRmNmJlNzIwY2M5NWEzY2FkOWMwNWYxNjBlM2EyNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjYwOWZlOTIxYjEyMWE0ZWEwMTJiODdiZWRkZWRmMjRmMTRmNmJlNzIwY2M5NWEzY2FkOWMwNWYxNjBlM2EyNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTdlYWViZWEyNTk5ZjZhZWZjOWMxOTBlMWEwNGQ1ZDY5ZWM5NjBmMzA3MTBkM2YyNmJmMTQwYTRiZjNmZWFjNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2M0OGI3YTBlNmI0MDRkM2Y1MDFkMWY5MTZmOTMyY2Y0ZjliOGRhNDc2NmI1OGI0MWRkZDdhNzM2ODBlYmQ5OSJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L95-L103",
+          "version": "repo-lines-v1:sha256:05d1fa545788e6b0674dd2975cf6047159257a6a485016aa02d6489a7d9347c6:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZGZlZjliMTRmNzZiMzNlZmE2MDk3NmM0NDQ4Mjg1MTYyNzE0NTNiMTRiOTM4YjNiODYxNjUzZjA1ZTdiNzI5ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGY0NGM0NGZiYTgxNzViM2Y5ZDRhMTRlM2ZhZmNhYjllZThkYmQ0M2Q0OGNmZGVmMWY1MzRlZTM5NDljZjM3OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDJjMTg0N2Y0YjdhMTJlNzk2MjRhYjE4YjFmZTBmMDk3NzNmNWIzNmZjZjAwN2EzYmQ0MzM3MjZkNGM5MjM5YSJ9"
         }
       ]
     },
@@ -945,7 +949,7 @@
           "version": "repo-lines-v1:sha256:d9f6048295def4c43f572a2bbff2557cc94036e9d2295f9974aa8410184bf1c2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMmUyMmU3MDA3YjhiYTk5ZDMzMTg0ZTQ1NTk3ZjBjYmFlZGU0ZWQ0ZDYwODY5ZWEwMGYyYzZjYTkyMzU5MzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzMjIwZjc1MDZhNTMzMTZiNmE4ZGMyYzNiN2JiMjI2MDk0ODBkZGY1MjQ4NTQ2NGJlYjc3NzcyYzA4Mjc0M2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0MjQ0NTg0MDEzY2E4ZmZjMjBiZWZhYWJjMzNmZTgyZDkxOTVkZDQyMjIxMjNiZTA0MDk2Mjk2YjVkZjY4ZDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4NmI5MmY1MGM5Mjc3YTMyNmY5MjgzMGNiY2VjZmM4ZmI3ODYzZGNiOWZmNzM3YmFjNTYzM2U1OGRlNmUxNDAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L237-L239",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L274-L276",
           "version": "repo-lines-v1:sha256:ffda749dbc2f048cbe441051e16f354f2b57e28285d17fce46952016c437a5eb:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjYyMjY2ZDM5ZTQ2YjA3OTZkNTVlNmMxM2YzYTA5NWI1NzA4ZGY3OGJkMGFmOTU2ZjQxOTcxZDU5MTU0NjE1YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTUwNWZiZTM1MGUzZTQyYzFkYjk0MzgxMTc4MGNiNmExNDNkMDY5YjdkMjRlMTY5MDFiMTdhMWM0Y2Q2N2M0MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjg1ZTU4ZDJjMWJmM2YyMGEzN2M1YzM1NDI1ZTdlNmJmMjA3MWY5ZTliZTcwMjNlZjQ0NDk5Njc2MTFjZjkzNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmJkYjQ4YTY4OWE1Yzg0NTdhNTg1OTlmMmE5ZDEyNGExNzE2Y2RjNDY1NzYwYmVlNTgxMDkyNzZlNzIwNjRhYyJ9"
         }
       ]
@@ -959,7 +963,7 @@
           "version": "repo-lines-v1:sha256:d4303801cfab1308243a62a6347e99a8b81e2663a4e19c59f66eb78e97337400:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczMjMxMWNkZmY3N2Y2NTg4N2M0MWYyYTQyOGJhOWFmY2QwMTllNWE2YjA0NWFkYTgzOTNjZDBlN2EyNjY2NzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJlMjhlYTdiYTA0ZWEwNDliYzhmNDU1MDZjOTk1M2VlODIxMWVkYTExNjlmMGViNTViNDk4YjdlODRkZjk3NDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwYWViNzJiMDg0ZDViZmUwMTU2NWQzOTVlODdlNmZhMzQ2NWVmMDAxZDhjMTE5OTkxNzJlMTcxMGQwZGU0MzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUwYWViNzJiMDg0ZDViZmUwMTU2NWQzOTVlODdlNmZhMzQ2NWVmMDAxZDhjMTE5OTkxNzJlMTcxMGQwZGU0MzAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L223-L239",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L260-L276",
           "version": "repo-lines-v1:sha256:7caa7762e0a638c6ee0c0d8dda5011c9dba7eead9cf46bdaeab31e69b3856caf:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxOWZiYjlkMWU3NDVhNjk2MjQ5ZWQwMDViNjllZTg1NTc2OTU5YzcyMGFkYTgyMmFmY2E5Nzc4YjIzMTE3OTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MDVmYmUzNTBlM2U0MmMxZGI5NDM4MTE3ODBjYjZhMTQzZDA2OWI3ZDI0ZTE2OTAxYjE3YTFjNGNkNjdjNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE3MmNkZGQzZDM0NTA2YThjMjA5YjM3ZTZiZWFmZGIyMmJjMGNjZjFkYjZiZjNlYWRmZTU4MDFkM2EyYjE2MjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiZGI0OGE2ODlhNWM4NDU3YTU4NTk5ZjJhOWQxMjRhMTcxNmNkYzQ2NTc2MGJlZTU4MTA5Mjc2ZTcyMDY0YWMifQ"
         }
       ]
@@ -969,8 +973,8 @@
       "statement": "Under always_back the tracker immediately directs deviations back to the plan while iterations remain, then returns the task at the cap and records a known issue; it never accepts the deviation.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L239-L247",
-          "version": "repo-lines-v1:sha256:30b232640d8da3b5c5fced9394c7cb28c444bdfc3096935c275d48facdcdd871:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTUwNWZiZTM1MGUzZTQyYzFkYjk0MzgxMTc4MGNiNmExNDNkMDY5YjdkMjRlMTY5MDFiMTdhMWM0Y2Q2N2M0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk4MjA4MzM2NTM1YjZkNmFlNzkyYWY1YTkyYTAyYWU4MmYxYTgyNzRkNmQ2ZDg4NTI0NzY3YjljNjRkZDUzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDIwNzY4OTM5ZTBjOGMzM2QwYTcxNDJiYzMwNzk1MjRjY2E3ZjRjZDU5YzkzNTUzNDQ3OGI0OGU3NmI1MmIzMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE2ZTVhMjA4Mjk3Mzg3YzQ0ZmY1OTVhZTc3Y2MyYTlhMjU3MmNjYjRhMWRjMDE3Yzc1ZGI0Njg1NzFiODEzZiJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L276-L284",
+          "version": "repo-lines-v1:sha256:691baac46569ee867a25d23e63998fb9764ba3af9383b3afd7c7f155c3e0b24b:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTUwNWZiZTM1MGUzZTQyYzFkYjk0MzgxMTc4MGNiNmExNDNkMDY5YjdkMjRlMTY5MDFiMTdhMWM0Y2Q2N2M0MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk4MjA4MzM2NTM1YjZkNmFlNzkyYWY1YTkyYTAyYWU4MmYxYTgyNzRkNmQ2ZDg4NTI0NzY3YjljNjRkZDUzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDIwNzY4OTM5ZTBjOGMzM2QwYTcxNDJiYzMwNzk1MjRjY2E3ZjRjZDU5YzkzNTUzNDQ3OGI0OGU3NmI1MmIzMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE2ZTVhMjA4Mjk3Mzg3YzQ0ZmY1OTVhZTc3Y2MyYTlhMjU3MmNjYjRhMWRjMDE3Yzc1ZGI0Njg1NzFiODEzZiJ9"
         }
       ]
     },
@@ -979,7 +983,7 @@
       "statement": "Changing an open run to always_back or auto_policy applies that policy to existing holds; switching to ask_timeout can lift a plan-hold pause for the timed procedure. Unrelated pauses persist.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L245-L247",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L282-L284",
           "version": "repo-lines-v1:sha256:aa30b1c11934c80bba15ccf928d3fadc87adb97c46dbe77e0d0cc1a2287b0169:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGQzNThmZGU0ZTNlM2YwMDlkYjJmYmEyNjFhOWU3MDZhMWE3NGJhYzI5Zjc4YTdlZTI4ZGFiZWI5ZTZjYzk2MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk4MjA4MzM2NTM1YjZkNmFlNzkyYWY1YTkyYTAyYWU4MmYxYTgyNzRkNmQ2ZDg4NTI0NzY3YjljNjRkZDUzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWMzMmE3MWExMDJkOTUzN2VlNTA1YjY1NWJlODVmZTRkYzg4OWRhNjkwMDcxYTdmNTg3ZDBlNTc3NTMxOThlOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE2ZTVhMjA4Mjk3Mzg3YzQ0ZmY1OTVhZTc3Y2MyYTlhMjU3MmNjYjRhMWRjMDE3Yzc1ZGI0Njg1NzFiODEzZiJ9"
         }
       ]
@@ -989,7 +993,7 @@
       "statement": "Before mutating a build, the live session checks dispatch.lock and does not launch work when a dispatcher is live. An operator-authorized takeover waits for dispatcher exit before unpausing and driving the run.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L130-L134",
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L149-L153",
           "version": "repo-lines-v1:sha256:52196f0854328eab2d4d6ebdb414d534972842cd4f33393f99f2704eb0e7faab:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYThlNTQ0ZTQ1NTI4ZmFiZTE4NmZmNmU3NDk5ZDdiZWFhYTJkNGNhMTRkNTY2NGZmZTBkMTFiMzI5ZDdjZGJjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTdhMGY4ZDlkMmQzMjFkYTgyMzBiYTY5NDQ1MTI1Njc3NDg1NTZlMmVmMDc3OGQyZjc1Yjg0NjcwM2M0ZjY4YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMmRlMDA2ODhiOGU2ZWU3YzZmNzU0OWE1M2FlNDdiMmRmNzcwNjRhYzRkZmUyZWQxOTNlZTU1MTk1N2E0OTk1MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDgwNjM0MGYzZWJhNGE4YmI3ODJjODUwYzQyMmJkMTU1YWIwYmYwZDBhY2ZiYmY1ODQyMGFkYmNkYzFiYWIxOSJ9"
         }
       ]
@@ -1000,7 +1004,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L71-L71",
-          "version": "repo-lines-v1:sha256:7b64d3f588d531153b8cc789ce945f92bccc4defa1bab5d8555f04dc6c867d5a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiN2I2NGQzZjU4OGQ1MzExNTNiOGNjNzg5Y2U5NDVmOTJiY2NjNGRlZmExYmFiNWQ4NTU1ZjA0ZGM2Yzg2N2Q1YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2I2NGQzZjU4OGQ1MzExNTNiOGNjNzg5Y2U5NDVmOTJiY2NjNGRlZmExYmFiNWQ4NTU1ZjA0ZGM2Yzg2N2Q1YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2ZlNjE1MDA1N2Q4YmI2MzgzMjMxOTk4NTgzOTRlN2Y0NDJhZTFlMTBiY2Y0NGY2YzJlOGNkMDU1Mzk5YzI3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGQ1OTc3YzkxNmMwMjc4N2JlNzg3YjgzMzUyNGUzYmJlZDNmMTFhNWE3ZTczNmQwYTdmNzUzN2E2MjcwMTUzZCJ9"
+          "version": "repo-lines-v1:sha256:026840772590c0bad06787fb31830e732ca4eed4d50e34ddfe5dd51f7b789d1a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDI2ODQwNzcyNTkwYzBiYWQwNjc4N2ZiMzE4MzBlNzMyY2E0ZWVkNGQ1MGUzNGRkZmU1ZGQ1MWY3Yjc4OWQxYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDI2ODQwNzcyNTkwYzBiYWQwNjc4N2ZiMzE4MzBlNzMyY2E0ZWVkNGQ1MGUzNGRkZmU1ZGQ1MWY3Yjc4OWQxYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2ZlNjE1MDA1N2Q4YmI2MzgzMjMxOTk4NTgzOTRlN2Y0NDJhZTFlMTBiY2Y0NGY2YzJlOGNkMDU1Mzk5YzI3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGQ1OTc3YzkxNmMwMjc4N2JlNzg3YjgzMzUyNGUzYmJlZDNmMTFhNWE3ZTczNmQwYTdmNzUzN2E2MjcwMTUzZCJ9"
         }
       ]
     },
@@ -1013,10 +1017,44 @@
           "version": "repo-lines-v1:sha256:cc9cbe66b4e613e415efa1a61f9ed951e166c1c4cf5a2b545fa76641eab835f9:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTZiM2VlNTNkNTQ5ZmI1ZWY4ZmMxOWQ0MzdkOWJkYmY2N2ExZDgwYzU3ZWE4M2MyZGIxZTk1MDYxMTlmMjczOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDA5N2MyMWI2OWUzMGEyMWZhM2VmMGFmM2VlYjA0ZDlmY2U1YTI5NTU2OTQyNWRjYjYzZjc4YTFjNWQ5MDRhYiJ9"
         }
       ]
+    },
+    {
+      "id": "claim_42ce33731d0f4114a1fcc30dc075c17f",
+      "statement": "The build brief discloses mutation testing. New builds enable it unless the operator opts out; it runs after checks and twins pass to detect tests that miss small changes to the step's code. Resumed runs retain the stored setting, defaulting to off if none was stored.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L148-L148",
+          "version": "repo-lines-v1:sha256:c015a53806ec4009866e62cdff223fc49e1227207e5996e8ea27515a8da5a987:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzAxNWE1MzgwNmVjNDAwOTg2NmU2MmNkZmYyMjNmYzQ5ZTEyMjcyMDdlNTk5NmU4ZWEyNzUxNWE4ZGE1YTk4NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzAxNWE1MzgwNmVjNDAwOTg2NmU2MmNkZmYyMjNmYzQ5ZTEyMjcyMDdlNTk5NmU4ZWEyNzUxNWE4ZGE1YTk4NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjJiZmQzM2U3ZmIzMWFmOThmMzUzNzBiMWE0Y2Y2OWZkOTg5NTJmN2M4YzBhYjFlNWIwNWQxYmUyYmVmZDFmMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmRmY2I1YjBjNzhkOWVhMjczYzMwMjI4ZDU1MTQ3NTJlM2JhMDRiODZkZjM4M2IwOTllYTMwZGQ4MTcwNTI3NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_86d5f9d3b053475b80581cc7af0bbd35",
+      "statement": "When the operator selects --mutation off, a tracker without the mutation capability blocks build Go even under auto mode.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L156-L156",
+          "version": "repo-lines-v1:sha256:9173ec075314c6caab7800498a39af9498df1ed78544d84a6174e719a7fcb5ce:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTE3M2VjMDc1MzE0YzZjYWFiNzgwMDQ5OGEzOWFmOTQ5OGRmMWVkNzg1NDRkODRhNjE3NGU3MTlhN2ZjYjVjZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTE3M2VjMDc1MzE0YzZjYWFiNzgwMDQ5OGEzOWFmOTQ5OGRmMWVkNzg1NDRkODRhNjE3NGU3MTlhN2ZjYjVjZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTY0MTMxNzNlZTI2ODAzYzczOWI5YmFmMGRmODhiMWQ4ZTVhNmZlOWZmODg5YmM1ODcxNWViZmZkN2E4MDY4YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNWI1N2RmNjU2NDRhZWNjMDVhZTU0MDM4MDE1YTNhNmI3MTVlMmExNjBhMjkxYzIxODhkMTZkZjQ4ZmQwNzNlNCJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L71-L71",
+          "version": "repo-lines-v1:sha256:026840772590c0bad06787fb31830e732ca4eed4d50e34ddfe5dd51f7b789d1a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDI2ODQwNzcyNTkwYzBiYWQwNjc4N2ZiMzE4MzBlNzMyY2E0ZWVkNGQ1MGUzNGRkZmU1ZGQ1MWY3Yjc4OWQxYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDI2ODQwNzcyNTkwYzBiYWQwNjc4N2ZiMzE4MzBlNzMyY2E0ZWVkNGQ1MGUzNGRkZmU1ZGQ1MWY3Yjc4OWQxYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2ZlNjE1MDA1N2Q4YmI2MzgzMjMxOTk4NTgzOTRlN2Y0NDJhZTFlMTBiY2Y0NGY2YzJlOGNkMDU1Mzk5YzI3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGQ1OTc3YzkxNmMwMjc4N2JlNzg3YjgzMzUyNGUzYmJlZDNmMTFhNWE3ZTczNmQwYTdmNzUzN2E2MjcwMTUzZCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_9b47e313227147a884d66e73701f7761",
+      "statement": "Vitest and Encore Vitest runtime checks use the structured form to verify that each named test file ran successfully and any named pin passed. A tracker without strict_structured_checks blocks creation when those checks are needed.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L46-L46",
+          "version": "repo-lines-v1:sha256:f7f940b8f8d1ddb254c5744dd0976fa73e2b0cffa71668f0a30a6f5fba585dd4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjdmOTQwYjhmOGQxZGRiMjU0YzU3NDRkZDA5NzZmYTczZTJiMGNmZmE3MTY2OGYwYTMwYTZmNWZiYTU4NWRkNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjdmOTQwYjhmOGQxZGRiMjU0YzU3NDRkZDA5NzZmYTczZTJiMGNmZmE3MTY2OGYwYTMwYTZmNWZiYTU4NWRkNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjYwOTBjMzE5NTYyMTdiYTExNTVhMTlkY2ZlZTdhYzc0YzgzYjYyNDBjMzU1MTdhNWUwN2I4N2Q2MWFhNDAyMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNWQ2ZDEzOWRmMWRhYzBkZDczNzRkYzU3Mzk1MjcyZmY5OTM0NGI5Y2YzZmE3OGYwNDY0MDI2NWRkNThmM2YzMiJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-27T08:11:18.580Z"
+    "at": "2026-12-28T08:13:53.078Z"
   }
 }

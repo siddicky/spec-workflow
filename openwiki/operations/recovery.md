@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Recovery and Known Limits
+title: Run Recovery and Troubleshooting
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish stale verdicts, invalid plans, failed checks, and operator holds from failures a retry can resolve.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-27T08:11:18.580Z
+    at: 2026-12-28T08:13:53.078Z
 sources:
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
@@ -45,8 +45,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs
   - id: openwiki-source-ea57da556d8819aa6b4311b6
     resource: repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md
-  - id: openwiki-source-a2344b5bfe40624b6b651164
-    resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-e579b167d76480c324eee9e3
     resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-2aa3f04b18c443c70a627a36
@@ -65,8 +63,6 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs
   - id: openwiki-source-3070bbb328cdc92cffc517bd
     resource: repo://plugins/spec-workflow/review-tracker/server/ready-time.mjs
-  - id: openwiki-source-b6ec4c483ee9899aa11111e5
-    resource: repo://plugins/spec-workflow/review-tracker/server/reference-oracle.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-5f65cecad6c2d6409248f953
@@ -77,6 +73,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-run.mjs
   - id: openwiki-source-3ccfdc5df6bc08ef5055948b
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-container-fail-e2e.test.mjs
+  - id: openwiki-source-9d9e79fb5f8c7b725c6e1ab2
+    resource: repo://plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
@@ -87,7 +85,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-27T08:11:18.580Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -101,7 +99,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.44.0** bundles tracker **1.44.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.48.0** bundles tracker **1.47.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -126,8 +124,7 @@ After **Write it**, the skill runs [the static checker](../../plugins/spec-workf
 
 A trial also reruns a passing setup sequence in the same worktree. A failing `setup_rerun` means setup is not safe to repeat; inspect the named command. If it delegates to a repo script or package task, ask the operator to fix it there rather than rewriting it in the recipe. See [Approved Environments](../architecture/approved-environments.md).
 
-<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-The approving round uses `--trial --expect <sha8> --approve`, never the hand-written approval command. This requires a full pass, including cleanup, and records the full hash actually trialled only if the file still matches. If any workspace item fails or any recipe changed during the trial, no new approval is written. The writes themselves are per repo; if recording fails, inspect the returned `approved` list before retrying. Later edits invalidate the approval for the changed bytes. Neither approval path, nor a trial by itself, grants a **build preflight pass**. The [checker fixtures](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) cover a wrong expected hash, a tracked recipe on the approving path, failed workspace trials, edits during a trial, and a successful approval without a build pass.
+The approving round uses `--trial --expect <sha8> --approve`, never the hand-written approval command. This requires a full pass, including cleanup, and records the full hash actually trialled only if the file still matches. If any workspace item fails or any recipe changed during the trial, no new approval is written. The writes themselves are per repo; if recording fails, inspect the returned `approved` list before retrying. Later edits invalidate the approval for the changed bytes. Neither approval path, nor a trial by itself, grants a **build preflight pass**.
 
 ### Run and interpret build preflight
 
@@ -140,10 +137,7 @@ Run `preflight_impl_run` with the same plan, repo/workspace target, runtime and 
 | `secret_file`, `setup_cmd`, `tool`, deployment start or `service` failed | Inspect the named item. Provide missing declared files in the checkout without exposing their contents; for a command that cannot start, check its executable on the supplied PATH. For a failed or timed-out command, inspect the retained log path in `detail` locally. Both output streams can contain secrets (KI-6); the command result reports status, not the log text. Success removes the temporary logs. |
 | Deployment `stop` failed, including cleanup after a failed start | Keep the managed Compose state. After Docker recovers, call `stop_deployment` with the **preflight deployment's** `{run_id, deployment_id}` from `deployment` or the stop detail, against the tracker/store that owns it. These are not IDs for a build or its gate. Worktree cleanup still runs; the retained deployment state is separate. On a direct server launch it follows the run-index state directory, which can differ from the recipe approval directory. Do not delete that state or tear down unrelated projects. A successful stop clears the leftover deployment, not the failed preflight; rerun preflight for a pass. |
 
-<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-The [preflight fixtures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs) exercise combined failures, workspace service health and stale pass inputs. The [cleanup fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs) covers retained Compose state after both a successful and a failed start; the [stop retry fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs) drives the managed retry after Docker recovers.
+
 
 **Container memory is advisory.** Before deployment, preflight can report a `host` / `container memory` row with `ok: true` and warn if estimated free OrbStack VM memory is below 4 GiB or running Encore `sqldb-*-test` databases are present. This does not block creation or remove anything. If a database is OOM-killed, inspect memory pressure and stop only databases you know are no longer needed. No memory row means the probe may not have been able to read Docker, not that memory is sufficient.
 
@@ -165,9 +159,7 @@ Show the operator the deviation and the design the plan calls for. Record their 
 | `accept_deviation` | Records the accepted deviation and applies the saved verdict's disposition, including pending close work if applicable. A later deviation can hold again. |
 | `return_task` | Returns the lane and task to routing, preserving the branch. |
 
-<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825] file "../../plugins/spec-workflow/review-tracker/test/dispatch.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-Never supply an operator answer under `--auto`; the tool refuses `auto: true`. Under the default `ask` policy, unattended dispatch requests a pause and stops without starting a decider. It passes `plan_hold_lane` so that if the hold has already been answered, the tracker skips the pause and dispatch re-reads status instead. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [operator answer fixtures](../../plugins/spec-workflow/review-tracker/test/plan-adherence-answer.test.mjs) and [dispatch hold fixture](../../plugins/spec-workflow/review-tracker/test/dispatch.mjs#L802-L825).
+Never supply an operator answer under `--auto`; the tool refuses `auto: true`. Under the default `ask` policy, unattended dispatch requests a pause and stops without starting a decider. It passes `plan_hold_lane` so that if the hold has already been answered, the tracker skips the pause and dispatch re-reads status instead. Verify `impl_status.pause`: a failed pause request exits with code 2. The operator can answer while paused, but the answer does **not** unpause the build. Call `unpause_impl_run` explicitly after the answer, then re-read status before resuming. See the [plan-hold build fixture](../../plugins/spec-workflow/review-tracker/test/build-loop-plan-adherence-e2e.test.mjs) and [dispatcher implementation](../../plugins/spec-workflow/review-tracker/bin/dispatch.mjs).
 
 A lane plan hold is distinct from a held review gate (settle findings on the review run), a remote hold (attribute the change on the build run), or an environment blocker (repair the recipe, preflight, or deployment as indicated). None is cleared by relaunching a lane worker.
 
@@ -189,7 +181,7 @@ For `assumption A-n violated`, read `impl_status.assumptions` for the command, e
 
 **Check both the flag and the command when the hold looks wrong.** Cross-repo matching can miss an absolute path, an expansion other than `$SPEC_RALPH_WS`, or chained directory options. It can also block the wrong criterion when a shell wrapper runs only the local copy of a same-named test. Check the effective working directory, actual test file, and current owner of the criterion: handovers can leave a criterion green despite an open flag. Correct ambiguous check paths through an approved plan change; don't dismiss a real weakened-test flag to get a green close. See the [stage 6 limits](../../.claude/specs/rattle-s6-tracker-fixes.known-issues.md#L7-L44).
 
-**Fix oracle admission errors before retrying.** A second recognized Reference Oracles heading or a detected unread declaration blocks build admission. Keep actual declarations in one plain `## Reference oracles` section. Compare the preview's `reference_oracles` and `problems` with the intended declarations even when the preview is green: a bracketed or linked AC outside the section or declarations after certain split HTML tags can still go undetected. Treat unexpected entries as errors too; a declaration inside a comment split by blank lines can be picked up. Correct the text and preview it again before approval. See the [stage 6 issue ledger](../../.claude/specs/rattle-s6-tracker-fixes.known-issues.md#L7-L29).
+**Fix oracle admission errors before retrying.** A second recognized Reference Oracles heading or a detected unread declaration blocks build admission. Keep actual declarations in one plain `## Reference oracles` section. Compare the preview's `reference_oracles` and `problems` with the intended declarations even when the preview is green. Comments and fenced examples are not declarations, and the unread-declaration check is not a substitute for confirming that every intended oracle appears in the preview. Correct missing or unexpected entries and preview again before approval. See the [oracle parser regressions](../../plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs#L397-L449).
 
 ## Diagnose a held gate
 
@@ -265,7 +257,7 @@ Pause, reset, retry, abort and cleanup are different operations: none grants mis
 **Keep runner inputs and outputs distinct.** `assign_wave_merge` writes `merge-manifest.json` with the assigned branches, setup and checks, plus per-repo entries for workspaces. The worker consumes it and writes `result.json`; editing the manifest is not reassignment, and the tracker separately retains the expected reproduction rows. Lane and merge runners share an atomic result writer: once the PID lock is acquired it clears the old result, then writes the verdict or, on a runner exception, attempts to write partial data with `error`. Exit 0 means the runner finished, not that checks passed; a busy lock does not replace the other worker's result. A killed process may leave no result at all.
 
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
-**Rerun only checks spoiled by infrastructure.** If a non-conflict lane finished with a usable, unrecorded result and new code on the unchanged head, but a service outage spoiled its plan checks, restore the service and get the operator's decision before recording. Call `rerun_lane_checks {run_id, lane_id, reason, by}`, launch its returned command, then `record_lane_iteration`. It runs setup and plan checks in `rerun-<n>/`, not the executor, baseline or reproductions. It refuses a moved head, a no-commit executor failure, no failed checks, a failed reproduction or an outstanding rerun with no result. A failure not classified as infrastructure-only requires an explicit, audited `accept_unclassified: true` operator decision. A finished rerun spoiled again can be superseded; recording retains the original executor facts and spoiled result and folds in the new check rows. See the [checks-only regression](../../plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs).
+**Rerun only checks spoiled by infrastructure.** If a non-conflict lane finished with a usable, unrecorded result and new code on the unchanged head, but a service outage spoiled its plan checks, restore the service and get the operator's decision before recording. Call `rerun_lane_checks {run_id, lane_id, reason, by}`, launch its returned command, then `record_lane_iteration`. It runs setup and plan checks in `rerun-<n>/`, not the executor, baseline or reproductions. It refuses a moved head, an iteration with no new commit, no failed checks, a failed reproduction or an outstanding rerun with no result. A failure not classified as infrastructure-only requires an explicit, audited `accept_unclassified: true` operator decision. A finished rerun spoiled again can be superseded; recording retains the original executor facts and spoiled result and folds in the new check rows. See the [checks-only regression](../../plugins/spec-workflow/review-tracker/test/rerun-lane-checks.test.mjs).
 
 **Conflict lanes have a different setup order.** With unresolved paths or markers, the runner defers setup and pre-executor baselines so the executor can resolve the conflict first. If markers remain, record the failed iteration; the merge stays in progress. If the markers are gone but post-executor setup fails, the runner keeps the resolution commit, records a failed iteration with the command and log path, and still owes setup on the next attempt. Follow the lane hint and fix the reported cause rather than resetting merely because checks did not run. `rerun_lane_checks` does not accept conflict lanes.
 
