@@ -45,10 +45,16 @@ def group(author, atype, ref, marker):
     return "person", ""
 
 def label(rfile, pfile, window=None, version=2):
-    db = duckdb.connect(); db.execute(f"set threads=2; set memory_limit='5GB'; set temp_directory='{os.environ.get("TMPDIR", "/tmp")}/census-duck'")
+    db = duckdb.connect(); db.execute(f"set threads=2; set memory_limit='5GB'; set max_temp_directory_size='15GB'; set preserve_insertion_order=false; set temp_directory='{os.environ.get("TMPDIR", "/tmp")}/census-duck'")
     db.execute(f"create view r0 as select * from {table(rfile, R)}")
-    db.execute("create table r as select * from r0 qualify row_number() over (partition by id order by ts,kind,repo,num,x3,x1,actor)=1")
-    if window: db.execute(f"delete from r where not (ts >= '{window[0]}' and ts < '{window[1]}')")
+    span = f"and ts >= '{window[0]}' and ts < '{window[1]}'" if window else ""
+    merged_row = "(kind='E' and ((act='closed' and x1='1') or act='merged'))"; approval = "(kind='R' and act<>'updated' and lower(x2)='approved')"
+    # One pass that keeps only what is used: whole rows for merges and approvals, the opener, and review ids for coverage.
+    # A record that appears twice is removed below, where each table takes one row per pull request or review.
+    full = [c for c in R if c not in ("kind", "ts", "id", "repo", "num", "act", "actor", "x1")]
+    db.execute(f"""create table r as select kind,ts,id,repo,num,act,actor,x1,{",".join(f"case when {merged_row} or {approval} then {c} end {c}" for c in full)}
+        from r0 where ({merged_row} or {approval} or (kind='E' and act='opened')) {span}""")
+    db.execute(f"create table ids as select distinct kind,x1 from r0 where kind in ('R','C') and x1 is not null {span}")
     db.execute("""create table m as select repo,num,name,head_sha,head_ref,head_repo,base_ref,author,author_type,created,x5 marker,x6 stats,x7 repo_info,actor,
         coalesce(x2,ts) merged_at, ts from r where kind='E' and ((act='closed' and x1='1') or act='merged') qualify row_number() over (partition by repo,num order by ts,id)=1""")
     db.execute("""create table a as select repo,num,x1::ubigint rid,x3 sha,x4 reviewer,x5 reviewer_type,x6 appr_at,head_sha tip,head_ref,head_repo from r where kind='R' and act<>'updated' and lower(x2)='approved'
@@ -89,7 +95,7 @@ def label(rfile, pfile, window=None, version=2):
             elif new and new <= earlier: x["cause"] = "rebase_same_commits"
             else: x["cause"] = "new_commits"
             x["pushes_after"] = len(after)
-    cov = db.execute("""select count(*), count(*) filter(x1 in (select x1 from r where kind='R')) from (select distinct x1 from r where kind='C' and x1 is not null)""").fetchone()
+    cov = db.execute("""select count(*), count(*) filter(x1 in (select x1 from ids where kind='R')) from (select x1 from ids where kind='C')""").fetchone()
     merged = db.execute("select count(*) from m").fetchone()[0]
     return known, {"merged": merged, "merged_with_approval": len(rows), "commit_unknown": len(rows) - len(known), "review_event_coverage": round(cov[1] / cov[0], 4) if cov[0] else None, "coverage_n": cov[0]}
 
