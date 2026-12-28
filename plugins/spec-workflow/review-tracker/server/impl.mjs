@@ -9090,7 +9090,7 @@ export function registerImplTools(tools, H) {
   // changes the same file, and git can show the original change.
   const earlierFlagsToAsk = (s, lane, attestBase) => {
     const repo = repoPath(s, laneRepo(s, lane));
-    const isChangedHere = (file) => (git(repo, ["diff", "--name-only", "--no-renames", "-z", `${attestBase}..${lane.last_head_sha}`, "--"], { allowFail: true }) ?? "")
+    const isChangedHere = (file) => (git(repo, ["diff", "--name-only", "--no-renames", "-z", `${attestBase}..${lane.last_head_sha}`, "--"], { allowFail: true, raw: true }) ?? "")
       .split("\0").some((changed) => canonicalRepoPath(changed) === canonicalRepoPath(file));
     const isContainedHere = (head) => git(repo, ["merge-base", "--is-ancestor", head, lane.last_head_sha], { allowFail: true }) !== null;
     return s.tasks

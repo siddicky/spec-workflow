@@ -330,6 +330,19 @@ test("P-3.1 a task of the same wave does not contain the flagged change and is n
   assert.equal(answersOf(run, "T-2"), null);
 });
 
+test("P-3.1 a task that changes only a file named like the flagged file after a space is not asked", async () => {
+  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, cmd: `node ${A}` }]);
+  await route(run, "T-2");
+  const lane = await writeInLane(run, "T-2", { [` ${A}`]: GOOD });
+  const state = stateOf(run);
+  const { worktree, last_head_sha: head } = laneIn(state, "T-2");
+  const { stdout: changed } = spawnSync("git", ["diff", "--name-only", "-z", `${state.waves.at(-1).base_sha}..${head}`], { cwd: worktree, encoding: "utf8" });
+  assert.equal(changed, ` ${A}\0`);
+  assert.equal(await heldByFlag(run), true);
+  assert.doesNotMatch((await assignReview(run, lane)).prompt, /EARLIER/);
+  assert.equal(laneIn(stateOf(run), "T-2").attest.earlier_flags, undefined);
+});
+
 test("P-3.1 in a workspace only a task of the flagged repo is asked", async () => {
   const run = await flaggedBuild([
     { repo: "web", files: [A] },
