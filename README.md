@@ -126,3 +126,7 @@ Archives are saved by default under `~/.local/state/review-tracker/experiments/<
 Missing usage remains unknown, rather than zero. If a successful tracker action reports `capture.status: degraded`, call the tracker tool `retry_experiment_capture {run_id}` to repair capture without repeating the action.
 
 See [Experiment setup and data contract](docs/experiments.md) for independent evaluations, randomized matched assignments and the opt-in reduced-review policy.
+
+## Licence
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Bundled third-party packages keep their own licences, listed in NOTICE.
