@@ -12,6 +12,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { recordApproval, loadRecipe, RECIPE_DIR, RECIPE_FILE } from "../../server/environment.mjs";
 import { commandClaim } from "../../server/orbstack.mjs";
+import { synthesizeCheckArgv } from "../../server/runtime-proof-batch.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE_DOCKER = path.join(HERE, "../fixtures/fake-docker/docker");
@@ -148,7 +149,7 @@ export async function passingPreflight(tools, root, call, { probes = {} } = {}) 
     .map(([claim, def]) => {
       const answer = probes[claim];
       const output = answer ? answer.output ?? "" : def.expected ? `${def.expected}\n` : "";
-      return { when: [def.service, ...def.argv].join(" "), stdout: output, status: answer?.exit ?? 0 };
+      return { when: [def.service, ...(synthesizeCheckArgv(def) ?? def.argv)].join(" "), stdout: output, status: answer?.exit ?? 0 };
     })
     .sort((a, b) => b.when.length - a.when.length);
   write(path.join(dir, "control.json"), { model: { services: Object.keys(services).length ? services : { web: { build: { context: "." } } } }, exec });

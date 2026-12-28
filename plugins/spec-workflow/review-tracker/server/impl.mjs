@@ -49,6 +49,7 @@ import * as MU from "./mutation.mjs";
 import { familyOf } from "./model-family.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
+import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -3480,14 +3481,16 @@ export function registerImplTools(tools, H) {
           ? s.runtime.manual_checks[claim]
           : null;
         if (!checkDef && !manualProc) continue;
+        const checkArgv = checkDef ? synthesizeCheckArgv(checkDef) ?? checkDef.argv : null;
         const matching = all
           .filter((r) => {
             if (r.claim !== claim) return false;
             if (typeof r.target !== "string" || !r.target.startsWith("merge:")) return false;
             if (envHash !== null && r.environment_sha256 !== envHash) return false;
             if (checkDef) {
-              return r.service === checkDef.service
-                && JSON.stringify(r.argv) === JSON.stringify(checkDef.argv)
+              return Array.isArray(checkArgv)
+                && r.service === checkDef.service
+                && JSON.stringify(r.argv) === JSON.stringify(checkArgv)
                 && r.expected === checkDef.expected;
             }
             return Orb.manualReceiptMatches(manualProc, r);
