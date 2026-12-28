@@ -260,6 +260,12 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `relayed-failure-summaries.test.mjs` | The same for more wrappers: Stern, `logger`, Nx, Lerna, Turborepo, Bun |
 | `nix-build-log-failure-counts.test.mjs` | Runner failures inside the JSON records of a Nix build log are seen |
 | `relayed-nix-runner-summary.test.mjs` | The same when a wrapper's prefix stands before the runner's line |
+| `structured-receipt-credit.test.mjs` | A check written as `{runner, files}` is credited by a receipt of the command that the tracker generates for it, and by no other |
+| `accepted-test-flags.test.mjs` | `accept_test_flags`: only the named flags are settled, the refusals, `open_flags` of an accepted task, the report, the clauses afterwards |
+| `earlier-test-flags.test.mjs` | `EARLIER` lines: which later review is asked about an open flag, which answers count, and when an OK clears the flag |
+| `unusable-push-address.test.mjs` | Which addresses are not watched, when they give a hold again, and every other unreadable address |
+| `remote-restoration-last-reading.test.mjs` | The hold of the fetch address is not resolved as restored while a push address that was read last is gone |
+| `remote-restoration-newly-readable.test.mjs` | Resolving the hold of the fetch address does not hide a push address that became readable |
 
 For the Orca companion plugin:
 
