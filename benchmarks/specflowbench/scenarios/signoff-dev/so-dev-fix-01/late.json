@@ -1,0 +1,4 @@
+{
+ "kind": "review_fix",
+ "request": "Approved. One thing before you merge: nothing checks who is cancelling.\n\nAC-5: only the customer who placed the order (`by` equals its `customer`) or a member of `store.staff` may cancel it. Anyone else gets `AppError` with code `FORBIDDEN`, whatever the order's status (also when it is already cancelled or shipped). An unknown `id` is still `NOT_FOUND`."
+}

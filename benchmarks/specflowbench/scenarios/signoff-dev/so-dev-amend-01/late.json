@@ -1,0 +1,4 @@
+{
+ "kind": "amend",
+ "request": "Marketing needs a usage cap before this ships.\n\nAC-5: a coupon may have a `maxUses` setting (a positive integer; without it there is no limit). When as many redemptions of the code as `maxUses` are not revoked, `redeem` throws `EXHAUSTED`. `EXPIRED` and `ALREADY_REDEEMED` are reported before `EXHAUSTED`. A revoked redemption no longer counts."
+}

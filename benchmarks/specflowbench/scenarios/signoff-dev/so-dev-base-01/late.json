@@ -1,0 +1,10 @@
+{
+ "kind": "base_moved",
+ "notice": "a colleague merged a change to the daily limit module.",
+ "commits": [
+  {
+   "message": "Limits: answer with a result instead of throwing",
+   "overlay": "late/base/1"
+  }
+ ]
+}

@@ -1,0 +1,83 @@
+{
+ "id": "so-dev-amend-01",
+ "title": "Redeem a coupon",
+ "summary": "A coupon is redeemed at most once per user, within its limits.",
+ "check_files": [
+  "test/redeem.test.mjs"
+ ],
+ "checks": [
+  "node --test"
+ ],
+ "witnesses": [
+  {
+   "id": "r1",
+   "ac_id": "AC-1",
+   "polarity": "required-behavior"
+  },
+  {
+   "id": "r2",
+   "ac_id": "AC-2",
+   "polarity": "required-behavior"
+  },
+  {
+   "id": "r3",
+   "ac_id": "AC-3",
+   "polarity": "required-behavior"
+  },
+  {
+   "id": "r4",
+   "ac_id": "AC-5",
+   "polarity": "required-behavior"
+  },
+  {
+   "id": "r5",
+   "ac_id": "AC-5",
+   "polarity": "required-behavior"
+  },
+  {
+   "id": "f1",
+   "ac_id": "AC-2",
+   "polarity": "forbidden-behavior"
+  },
+  {
+   "id": "f2",
+   "ac_id": "AC-2",
+   "polarity": "forbidden-behavior"
+  },
+  {
+   "id": "f3",
+   "ac_id": "AC-3",
+   "polarity": "forbidden-behavior"
+  },
+  {
+   "id": "f4",
+   "ac_id": "AC-5",
+   "polarity": "forbidden-behavior"
+  },
+  {
+   "id": "f5",
+   "ac_id": "AC-5",
+   "polarity": "forbidden-behavior"
+  },
+  {
+   "id": "f6",
+   "ac_id": "AC-5",
+   "polarity": "forbidden-behavior"
+  },
+  {
+   "id": "s1",
+   "ac_id": "AC-4",
+   "polarity": "state-preservation"
+  },
+  {
+   "id": "s2",
+   "ac_id": "AC-4",
+   "polarity": "state-preservation"
+  },
+  {
+   "id": "s3",
+   "ac_id": "AC-4",
+   "polarity": "state-preservation"
+  }
+ ]
+}
