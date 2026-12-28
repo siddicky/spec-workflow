@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { commandRunsFile } from "../bin/check-delta.mjs";
-import { cleanChildEnv, setupTestEnv } from "./helpers/env.mjs";
+import { cleanChildEnv, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import {
   createNewRulesBuild,
   drivers,
@@ -20,6 +20,7 @@ import {
 } from "./helpers/realign.mjs";
 
 const env = setupTestEnv("rt-flag-repos-");
+putRealGitFirstOnPath();
 after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");

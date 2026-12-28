@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { setupTestEnv } from "./helpers/env.mjs";
+import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import {
   claimsOf,
   createNewRulesBuild,
@@ -22,6 +22,7 @@ import {
 let env;
 after(() => env.cleanup());
 env = setupTestEnv("rt-unusable-address-");
+putRealGitFirstOnPath();
 
 const sshCalls = path.join(env.root, "ssh-calls");
 const sshStandIn = path.join(env.root, "ssh-stand-in");
