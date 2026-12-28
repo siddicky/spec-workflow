@@ -78,7 +78,7 @@ function unwrapped(command) {
   return null;
 }
 
-const vitestFlags = (report) => ["--reporter=default", "--reporter=junit", `--outputFile.junit=${report}`];
+export const vitestFlags = (report) => ["--reporter=default", "--reporter=junit", `--outputFile.junit=${report}`];
 const phpunitFlags = (report) => ["--log-junit", report];
 const pytestFlags = (report) => [`--junitxml=${report}`];
 

@@ -225,6 +225,41 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-connected.test.mjs` | The stored results of KI-14 and KI-20: `complete` for this tree, a part judged again, and the comparison of logged lines with calls of the tracker |
 | `mutation-claims-readme-repro.test.mjs` | The example of the claims file in the tracker README is valid JSON with a file, a change and a reason |
 | `mutation-instructions.test.mjs` | The guard texts, the spec-ralph and spec-flow skills on small wrong changes, and the MIT notice beside the rules |
+| `body-proof.test.mjs` | `body-proof.mjs` and `vitest-reporter.mjs` in the container's judgment: which Node, Vitest, pytest and PHPUnit runs prove that the test's body ran, and the way of the Vitest report from the flags to the receipt |
+| `host-body-proof.test.mjs` | The same rules in a workspace build, at the first try, a later try and the merge: Jest is refused, a hook failure is rejected, a failing body is verified and credited after the repair |
+| `prefixed-result-lines.test.mjs` | Closing lines of pytest and PHPUnit behind a prefix: any count that disagrees takes the credit away, and a prefixed line alone changes nothing |
+| `all-prefixed-disagreement.test.mjs` | Closing lines that disagree count no test when every one of them has a prefix |
+| `prefixed-skip-count-disagreement.test.mjs` | A different number of skipped tests is a disagreement too |
+| `phpunit-setup-method-proof.test.mjs` | A failure in PHPUnit's `setUp` never proves the body, however the method is written |
+| `phpunit-closure-brace-proof.test.mjs` | A PHPUnit cleanup that fails is no failing body, also when a string in it holds a brace or a semicolon |
+| `pytest-line-only-proof.test.mjs` | pytest's `--tb=line` output proves no body |
+| `vitest-deferred-cleanup-proof.test.mjs` | A Vitest cleanup that fails after the body does not verify the test |
+| `vitest-expected-failure-body.test.mjs` | A Vitest test marked `fails` earns no credit |
+| `vitest-hook-failure-origin.test.mjs` | A failure in a shared `aroundEach` or in the cleanup of a `beforeEach` is no failing body |
+| `vitest-registrar-identity.test.mjs` | A failed test that a fixture's own `test` registers is not taken for one of Vitest's `test` |
+| `same-path-tests.test.mjs` | Two different tests at one path: refused hand-overs and bundles, and a test that runs only with its own bytes or those of a recorded edit, at a try and at the merge |
+| `same-path-late-review.test.mjs` | A running lane gets no credit for another reviewer's test that was stored at the path after its assignment |
+| `same-path-proposed-handover.test.mjs` | Two tests with equal contents and different commands are handed over, and the receiver runs both |
+| `printed-failure-counts.test.mjs` | `reportedTestFailure`: which printed lines are a script's own text and which are a runner's failure, with exit 0 |
+| `application-count-ownership.test.mjs` | A field of a script's log does not borrow the number of the field beside it |
+| `application-failure-headings.test.mjs` | Examples of a script's headings and messages with a failure count that leave a passing check accepted |
+| `failed-heading-count-boundary.test.mjs` | `Failed:` at the start of a line needs a count of failures behind it |
+| `failed-label-log-text.test.mjs` | `Failed: 1` behind a script's other metrics, or `Failed:` with its number on the next line, is no failed test |
+| `failure-counts-only-prose.test.mjs` | A sentence such as `1 failed request was retried` is no summary |
+| `failure-json-payload.test.mjs` | Counts quoted in a test title or in a log message inside JSON are no failed test |
+| `failure-owner-single.test.mjs` | Each number has one label, and a warning count does not hide a failure |
+| `qualified-failure-counts.test.mjs` | `mail.delivery.failed=1` is a script's own field |
+| `zero-failure-field-ownership.test.mjs` | A failure field with an explicit zero is no failure |
+| `doctest-failure-summary.test.mjs` | The failure summary of Python's doctest refuses a check with exit 0 |
+| `labelled-summary-companions.test.mjs` | Other counters beside a failure count do not hide it |
+| `phpunit-count-list-quotation.test.mjs` | PHPUnit's counts in a list are a failure, and quoted in a sentence they are not |
+| `phpunit-shaped-labelled-counts.test.mjs` | The same for closing lines shaped like PHPUnit's with other labels |
+| `pytest-subtest-summary.test.mjs` | pytest's subtest counts do not hide a failure |
+| `wrapped-aligned-failure-summaries.test.mjs` | Failure summaries behind a task name or aligned in columns are seen |
+| `log-wrapper-failure-counts.test.mjs` | The same behind the prefixes of `ts`, GNU Parallel and Nix |
+| `relayed-failure-summaries.test.mjs` | The same for more wrappers: Stern, `logger`, Nx, Lerna, Turborepo, Bun |
+| `nix-build-log-failure-counts.test.mjs` | Runner failures inside the JSON records of a Nix build log are seen |
+| `relayed-nix-runner-summary.test.mjs` | The same when a wrapper's prefix stands before the runner's line |
 
 For the Orca companion plugin:
 

@@ -73,7 +73,7 @@ export async function runSet({ s, task, target, reps, phase, attempt, outDir, st
         if (deployment.status !== "ready" || deployment.environment_sha256 !== environmentHash
           || !isDeepStrictEqual(deployment.source?.heads, target.heads)) throw new Error("deployment does not match the requested head and approved environment");
         log = path.join(outDir, `repro-container-${rep.id}-${randomUUID()}.log`);
-        proof = await store.runRepro(s.run_id, { ...input, deployment_id: deployment.deployment_id, log_file: log }, s.claim_check_ceiling_sec);
+        proof = await store.runRepro(s.run_id, { ...input, deployment_id: deployment.deployment_id, log_file: log, source: overlay[0].bytes.toString("utf8") }, s.claim_check_ceiling_sec);
       } catch {
         proof = store.blockedRepro(s.run_id, { ...input, reason: "approved environment deployment or reproduction execution failed", ...kind("infra") });
       } finally {

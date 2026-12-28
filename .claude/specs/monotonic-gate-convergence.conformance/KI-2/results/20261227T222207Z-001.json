@@ -1,0 +1,65 @@
+{
+  "verdict": "agrees",
+  "reason": null,
+  "date": "2026-12-27T22:22:07.670Z",
+  "repo": "/Users/siddicky/Projects/spec-workflow.wt/pdd-guards",
+  "commit": "4cede399a95c26a6bdc1321ac9cfe962c99d5410",
+  "facts": {
+    "runs": 105,
+    "different_runs": 105,
+    "actions": {
+      "NewFinding": {
+        "taken": 271,
+        "refused": 0
+      },
+      "ReReport": {
+        "taken": 69,
+        "refused": 3
+      },
+      "Link": {
+        "taken": 149,
+        "refused": 46
+      },
+      "WaveGate": {
+        "taken": 232,
+        "refused": 0
+      },
+      "NextCycle": {
+        "taken": 71,
+        "refused": 14
+      }
+    },
+    "first_rejected": null,
+    "controls": {
+      "changed_logs": {
+        "findings": "rejected",
+        "reports": "rejected",
+        "seq": "rejected",
+        "cycle": "rejected",
+        "gated": "rejected",
+        "Gate": "rejected"
+      },
+      "guard_removed": {
+        "outcome": "rejected",
+        "runs": 20,
+        "rejected": 18
+      }
+    },
+    "checker": {
+      "jar": "/Users/siddicky/.cache/tlc/tla2tools-1.7.4.jar",
+      "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+      "java": "openjdk version \"27.0.1.1\" 2026-11-17"
+    }
+  },
+  "digests": {
+    "model": "5e32be03cdb042229f5e7520a82655fdc75114fceec752da6bf4a48d8c1eeb30",
+    "driver": "8a88b5ef93c08b0fd9fb7808c39b74a0c3c039fa5b9cb127e5c3c615522e24b1",
+    "view": "6b4f1bd22a5b2a9371a804cfc80c85307a500ccf97bc59f656bda2d911522daf",
+    "edit": "437be1f9a6a2e448f3fc5cb5d8b5d377e8f009a472afb53664d2ddf602ad9330",
+    "code": {
+      "plugins/spec-workflow/review-tracker/server/gate-model.mjs": "c9cc68c40e2dc4cdcd208127ac8ae95b2dccff5a3e77feeb95569b980c588441",
+      "plugins/spec-workflow/review-tracker/server/impl.mjs": "ac2fbfa9f040d294e247fa6f93278f684ae41cc9c52639cfd9867fcac77fb5ff",
+      "plugins/spec-workflow/review-tracker/server/review-tracker.mjs": "4cc34ee84dba19c53a608f8a073f72b22e39dd3dde0c433482c810eea0cd12c2"
+    }
+  }
+}

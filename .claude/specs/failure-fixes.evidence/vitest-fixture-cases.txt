@@ -1,0 +1,7 @@
+import {test,expect,beforeEach,describe} from "vitest";
+import * as V from "vitest";
+const t2=test.extend({db:async({},use)=>{throw new Error("fixture down")}});
+t2("fixture",({db})=>expect(1).toBe(2));
+test("body",()=>expect(1).toBe(2));
+test("retry",{retry:1},()=>expect(1).toBe(2));
+if(V.aroundEach) describe("ar",()=>{V.aroundEach(async(run)=>{throw new Error("around")});test("around",()=>expect(1).toBe(2));});

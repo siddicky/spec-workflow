@@ -1369,19 +1369,220 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
-const PHPUNIT_FAILURES = String.raw`^Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: ([1-9]\d*)\b`;
+const PASSING_RESULT_LINE = /^\s*(?:[✔✓√]|ok(?!\S))/;
+const JSON_STRING = /"(?:[^"\\]|\\.)*(?:"|\\?$)/g;
+const JSON_TEXT = /"\s*:|^\s*\[\s*"|^\s*"(?:[^"\\]|\\.)*",?\s*$/;
+const JSON_ESCAPE = /\\(?:u([\da-f]{4})|(.))/gi;
+const ESCAPED_CONTROL = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+const TIME_STAMP = String.raw`(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?`;
+const LINE_PREFIX = new RegExp(String.raw`^\s*(?:(?:\[[^\]]*\]:?|(?!\S*[:=]\d+\s*\|)[^\s|]+[ \t]*\||${TIME_STAMP})[ \t]+)*`);
+const OUTCOME = String.raw`(?:fail|failed|failing|failures?|errors?|ok|passed|passing|succeeded|success|successes|skipped|pending|todo|ignored|flaky|deselected|xfailed|xpassed|warnings?|incomplete|risky|retries|retried|reruns?)`;
+const TESTS = String.raw`(?:passed|passing|tests?|subtests?|assertions?|examples?|specs?|scenarios?|steps?|checks?|total)`;
 
-// A runner can report a failure even when a shell wrapper exits zero.
+const FAILED_COUNT = String.raw`[1-9]\d* (?:failed|failing|failures?)\b`;
+const LABELLED_ZERO = String.raw`(?:(?<==\s*)${FAILED_COUNT}\s*=\s*0(?![\d.])|(?<=:\s*)${FAILED_COUNT}\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))`;
+const FAILURE_COUNT = new RegExp(String.raw`(?<![\w.-])(?!${LABELLED_ZERO})(?:${FAILED_COUNT}|Failed:\s*[1-9]\d*\b)`, "g");
+
+const TEST_WORD = String.raw`(?!fail)(?:${OUTCOME}|${TESTS}|pass|passes|runs?|ran|cases?|suites?|modules?|executed|completed|finished|successful)`;
+const RUNNER_ROW = new RegExp([
+  String.raw`^\W*FAIL(?:ED)?\b(?!:)`,
+  String.raw`[=!*]{2}`,
+  String.raw`There (?:was|were) \d`,
+  String.raw`\d of \d`,
+  String.raw`(?<![\w.-]|\d:)\d+\s+${TEST_WORD}(?![\w/-]|\.\w|\s*=)`,
+  String.raw`(?<![\w.-])(?:\w+_)?${TEST_WORD}(?:_\w+)?\s*[:=]\s*\d`,
+].join("|"), "i");
+const RECORDS_HANDLED = String.raw`(?:archived|claimed|deleted|delivered|expired|hidden|imported|marked|notified|published|queued|restored|sent|synced|uploaded)`;
+const APPLICATION_NOUN = String.raw`(?:address(?:es)?|deliver(?:y|ies)|emails?|endpoints?|logins?|messages?|notifications?|requests?)(?![\w-])`;
+const SENTENCE_WORD = String.raw`(?!(?:test|spec|suite|run|check|example|scenario|case|build|job)[a-z]* )[a-z]+ `;
+const APPLICATION_COUNT = new RegExp([
+  String.raw`${FAILED_COUNT}[ -]${APPLICATION_NOUN}`,
+  String.raw`Failed: \d+ ${APPLICATION_NOUN} (?:was|were) [a-z]+`,
+  String.raw`(?<=\bthe (?:${SENTENCE_WORD})+(?:logged|printed|ran|recorded|reported|said|says) )(?:${FAILED_COUNT}|Failed: \d+)`,
+  String.raw`(?<=\bfound )${FAILED_COUNT} in the log\b`,
+  String.raw`(?<=\b${RECORDS_HANDLED} \d+ [a-z]+, )\d+ failed to [a-z]+`,
+  String.raw`(?<=(?:(?<![\w.-])${RECORDS_HANDLED}|[a-z][\w-]*\.[\w.-]+)=)${FAILED_COUNT}=\d`,
+  String.raw`(?<=(?:^|\s)[a-z]+\.(?!test|spec)(?:[a-z]+_)+run: (?:\d+ ${RECORDS_HANDLED}, )*)${FAILED_COUNT}(?=(?:, \d+ ${RECORDS_HANDLED})*\s*$)`,
+  String.raw`(?<= metrics: (?:${RECORDS_HANDLED}: \d+, )+)Failed: \d+(?=\s*$)`,
+].join("|"), "iy");
+const OTHER_FIELDS_NUMBER = new RegExp([
+  String.raw`(?<=[:=]\s*)${FAILED_COUNT}(?:-\w+)*\s*=\s*(?:0(?![\d.])|(?:true|false)\b)`,
+  String.raw`(?<=^[a-z]+ )${FAILED_COUNT} 0\s*$`,
+].join("|"), "y");
+
+const RUNNER_SUMMARY = new RegExp(String.raw`(?<!\p{L} |\p{L} \p{L}+[:,] )(?:${[
+  String.raw`(?:#|ℹ) fail +[1-9]\d*\s*$`,
+  String.raw`(?:^FAILED \(.*|FAILED \([^(]*)(?<!\w\.)(?:failures|errors)=[1-9]\d*(?![\d.]*%)`,
+  String.raw`(?:Time: [\d:.]+(?:, Memory: [\d.]+ \w+)?,?\s+)?Tests: \d+, Assertions: \d+(?:, [A-Z][A-Za-z ]*: \d+)*, Failures: [1-9]\d*\b`,
+].join("|")})`, "u");
+const PHPUNIT_COUNTS = /Tests:\s*\d+,\s*Assertions:\s*\d+/;
+
+const FAILURE_WORD = /^(?:fail|failed|failing|failures?)(?:\(s\))?$/i;
+const OUTCOME_WORD = new RegExp(String.raw`^${OUTCOME}(?:\(s\))?$`, "i");
+const TESTS_WORD = new RegExp(String.raw`^${TESTS}(?:\(s\))?$`, "i");
+const FEATURES_OR_RULES_WORD = /^(?:features?|rules?)$/i;
+const TEST_CASES = /^tests? cases?$/i;
+const EXPECTED_FAILURE = /^expected (?:fail|failures?)$/i;
+
+const NAME = String.raw`[\p{L}_][\p{L}\p{N}_]*(?:[.\-][\p{L}\p{N}_]+)*(?:\(s\))?`;
+const NUMBER = String.raw`(?<![\p{L}\p{N}_.\-])\d+(?![\p{L}\p{N}_%]|[.\-:][\p{L}\p{N}_])`;
+const OUT_OF = String.raw`(?:/\d+|\s+of\s+\d+)?`;
+const TIME_UNIT = String.raw`(?:[mnuµμ]?s|m|h|secs?|seconds?|mins?|minutes?|hours?)(?![\p{L}\p{N}_-])`;
+const KIND_OF_TESTS = String.raw`(?:(?:unit|integration|functional|acceptance|regression|smoke|e2e|end-to-end)[ \t]+(?=(?:tests?|specs?|scenarios?|checks?)(?![\p{L}\p{N}_])))?`;
+const LABEL_WORD = String.raw`(?:${TESTS}|${OUTCOME}|suites?|cases?|run)(?:\(s\))?(?![\p{L}\p{N}_.\-])`;
+const TEST_LABEL = String.raw`${KIND_OF_TESTS}(?:Test[ \t]+Files|expected[ \t]+(?:fail|failures?)|${LABEL_WORD}(?:[ \t]+${LABEL_WORD}){0,2})`;
+const IS_TEST_LABEL = new RegExp(`^${TEST_LABEL}$`, "iu");
+const COUNT_LINE_PART = new RegExp([
+  String.raw`(?<![\p{L}\p{N}_.\-])(?:(?:\d+(?:\.\d+)?\s?${TIME_UNIT}\s?)+|\d+(?::\d\d)+(?:\.\d+)?)`,
+  String.raw`(?:in|after|took)(?=\s+(?:\d+(?:\.\d+)?\s?${TIME_UNIT}|\d+:\d\d))`,
+  String.raw`\(\s*\d+(?:\.\d+)?\s?%\s*\)`,
+  String.raw`(?<field>${NAME})\s*=\s*(?<fieldNumber>${NUMBER})`,
+  String.raw`(?<label>${TEST_LABEL}|${NAME})\s*:\s*(?<labelNumber>${NUMBER})${OUT_OF}`,
+  String.raw`(?<number>${NUMBER})${OUT_OF}`,
+  String.raw`(?<text>${NAME}(?:\s*=\s*\S+)?)`,
+].join("|"), "giu");
+const WORDS_BEHIND = new RegExp(String.raw`(?<first>\s+${KIND_OF_TESTS}(?<firstWord>${NAME}))(?<second>[ \t]+(?<secondWord>${NAME}))?`, "iuy");
+const NUMBER_BEHIND = /\s*(?<separator>[:=])(?!=)\s*(?<number>\d+(?!\.?\d)(?:\s+(?<unit>\p{L}+)(?!\p{L}|\s*[:=]))?)?/uy;
+
+const ROW_NAME = /^[^\p{L}\p{N}]*(?:(?:Test Files|Test Suites|Tests|Suites|Snapshots|Type Errors|FAIL|FAILED):?|(?:Test|Tasks|Test results?|Results?|(?:Test |Overall )?Summary|Totals?|Finished|Failed|Error):)(?=\s)/u;
+const CLOSING_REMARK = /\((?!\s*\d)[^()]*\)\s*$/;
+const CONNECTING_WORDS = /(?<!\p{L})(?:and|with|in|of)(?!\p{L})/gu;
+const NAMES_BEFORE_NUMBERS = new RegExp(String.raw`^(?:${NAME}\s+${NUMBER}(?:\s*[,;|]\s*|\s+|$)){2,}$`, "iu");
+
+const execAt = (pattern, line, at) => {
+  pattern.lastIndex = at;
+  return pattern.exec(line)?.groups;
+};
+
+function unitBehind(line, at) {
+  const behind = execAt(WORDS_BEHIND, line, at);
+  if (!behind) return null;
+  const { first, firstWord, second, secondWord } = behind;
+  const firstEnd = at + first.length;
+  const single = { owner: [firstWord], end: firstEnd, next: execAt(NUMBER_BEHIND, line, firstEnd) };
+  if (!secondWord) return single;
+  const pairEnd = firstEnd + second.length;
+  const testsWithOutcome = ((TESTS_WORD.test(firstWord) || FEATURES_OR_RULES_WORD.test(firstWord)) && OUTCOME_WORD.test(secondWord)) || (OUTCOME_WORD.test(firstWord) && TESTS_WORD.test(secondWord));
+  const words = `${firstWord} ${secondWord}`;
+  const isPair = (testsWithOutcome || TEST_CASES.test(words) || EXPECTED_FAILURE.test(words)) && !execAt(NUMBER_BEHIND, line, pairEnd)?.number;
+  return isPair ? { ...single, owner: [firstWord, secondWord], end: pairEnd } : single;
+}
+
+const labelsNextNumber = ({ next }) => Boolean(next) && (next.separator === "=" || (Boolean(next.number) && !OUTCOME_WORD.test(next.unit ?? "")));
+
+function ownsLabelledNumber(unit, label, isField) {
+  if (!unit || !OUTCOME_WORD.test(unit.owner[0]) || OUTCOME_WORD.test(label)) return false;
+  if (isField) return TESTS_WORD.test(label) && !unit.next;
+  return !labelsNextNumber(unit);
+}
+
+function namesWhatIsCounted(unit, line) {
+  return Boolean(unit) && !unit.next && !unit.owner.some((word) => FAILURE_WORD.test(word)) && (TESTS_WORD.test(unit.owner[0]) || /^\s*(?:$|[,;|(])/.test(line.slice(unit.end)));
+}
+
+const isWithoutWords = (text) => !/[\p{L}\p{N}]/u.test(text.replace(CLOSING_REMARK, "").replace(CONNECTING_WORDS, ""));
+
+function readCounts(line) {
+  const counts = [];
+  let text = "", at = 0;
+  for (let part; (COUNT_LINE_PART.lastIndex = at, part = COUNT_LINE_PART.exec(line)); ) {
+    const { field, fieldNumber, label, labelNumber, number, text: words } = part.groups;
+    text += line.slice(at, part.index) + (words ?? "");
+    at = part.index + part[0].length;
+    const unit = unitBehind(line, at);
+    if (field ?? label) {
+      let owner = field ? [field] : label.split(/[ \t]+/);
+      const labelEndsSentence = owner.length > 1 && /[\p{L}\p{N}_]\s$/u.test(line.slice(Math.max(0, part.index - 2), part.index));
+      if (labelEndsSentence) text += owner.splice(0, owner.length - 1).join(" ");
+      if (ownsLabelledNumber(unit, owner.at(-1), Boolean(field))) {
+        if (label && !IS_TEST_LABEL.test(label)) text += label;
+        owner = unit.owner;
+        at = unit.end;
+      } else if (label && OUTCOME_WORD.test(owner.at(-1)) && namesWhatIsCounted(unit, line)) at = unit.end;
+      counts.push({ owner, isField: Boolean(field), positive: Number(fieldNumber ?? labelNumber) > 0 });
+    } else if (number) {
+      const owned = unit && !labelsNextNumber(unit);
+      counts.push({ owner: owned ? unit.owner : [], isField: false, positive: Number(number) > 0 });
+      if (owned) at = unit.end;
+    }
+  }
+  text += line.slice(at);
+  return { counts, onlyCounts: isWithoutWords(text) };
+}
+
+const countsFailures = ({ owner, positive }) => positive && owner.some((word) => FAILURE_WORD.test(word)) && !EXPECTED_FAILURE.test(owner.join(" "));
+
+const withLabelledNumbers = (line) => (NAMES_BEFORE_NUMBERS.test(line) ? line.replace(/\s+(?=\d)/g, ": ") : line);
+
+function isFailureSummary({ counts, onlyCounts }) {
+  if (!onlyCounts || !counts.some(countsFailures)) return false;
+  return counts.some(({ isField }) => !isField) || counts.filter(({ owner }) => OUTCOME_WORD.test(owner.at(-1))).length > 1;
+}
+
+function isFailureLine(withoutPrefix) {
+  const line = withLabelledNumbers(withoutPrefix);
+  const hasPhpunitCounts = PHPUNIT_COUNTS.test(line);
+  const { counts, onlyCounts } = readCounts(line);
+  if (isFailureSummary({ counts, onlyCounts })) return true;
+  if (!onlyCounts && !hasPhpunitCounts && ROW_NAME.test(line) && isFailureSummary(readCounts(withLabelledNumbers(line.replace(ROW_NAME, "").trim())))) return true;
+  const failures = counts.filter(countsFailures);
+  if (!failures.length) return false;
+  const isPhpunitQuotation = hasPhpunitCounts && failures.every(({ owner }) => owner[0] === "Failures");
+  return !isPhpunitQuotation && counts.some(({ owner }) => owner.some((word) => TESTS_WORD.test(word)));
+}
+
+const matchesAt = (pattern, line, at) => {
+  pattern.lastIndex = at;
+  return pattern.test(line);
+};
+
+const isClosed = (string) => /^".*"$/.test(string);
+const jsonStrings = (line) => (JSON_TEXT.test(line) ? line.match(JSON_STRING) ?? [] : []).filter(isClosed);
+const withoutJsonStrings = (line) => (JSON_TEXT.test(line) ? line.replace(JSON_STRING, (string) => (isClosed(string) ? '""' : string)) : line);
+const decoded = (string) => stripAnsi(string.slice(1, -1).replace(JSON_ESCAPE, (_, code, char) => (code ? String.fromCharCode(parseInt(code, 16)) : ESCAPED_CONTROL[char] ?? char)));
+const readableLines = (text) => text.split(/\r\n?|\n/).filter((line) => !PASSING_RESULT_LINE.test(line));
+
+function hasRunnersFailureCount(line) {
+  const counts = [...line.matchAll(FAILURE_COUNT)].filter(({ index }) => !matchesAt(OTHER_FIELDS_NUMBER, line, index));
+  return counts.some(({ index }) => !matchesAt(APPLICATION_COUNT, line, index)) || (counts.length > 0 && RUNNER_ROW.test(line));
+}
+
+const isCountsOnlyFailure = (withoutPrefix) => isFailureSummary(readCounts(withLabelledNumbers(withoutPrefix)));
+
+const stringReportsFailure = (string) => readableLines(decoded(string)).some((line) => reportsFailureCount(line, isCountsOnlyFailure));
+
+function reportsFailureCount(outputLine, isFailure) {
+  if (!/fail/i.test(outputLine)) return false;
+  if (jsonStrings(outputLine).some(stringReportsFailure)) return true;
+  const line = withoutJsonStrings(outputLine);
+  if (hasRunnersFailureCount(line) || RUNNER_SUMMARY.test(line)) return true;
+  const withoutPrefix = line.replace(LINE_PREFIX, "");
+  return !/^[{"]/.test(withoutPrefix) && isFailure(withoutPrefix);
+}
+
+/**
+ * Whether a runner's output reports a failed test, also when a shell wrapper exits zero.
+ *
+ * A passing result line ("✔ title", "ok 1 - title", "ok title") is never read. In any other line "N failed", "N failing",
+ * "N failures" and "Failed: N" are a failure wherever they stand and whatever stands around them, so an unknown runner or
+ * wrapper hides nothing. Only a shape that no runner prints makes such a count a script's own text (APPLICATION_COUNT):
+ * "1 failed request", "the sweep ran 26 failures", "emails_run claimed=1 failures=1". A line that also has a runner's own
+ * marks (RUNNER_ROW), such as a number of passed tests, is never a script's text.
+ *
+ * JSON reports are judged by their own fields. A string on a line of JSON is decoded and read apart from that line. Each of
+ * its lines is judged by the same rule: {"log":"api: 1 failed in 0.02s\n"} is a failure.
+ *
+ * Beyond that a line is a failure when it is a known runner's summary, holds nothing but counts, or also gives a number of
+ * tests, assertions or the like: "passed=200 failed=5". There a count is "label=N", "label: N" or "N unit", and every
+ * number has one owner. A label owns its number ("passed=205 failed=0" has no failure), unless an outcome stands directly
+ * behind it: "Tests: 2 failed: 0 skipped" has two failures. A name is read whole: "mail.delivery.failed=1" is a script's
+ * own field. A line of only "label=N" counts is a summary when two labels are outcomes: "ok=5 failed=1". In a JSON string
+ * this last part reads only a line that holds nothing but counts, so {"msg":"previous run: failed=2 passed=3"} is a message.
+ */
 export function reportedTestFailure(output) {
-  // A passing result line (node's spec "✔ title" or TAP "ok N - title") is a test title, never a summary:
-  // "✔ P-4.3 failed startup ..." does not report 3 failures. A count must not continue a version-like token either.
-  // In a list of labelled counts the number before "failed" belongs to the label before it: "passed=205 failed=0" reports
-  // no failure. Only a zero count is let through; "passed=200 failed=5" is still a failure, and so is "Tests: 2 failed: 0
-  // skipped", where the zero belongs to the word after it.
-  const labelledZero = /(?:(?<==\s*)[1-9]\d* (?:failed|failing|failures?)\s*=\s*0(?![\d.])|(?<=:\s*)[1-9]\d* (?:failed|failing|failures?)\s*:\s*0(?![\d.])(?![ \t]+[\w-]+(?![\w-])(?!\s*:)))/;
-  const text = stripAnsi(String(output ?? "")).split("\n").filter((line) => !/^\s*(?:✔|ok \d+ - )/.test(line)).join("\n");
-  const failedSummary = new RegExp(String.raw`^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|(?<![\w.-])(?!${labelledZero.source})(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b|${PHPUNIT_FAILURES}`, "m");
-  if (failedSummary.test(text)) return true;
+  const lines = readableLines(stripAnsi(String(output ?? "")));
+  const text = lines.join("\n");
+  if (lines.some((line) => reportsFailureCount(line, isFailureLine))) return true;
   if (!text.includes("{")) return false;
   if (startsWithBrace(text)) {
     try {
