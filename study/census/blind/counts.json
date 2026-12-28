@@ -1,0 +1,124 @@
+{
+ "seed": 20261228,
+ "windows": {
+  "2021-03-01_07": {
+   "window": "2021-03-01_07",
+   "hours_missing": [],
+   "events": {
+    "lines": 20282839,
+    "bad": 0,
+    "push": 10073632,
+    "prev": 1903826,
+    "rev": 557939,
+    "com": 370173,
+    "review_action_created": 557939,
+    "merged_prs": 585281,
+    "only_approval_after_merge": 230
+   },
+   "population": 142227,
+   "stale": 19206,
+   "not_stale": 123021,
+   "stale_share": 0.13503765107890905,
+   "already_stale": 1347,
+   "causes": {
+    "rebase_same_commits": 1614,
+    "new_commits": 12596,
+    "untraced": 1075,
+    "base_merge": 3921
+   },
+   "diagnostics": {
+    "untraced_no_push": 1075,
+    "no_push_and_merged_sha_pushed_before_approval": 916,
+    "already_stale": 1347,
+    "commit_list_truncated": 1598,
+    "vacuous_no_new_commit_labelled_base_merge": 765,
+    "vacuous_of_which_list_truncated": 737,
+    "changes_requested_after_last_approval": 111,
+    "last_approval_later_dismissed": 342,
+    "pushes_seen_but_none_ends_at_merged_sha": 36
+   },
+   "sample_weights": {
+    "stale": 153.648,
+    "not_stale": 984.168
+   },
+   "review_comment_coverage": {
+    "comments": 370173,
+    "parent_review_seen": 368367,
+    "share": 0.9951212000875267
+   }
+  },
+  "2025-09-08_13": {
+   "window": "2025-09-08_13",
+   "hours_missing": [],
+   "events": {
+    "lines": 21399853,
+    "bad": 0,
+    "push": 13246734,
+    "prev": 1652747,
+    "rev": 501345,
+    "com": 356762,
+    "review_action_created": 501331,
+    "closed_without_merged_field": 26,
+    "review_action_updated": 12,
+    "review_action_dismissed": 2,
+    "merged_prs": 571388,
+    "only_approval_after_merge": 600
+   },
+   "population": 64908,
+   "stale": 9445,
+   "not_stale": 55463,
+   "stale_share": 0.14551365008935724,
+   "already_stale": 256,
+   "causes": {
+    "new_commits": 4302,
+    "base_merge": 1163,
+    "untraced": 3597,
+    "rebase_same_commits": 383
+   },
+   "diagnostics": {
+    "vacuous_no_new_commit_labelled_base_merge": 241,
+    "vacuous_of_which_list_truncated": 206,
+    "commit_list_truncated": 417,
+    "untraced_no_push": 3596,
+    "pushes_seen_but_none_ends_at_merged_sha": 1012,
+    "last_approval_later_dismissed": 324,
+    "already_stale": 256,
+    "changes_requested_after_last_approval": 83,
+    "no_push_and_merged_sha_pushed_before_approval": 103,
+    "untraced_no_commit_list": 1
+   },
+   "sample_weights": {
+    "stale": 75.56,
+    "not_stale": 443.704
+   },
+   "review_comment_coverage": {
+    "comments": 356762,
+    "parent_review_seen": 289038,
+    "share": 0.810170365677959
+   }
+  }
+ },
+ "hand_agreement": {
+  "2021-03-01_07": {
+   "n": 30,
+   "pipeline_vs_hand_definition": 30,
+   "pipeline_vs_hand_substance": 21,
+   "confusion": {
+    "new_commits -> base_merge": 3,
+    "new_commits -> rebase_same_commits": 3,
+    "untraced -> new_commits": 2,
+    "rebase_same_commits -> new_commits": 1
+   }
+  },
+  "2025-09-08_13": {
+   "n": 30,
+   "pipeline_vs_hand_definition": 30,
+   "pipeline_vs_hand_substance": 23,
+   "confusion": {
+    "new_commits -> rebase_same_commits": 4,
+    "rebase_same_commits -> new_commits": 2,
+    "untraced -> new_commits": 1
+   }
+  }
+ }
+}

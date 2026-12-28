@@ -1,0 +1,5 @@
+{"kept": 1, "n": 59938, "raw": 0.15126, "coverage": 0.8389}
+{"kept": 0.9, "draws": 20, "n": 54602, "raw": 0.15413, "corrected": 0.15118, "sd_of_one_draw": 0.00051}
+{"kept": 0.8, "draws": 20, "n": 49118, "raw": 0.15726, "corrected": 0.1513, "sd_of_one_draw": 0.00058}
+{"kept": 0.6, "draws": 20, "n": 37808, "raw": 0.16356, "corrected": 0.15139, "sd_of_one_draw": 0.00153}
+{"kept": 0.35, "draws": 20, "n": 22721, "raw": 0.1722, "corrected": 0.15283, "sd_of_one_draw": 0.01427}

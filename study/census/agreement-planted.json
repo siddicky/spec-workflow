@@ -1,0 +1,22 @@
+{
+ "cases": 96,
+ "in_population": 84,
+ "wrongly_included": [],
+ "counts": {
+  "compared": 84,
+  "approved_sha": 84,
+  "merged_sha": 84,
+  "stale": 84,
+  "already_stale": 84,
+  "stale_cases": 66,
+  "cause": 64
+ },
+ "causes_second_to_first": {
+  "new_commits -> new_commits": 30,
+  "base_merge -> base_merge": 4,
+  "rebase_same_commits -> rebase_same_commits": 4,
+  "untraced -> untraced": 26,
+  "base_merge -> new_commits": 2
+ },
+ "disagreements": []
+}

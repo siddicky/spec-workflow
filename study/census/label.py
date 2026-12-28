@@ -3,12 +3,12 @@
   python3 label.py <dir> <YYYY-MM>            writes <dir>/<month>.prs.parquet and <dir>/<month>.json
   python3 label.py <dir> <name> --hours a.r.zst a.p.zst   the same for one pair of files (planted tests)
 """
-import json, sys, duckdb, numpy as np
+import json, os, sys, duckdb, numpy as np
 from collections import defaultdict
 
 AGENT_LOGIN = {"copilot": "copilot", "devin-ai-integration[bot]": "devin", "google-labs-jules[bot]": "jules", "openai-codex[bot]": "codex", "cursor[bot]": "cursor", "claude[bot]": "claude"}
 AGENT_REF = ("copilot", "codex", "cursor", "claude", "devin", "jules")
-CAUSES = ("untraced", "base_merge", "rebase_same_commits", "new_commits")
+CAUSES = ("untraced", "pushed_before_approval", "base_merge", "rebase_same_commits", "new_commits")
 R = "kind id ts repo name num prid act actor head_sha head_ref head_repo base_ref base_sha author author_type created x1 x2 x3 x4 x5 x6 x7".split()
 P = "ts repo ref before head size distinct_size listed distinct base_merges merged ids actor".split()
 
@@ -28,7 +28,7 @@ def interval(n, s, seed=20261228, reps=2000):
 
 def rate(rows):
     per = defaultdict(lambda: [0, 0])
-    for r in rows: per[r["repo"]][0] += 1; per[r["repo"]][1] += r["stale"]
+    for r in sorted(rows, key=lambda r: (r["repo"], int(r["num"]))): per[r["repo"]][0] += 1; per[r["repo"]][1] += r["stale"]
     n = np.array([v[0] for v in per.values()], float); s = np.array([v[1] for v in per.values()], float)
     k = int(s.sum())
     return {"merged_approved": len(rows), "repositories": len(per), "stale": k, "share": round(k / len(rows), 5) if rows else None, "ci95": interval(n, s) if rows else None,
@@ -44,19 +44,21 @@ def group(author, atype, ref, marker):
     if atype == "Bot" or a.endswith("[bot]"): return "bot", a
     return "person", ""
 
-def label(rfile, pfile, keep=1.0):
-    db = duckdb.connect(); db.execute("set threads=2; set memory_limit='5GB'")
+def label(rfile, pfile, window=None, version=2):
+    db = duckdb.connect(); db.execute(f"set threads=2; set memory_limit='5GB'; set temp_directory='{os.environ.get("TMPDIR", "/tmp")}/census-duck'")
     db.execute(f"create view r0 as select * from {table(rfile, R)}")
-    db.execute("create table r as select * from r0 qualify row_number() over (partition by id order by ts)=1")
-    if keep < 1: db.execute(f"delete from r where kind='R' and hash(id) % 10000 >= {int(keep * 10000)}")
+    db.execute("create table r as select * from r0 qualify row_number() over (partition by id order by ts,kind,repo,num,x3,x1,actor)=1")
+    if window: db.execute(f"delete from r where not (ts >= '{window[0]}' and ts < '{window[1]}')")
     db.execute("""create table m as select repo,num,name,head_sha,head_ref,head_repo,base_ref,author,author_type,created,x5 marker,x6 stats,x7 repo_info,actor,
         coalesce(x2,ts) merged_at, ts from r where kind='E' and ((act='closed' and x1='1') or act='merged') qualify row_number() over (partition by repo,num order by ts,id)=1""")
-    db.execute("""create table a as select repo,num,x1::ubigint rid,x3 sha,x4 reviewer,x5 reviewer_type,x6 appr_at,head_sha tip,head_ref,head_repo from r where kind='R' and act<>'updated' and lower(x2)='approved'""")
+    db.execute("""create table a as select repo,num,x1::ubigint rid,x3 sha,x4 reviewer,x5 reviewer_type,x6 appr_at,head_sha tip,head_ref,head_repo from r where kind='R' and act<>'updated' and lower(x2)='approved'
+        qualify row_number() over (partition by repo,num,x1 order by x6,x3,head_sha,id)=1""")  # a review can appear as two events
     # The author is absent from trimmed payloads; the opener is the author.
-    db.execute("create table o as select repo,num,min_by(actor,ts) opener from r where kind='E' and act='opened' group by 1,2")
-    rows = db.execute("""with la as (select m.repo,m.num,a.* exclude(repo,num,head_ref,head_repo), count(*) over (partition by m.repo,m.num) approvals, max((a.sha=m.head_sha)::int) over (partition by m.repo,m.num) any_fresh, lead(a.sha) over (partition by m.repo,m.num order by a.appr_at desc,a.rid desc) prev_sha
-          from m join a using(repo,num) where a.appr_at<=m.merged_at qualify row_number() over (partition by m.repo,m.num order by a.appr_at desc,a.rid desc)=1)
-        select m.*, la.rid,la.sha,la.reviewer,la.reviewer_type,la.appr_at,la.tip,la.approvals,la.any_fresh,la.prev_sha, coalesce(m.author,o.opener) who from la join m using(repo,num) left join o using(repo,num)""")
+    db.execute("create table o as select repo,num,min_by(actor,ts||id) opener from r where kind='E' and act='opened' group by 1,2")
+    rows = db.execute("""with la as (select m.repo,m.num,a.* exclude(repo,num,head_ref,head_repo), count(*) over (partition by m.repo,m.num) approvals, max((a.sha=m.head_sha)::int) over (partition by m.repo,m.num) any_fresh, lead(a.sha) over (partition by m.repo,m.num order by a.appr_at desc,a.rid desc,a.sha desc,a.tip desc) prev_sha,
+          list((a.sha<>m.head_sha)::int) over (partition by m.repo,m.num order by a.appr_at desc,a.rid desc,a.sha desc,a.tip desc rows between unbounded preceding and unbounded following) flags
+          from m join a using(repo,num) where a.appr_at<=m.merged_at qualify row_number() over (partition by m.repo,m.num order by a.appr_at desc,a.rid desc,a.sha desc,a.tip desc)=1)
+        select m.*, la.rid,la.sha,la.reviewer,la.reviewer_type,la.appr_at,la.tip,la.approvals,la.any_fresh,la.prev_sha,la.flags, coalesce(m.author,o.opener) who from la join m using(repo,num) left join o using(repo,num)""")
     names = [d[0] for d in rows.description]; rows = [dict(zip(names, x)) for x in rows.fetchall()]
     known = [x for x in rows if x["sha"] and x["head_sha"]]
     want = {(x["head_repo"], x["head_ref"]) for x in known if x["sha"] != x["head_sha"]}
@@ -64,7 +66,7 @@ def label(rfile, pfile, keep=1.0):
     db.execute(f"create view p as select * from {table(pfile, P)}")
     db.register("want", __import__("pyarrow").table({"hr": [w[0] for w in want], "ref": [w[1] for w in want]})) if want else None
     if want:
-        for ts, repo, ref, before, head, listed, distinct, bm, ids in db.execute("select distinct p.ts,p.repo,substr(p.ref,12),before,head,listed,p.\"distinct\"::int,base_merges::int,ids from p join want on p.repo=want.hr and p.ref='refs/heads/'||want.ref order by p.ts").fetchall():
+        for ts, repo, ref, before, head, listed, distinct, bm, ids in db.execute("select distinct p.ts,p.repo,substr(p.ref,12),before,head,listed,p.\"distinct\"::int,base_merges::int,ids from p join want on p.repo=want.hr and p.ref='refs/heads/'||want.ref order by p.ts,p.head,p.before").fetchall():
             pushes[(repo, ref)].append((ts, before, head, listed, distinct, bm, set((ids or "").split(",")) - {""}))
     for x in known:
         x["stale"] = int(x["sha"] != x["head_sha"]); x["already_stale"] = int(bool(x["stale"] and x["tip"] and x["tip"] != x["sha"]))
@@ -79,7 +81,10 @@ def label(rfile, pfile, keep=1.0):
             after = [p for p in seen if x["appr_at"] < p[0] <= x["merged_at"]]
             earlier = set().union(*[p[6] for p in seen if p[0] <= x["appr_at"]]) if seen else set()
             new = set().union(*[p[6] for p in after]) if after else set()
-            if not after or any(p[3] in (None, "") for p in after): x["cause"] = "untraced"
+            if window: after = [p for p in after if p[0] >= window[0]]
+            if version > 1 and not after and x["already_stale"]: x["cause"] = "pushed_before_approval"
+            elif not after or any(p[3] in (None, "") for p in after): x["cause"] = "untraced"
+            elif version > 1 and sum(p[4] for p in after) == 0: x["cause"] = "untraced"
             elif sum(p[4] for p in after) > 0 and sum(p[4] for p in after) == sum(p[5] for p in after): x["cause"] = "base_merge"
             elif new and new <= earlier: x["cause"] = "rebase_same_commits"
             else: x["cause"] = "new_commits"
@@ -89,10 +94,18 @@ def label(rfile, pfile, keep=1.0):
     return known, {"merged": merged, "merged_with_approval": len(rows), "commit_unknown": len(rows) - len(known), "review_event_coverage": round(cov[1] / cov[0], 4) if cov[0] else None, "coverage_n": cov[0]}
 
 def corrected(rows, c):
-    """First-order correction for lost events. Of the merges that only their last approval keeps fresh, a share 1-c lost it and are counted stale."""
+    """Share stale had no review event been lost, if each is lost independently with probability 1-c.
+
+    With a merge's visible approvals ranked from the last, the weights w1 = 1/c, w(j+1) = -w(j)(1-c)/c make the weighted sum of
+    any property over the ranks an unbiased estimate of that property of the true last approval, whether or not it was seen
+    (a merge none of whose approvals was seen counts through the others). Numerator: stale. Denominator: one.
+    """
     if not rows or not c: return None
-    n, s, f, g = len(rows), sum(r["stale"] for r in rows), sum(r["fragile"] for r in rows), sum(r["fragile_stale"] for r in rows)
-    return round((s - (f - g) * (1 - c) / c) / n, 5)
+    q, s, n = (1 - c) / c, 0.0, 0.0
+    for r in rows:
+        w = 1.0
+        for f in r["flags"]: s += w * f; n += w; w *= -q
+    return round(s / n, 5) if n > 0 else None
 
 def summary(rows, meta):
     out = dict(meta); out["all"] = rate(rows)

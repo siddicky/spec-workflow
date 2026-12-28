@@ -1,0 +1,22 @@
+{
+ "window": "2021",
+ "population": 142232,
+ "stale": 19210,
+ "counts": {
+  "compared": 250,
+  "approved_sha": 250,
+  "merged_sha": 250,
+  "stale": 250,
+  "already_stale": 250,
+  "stale_cases": 125,
+  "cause": 121
+ },
+ "causes_second_to_first": {
+  "new_commits -> new_commits": 80,
+  "base_merge -> base_merge": 29,
+  "base_merge -> new_commits": 4,
+  "rebase_same_commits -> rebase_same_commits": 9,
+  "untraced -> untraced": 3
+ },
+ "disagreements": []
+}

@@ -1,0 +1,23 @@
+{
+ "window": "2025",
+ "population": 64931,
+ "stale": 9424,
+ "counts": {
+  "compared": 250,
+  "approved_sha": 250,
+  "merged_sha": 250,
+  "stale": 250,
+  "already_stale": 250,
+  "stale_cases": 125,
+  "cause": 119
+ },
+ "causes_second_to_first": {
+  "new_commits -> new_commits": 59,
+  "base_merge -> new_commits": 5,
+  "base_merge -> base_merge": 11,
+  "rebase_same_commits -> rebase_same_commits": 7,
+  "untraced -> untraced": 42,
+  "new_commits -> rebase_same_commits": 1
+ },
+ "disagreements": []
+}
