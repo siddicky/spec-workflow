@@ -3532,65 +3532,64 @@ export function registerImplTools(tools, H) {
       }
       return acs;
     };
+    const TEST_FLAG_IDENTITY = ["task", "lane", "iteration", "id", "kind", "file"];
+    const settledByOperator = (s, flag) =>
+      (s.accepted_test_flags ?? []).some((entry) => TEST_FLAG_IDENTITY.every((key) => entry[key] === flag[key]));
+    const openTestFlags = (s, task) => {
+      const lane = (s.lanes ?? []).findLast((l) => l.task_id === task.id);
+      const raised = lane?.facts?.integrity_flags;
+      if (!raised) return [];
+      const lastAttest = (lane.history ?? []).findLast((h) => h.attest !== undefined);
+      const coversLatest = lastAttest && (Number.isInteger(lastAttest.reviewed_iter)
+        ? lastAttest.reviewed_iter === lane.facts.iter
+        : lastAttest.snapshot === lane.last_head_sha);
+      return ["likely_weakened", "test_disabled"]
+        .flatMap((kind) => (raised[kind] ?? []).map(({ file, why }) => ({ kind, file, why })))
+        .map(({ kind, file, why }, i) => {
+          const id = `J-${i + 1}`;
+          const answered = coversLatest ? (lastAttest.flags ?? []).find((f) => f.id === id && f.file === file && f.kind === kind) : null;
+          return {
+            name: `${task.id}/${lane.id}/${id}`,
+            task: task.id,
+            lane: lane.id,
+            iteration: lane.facts.iter,
+            head: lane.last_head_sha,
+            id,
+            kind,
+            file,
+            why,
+            answer: answered?.answer ?? null,
+            words: answered?.reason ?? null,
+          };
+        })
+        .filter((flag) => flag.answer !== "OK" && !settledByOperator(s, flag));
+    };
+    const clausesHeldBy = (s, flag) => {
+      const flagRepo = taskRepo(s, s.tasks.find((t) => t.id === flag.task));
+      const flaggedFile = flag.file ? path.posix.normalize(flag.file) : null;
+      const namesFlaggedFile = (cmd) => {
+        if (!flaggedFile) return false;
+        if (!multi(s)) return commandNamesFile(cmd, flaggedFile);
+        const alias = checkRepo(cmd);
+        const folder = alias ? repoOf(s, alias).rel : ".";
+        return commandNamesFile(cmd.replace(SR_REPO_RE, ""), flaggedFile, { folder, repo: repoOf(s, flagRepo).rel });
+      };
+      const concerned = s.tasks.filter((t) => t.id === flag.task
+        || (taskRepo(s, t) === flagRepo && (t.files_line ?? []).some((p) => path.posix.normalize(p) === flaggedFile))
+        || taskAcCommands(s, t).some(namesFlaggedFile));
+      const affectedAcs = new Set([
+        ...concerned.flatMap((t) => t.ac_refs ?? []),
+        ...(multi(s) ? acsCheckedBy(s, runningChecks(s).filter((c) => namesFlaggedFile(c.cmd))) : []),
+      ]);
+      return (s.contract_obligations ?? [])
+        .filter((def) => [...obligationAcs(def)].some((ac) => affectedAcs.has(ac)))
+        .map((def) => def.id);
+    };
     const contractHolds = (s) => {
       const holds = new Map();
-      const addHold = (obId, text) => {
-        let list = holds.get(obId);
-        if (!list) holds.set(obId, (list = []));
-        if (!list.includes(text)) list.push(text);
-      };
-      for (const sourceTask of s.tasks ?? []) {
-        const lane = (s.lanes ?? []).findLast((l) => l.task_id === sourceTask.id);
-        if (!lane) continue;
-        const fl = lane.facts?.integrity_flags;
-        if (!fl) continue;
-        const tiFlags = [
-          ...(fl.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", file: x.file })),
-          ...(fl.test_disabled ?? []).map((x) => ({ kind: "test_disabled", file: x.file })),
-        ].map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file }));
-        if (!tiFlags.length) continue;
-
-        const lastAttest = (lane.history ?? []).findLast((h) => h.attest !== undefined);
-        const coversLatest = Boolean(
-          lastAttest
-          && (Number.isInteger(lastAttest.reviewed_iter)
-            ? lastAttest.reviewed_iter === lane.facts?.iter
-            : lastAttest.snapshot === lane.last_head_sha),
-        );
-        const openFlags = tiFlags.filter((f) => {
-          if (!coversLatest) return true;
-          const answered = (lastAttest.flags ?? []).find((af) => af.id === f.id && af.file === f.file && af.kind === f.kind);
-          return answered?.answer !== "OK";
-        });
-        if (!openFlags.length) continue;
-
-        const flagRepo = taskRepo(s, sourceTask);
-        const checkNamesFile = (cmd, file) => {
-          if (!multi(s)) return commandNamesFile(cmd, file);
-          const alias = checkRepo(cmd);
-          const folder = alias ? repoOf(s, alias).rel : ".";
-          return commandNamesFile(cmd.replace(SR_REPO_RE, ""), file, { folder, repo: repoOf(s, flagRepo).rel });
-        };
-        for (const flag of openFlags) {
-          const normFile = flag.file ? path.posix.normalize(flag.file) : null;
-          const affectedAcs = new Set();
-          for (const t of s.tasks ?? []) {
-            const matches = t.id === sourceTask.id
-              || (normFile && taskRepo(s, t) === flagRepo && (t.files_line ?? []).some((p) => path.posix.normalize(p) === normFile))
-              || (normFile && taskAcCommands(s, t).some((cmd) => checkNamesFile(cmd, normFile)));
-            if (matches) {
-              for (const ac of t.ac_refs ?? []) affectedAcs.add(ac);
-            }
-          }
-          if (multi(s) && normFile) {
-            for (const ac of acsCheckedBy(s, runningChecks(s).filter((c) => checkNamesFile(c.cmd, normFile)))) affectedAcs.add(ac);
-          }
-          if (!affectedAcs.size) continue;
-          const holdText = `${flag.id} ${flag.file}: ${flag.kind}`;
-          for (const def of s.contract_obligations ?? []) {
-            const obAcs = obligationAcs(def);
-            if ([...obAcs].some((ac) => affectedAcs.has(ac))) addHold(def.id, holdText);
-          }
+      for (const flag of (s.tasks ?? []).flatMap((task) => openTestFlags(s, task))) {
+        for (const clause of clausesHeldBy(s, flag)) {
+          holds.set(clause, [...(holds.get(clause) ?? []), `${flag.id} ${flag.file}: ${flag.kind} (${flag.name})`]);
         }
       }
       return holds;
@@ -13010,6 +13009,7 @@ export function registerImplTools(tools, H) {
     note(task, s.wave, `accepted by the operator at ${lane.last_head_sha.slice(0, 10)} (lane ${lane.id}): ${reason}${notes.length ? `; filed as notes: ${notes.map((n) => `${n.from_repro} -> ${n.id}`).join(", ")}` : ""}`);
     H.pushEvent(s, `task ${task.id} accepted by the operator: lane ${lane.id} lands ${lane.last_head_sha.slice(0, 10)} in the next merge`);
     H.saveRun(s);
+    const openFlags = openTestFlags(s, task).map(({ name, kind, file, answer, words }) => ({ name, kind, file, answer, words }));
     return {
       task_id: task.id,
       status: task.status,
@@ -13017,13 +13017,47 @@ export function registerImplTools(tools, H) {
       lane_id: lane.id,
       kept_repros: (task.repros ?? []).filter((r) => r.status === "verified" && r.passed?.lane === lane.id).map((r) => r.id),
       filed: notes.map((n) => ({ id: n.id, from_repro: n.from_repro, why: n.why })),
-      note: `${lane.id} (${lane.branch} at ${lane.last_head_sha.slice(0, 10)}) was accepted by the operator and lands in the next wave merge (impl_status next[] names the call)`,
+      ...(openFlags.length ? { open_flags: openFlags } : {}),
+      note: `${lane.id} (${lane.branch} at ${lane.last_head_sha.slice(0, 10)}) was accepted by the operator and lands in the next wave merge (impl_status next[] names the call)${openFlags.length ? `; accepting the task settled none of its open test flags (open_flags): show each to the operator, and call accept_test_flags with the names the operator accepts` : ""}`,
     };
   }
 
+  tools.accept_test_flags = {
+    description:
+      "Settle open test-integrity flags of finished tasks by name, on the operator's ruling only: show the operator each flag with the reviewer's answer and words, and never call this on your own judgment (a headless session cannot). A flag's full name is <task>/<lane>/<flag>, like T-1/L-1/J-1; resolve_task accepted lists them in open_flags, and the reason of a blocked clause in impl_status has them in brackets. Only the named flags are settled, and only their hold on contract clauses goes away: each clause is then worked out from its checks like any other. An entry stops counting once the task has a new lane or iteration. Refused as a whole, with nothing written, when flags is empty, reason is empty or only spaces, a name is unknown or not open (answered OK or accepted already), or its task is not done or skipped. Returns {run_id, accepted: [{name, task, lane, iteration, head, id, kind, file, why, answer, words, reason, at, clauses}], next}; the report lists every entry.",
+    schema: {
+      type: "object",
+      required: ["run_id", "flags", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        flags: { type: "array", items: { type: "string" }, description: "full names of open flags, like T-1/L-1/J-1" },
+        reason: { type: "string", description: "the operator's words, at most 2000 characters; shown in the report" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const names = uniq(params.flags ?? []);
+      if (!names.length) throw new ToolError("flags is empty: give the full name of each open flag the operator accepts, like T-1/L-1/J-1");
+      const reason = H.requireString(params.reason, "reason", { max: 2000 }).trim();
+      const open = new Map(s.tasks.flatMap((task) => openTestFlags(s, task)).map((flag) => [flag.name, flag]));
+      const notOpen = names.filter((name) => !open.has(name));
+      if (notOpen.length) throw new ToolError(`not an open test flag of this run: ${notOpen.join(", ")} (open: ${[...open.keys()].join(", ") || "none"}); nothing was written`);
+      const flags = names.map((name) => open.get(name));
+      const unfinished = flags.filter((flag) => !["done", "skipped"].includes(taskOf(s, flag.task).status));
+      if (unfinished.length) throw new ToolError(`only a flag of a done or skipped task can be accepted: ${unfinished.map((flag) => `${flag.name} (${flag.task} is ${taskOf(s, flag.task).status})`).join(", ")}; nothing was written`);
+      const at = H.nowIso();
+      const accepted = flags.map((flag) => ({ ...flag, reason, at, clauses: clausesHeldBy(s, flag) }));
+      (s.accepted_test_flags ??= []).push(...accepted);
+      H.pushEvent(s, `test flag(s) ${names.join(", ")} accepted by the operator, not checked: ${reason}`);
+      H.saveRun(s);
+      return { run_id: s.run_id, accepted, next: nextWithPause(s) };
+    },
+  };
+
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead. Also refuses landed_by / superseded_by when two proposed or verified reproductions that by_task would hold after the call have the same file and different contents: the refusal names both, and disposition_repro retires one of them. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead. Also refuses landed_by / superseded_by when two proposed or verified reproductions that by_task would hold after the call have the same file and different contents: the refusal names both, and disposition_repro retires one of them. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. A test flag of the task that is open stays open and holds its contract clauses: open_flags lists each {name, kind, file, answer, words}, and accept_test_flags settles the ones the operator names. Returns {task_id, status, resolution, lane_id, kept_repros, filed, open_flags?, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -13211,6 +13245,9 @@ export function registerImplTools(tools, H) {
     const accepted = s.tasks.filter((t) => t.resolution?.kind === ACCEPTED);
     if (accepted.length) md.push("", "## Accepted by the operator (resolve_task accepted; the lane's recorded head lands as it is)", "",
       ...accepted.map((t) => `- ${t.id} ${t.title}: accepted: ${t.resolution.reason} (head ${String(t.resolution.head_sha).slice(0, 10)})`));
+    if (s.accepted_test_flags?.length) md.push("", "## Test flags accepted by the operator (not checked)", "",
+      "| flag | file | kind | reviewer's answer | reviewer's words | operator's reason | clauses it held |", "|---|---|---|---|---|---|---|",
+      ...s.accepted_test_flags.map((f) => `| ${f.name} | ${mdCell(f.file)} | ${f.kind} | ${f.answer ?? "none"} | ${mdCell(f.words ?? "-")} | ${mdCell(f.reason)} | ${f.clauses.join(", ")} |`));
     const selected = s.tasks.filter((t) => t.proposal?.operator_decision);
     if (selected.length) md.push("", "## Work selected by the operator", "", ...selected.map((t) =>
       `- ${t.id} ${t.title} (${t.proposal.operator_decision.decision_ref}) — ${t.proposal.operator_decision.reason}`));
