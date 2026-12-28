@@ -1,11 +1,60 @@
-{"lead_month":"2025-09","headline":"One approved merge in six went in at a different commit than the one approved",
-"monthtext":"September 2025 is complete: all 720 hours. The other months since late 2020 are downloading, about one per quarter first.",
-"monthnote":"More months appear here as they finish.",
-"limits":"GH Archive is not complete. About 16% of review events were missing in September 2025, which makes some fresh merges look stale; correcting for that gives 15.7%. Losses grow later, so months from September 2026 on will come from a fuller public mirror. No file contents were compared, so this is an upper figure for changed code.",
-"stamp":"Updated 28 December 2026.",
-"asks":[["A spending cap for the pilot.","I suggest $300 on Sonnet 5.6. That covers the 16-task pilot in dollars. The runner stops before it would pass the cap. Nothing paid has run."],
-["An API key once the cap is set.","I will open a secure form for it. Please do not paste it in chat."],
-["Your co-author's yes on the scope.","The outline ends with the decisions you both need to make."],
-["A decision on licences.","AIGov Core is AGPL-3.0 and SpecFlow is proprietary. They only talk over HTTP today. Decide what the public artifact may include."],
-["Leave to read sampled public pull requests from GitHub.","It is needed to say whether a stale merge changed source, tests or build files. This session can only read your own repository there."]],
-"status":[["Census","1 full month done, the next is downloading. A second labeller who never saw the first pipeline is checking 500 cases."],["Integration","Working, off by default. All its tests pass, including against the real AIGov service."],["Experiment harness","Seven arms and the equal-budget rule are written. Tests with fake models are under way."],["Hidden tasks","Two separate groups are writing 16. No builder has seen them."],["Reusable receipts","Tool built; its safety test on real history is running."],["Related work","Done: 34 numbered sources, GitHub's settings and the conference rules."],["Paper","Outline ready. The draft follows the pilot."]]}
+{
+ "lead_month": "2025-09",
+ "headline": "About one approved merge in six went in at a different commit than the one approved",
+ "monthtext": "September 2025 and March 2021 are complete. The other months since late 2020 are downloading, about one per quarter first. Two months do not make a trend.",
+ "monthnote": "More months appear here as they finish.",
+ "limits": "GH Archive is not complete. It held about 99% of review events in March 2021 but 84% in September 2025, and lost events make some fresh merges look stale. Correcting for that gives 14.6% and 15.6%. Losses grow later, so months from September 2026 on will come from a fuller public mirror. No file contents were compared, so this counts changed commits, not changed code.",
+ "stamp": "Updated 28 December 2026.",
+ "asks": [
+  [
+   "A spending cap for the pilot.",
+   "I suggest $350 on Sonnet 5.6: about $44 to measure the real cost of a call on practice tasks, $249 for the 16-task pilot, and some room. The runner stops before it would pass the cap. Nothing paid has run."
+  ],
+  [
+   "An API key once the cap is set.",
+   "I will open a secure form for it. Please do not paste it in chat."
+  ],
+  [
+   "Your co-author's yes on the scope.",
+   "The outline ends with the decisions you both need to make."
+  ],
+  [
+   "A decision on licences.",
+   "AIGov Core is AGPL-3.0 and SpecFlow is proprietary. They only talk over HTTP today. Decide what the public artifact may include."
+  ],
+  [
+   "Leave to read sampled public pull requests from GitHub.",
+   "It is needed to say whether a stale merge changed source, tests or build files. This session can only read your own repository there."
+  ]
+ ],
+ "status": [
+  [
+   "Census",
+   "2 full months done. A second labeller, working blind, agreed on all 500 sampled cases on whether the merge was stale, and on the cause in 240 of 250. All planted stale merges were found."
+  ],
+  [
+   "Integration",
+   "Working, off by default. All its tests pass, including against the real AIGov service. Next: signed test receipts, so AIGov need not take the harness's word."
+  ],
+  [
+   "Experiment harness",
+   "Ready, with seven arms and the equal-budget rule. Its 42 tests pass with fake models."
+  ],
+  [
+   "Hidden tasks",
+   "16 written by two separate groups, enough for the pilot. All pass their own checks. Your key opens the encrypted backup."
+  ],
+  [
+   "Reusable receipts",
+   "No wrong reuse so far, but tracing costs more time than it saves. I expect to move this to an appendix."
+  ],
+  [
+   "Related work",
+   "Done: 34 numbered sources, GitHub's settings and the conference rules."
+  ],
+  [
+   "Paper",
+   "First draft written. Its experiment section is empty until the pilot runs."
+  ]
+ ]
+}
