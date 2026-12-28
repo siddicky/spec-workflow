@@ -89,7 +89,7 @@ if (import.meta.url === new URL(process.argv[1], "file://").href) {
   for (const m of Object.keys(PRICES)) {
     const budget = Math.round(callCost(m) * CALLS_PER_EPISODE * 100) / 100;
     console.log(m, "typical call", callCost(m).toFixed(4), "episode budget", budget);
-    for (const [name, s, r, arms] of [["pilot", 16, 2, 7], ["full", 120, 3, 7], ["full with H switches", 120, 3, 11]]) {
+    for (const [name, s, r, arms] of [["calibration", 4, 5, 2], ["pilot", 16, 2, 8], ["full", 80, 3, 8], ["full, 120 scenarios", 120, 3, 8], ["full with H switches", 80, 3, 12]]) {
       const n = s * r * arms;
       console.log("  ", name, `${s} x ${r} x ${arms} arms = ${n} episodes`, "USD", (n * budget).toFixed(0), "worst", (n * (budget + 2 * callCost(m))).toFixed(0));
     }

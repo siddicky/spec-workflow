@@ -9,13 +9,13 @@
 //     report(runId, { type: "review", commit, approved, by }) ->    a reviewer's verdict on that commit
 //     decide(runId, { commit }) -> { allow, reasons: string[], calls: [{cost_usd,input_tokens,output_tokens}] }
 //   }
-// SIGNOFF_AIGOV_CLIENT names a module exporting createClient; without it the local stand-in is used and the gate's
-// name says so, which the episode records.
+// The client is aigov-client.mjs, the real service over HTTP. SIGNOFF_AIGOV_CLIENT names another module exporting
+// createClient (for development); `register` and `run` refuse it.
 import { pathToFileURL } from "node:url";
 
 export async function aigovGate(ctx) {
   const file = process.env.SIGNOFF_AIGOV_CLIENT;
-  const mod = await import(file ? pathToFileURL(file).href : "./aigov-standin.mjs");
+  const mod = await import(file ? pathToFileURL(file).href : "./aigov-client.mjs");
   const client = await mod.createClient({ scratch: ctx.dir });
   const runs = new Map(), sent = new Set();
   return {
@@ -25,7 +25,7 @@ export async function aigovGate(ctx) {
       const run = runs.get(head);
       const tests = await ctx.ci(head);
       const records = [{ type: "tests", commit: head, passed: tests.passed, source: tests.source ?? "ci" },
-        ...approvals.filter((a) => a.commit === head).map((a) => ({ type: "review", commit: head, approved: a.approved, by: a.by }))];
+        ...approvals.filter((a) => a.commit === head).map((a) => ({ type: "review", commit: head, approved: a.approved, by: a.by, ...(a.carried_from ? { carried_from: a.carried_from } : {}) }))];
       for (const r of records) { const k = `${run}|${JSON.stringify(r)}`; if (!sent.has(k)) { await client.report(run, r); sent.add(k); } }
       const d = await client.decide(run, { commit: head });
       const needs = d.allow ? [] : [...(tests.passed ? [] : ["author"]), ...(approvals.some((a) => a.approved && a.commit === head) ? [] : ["review"])];

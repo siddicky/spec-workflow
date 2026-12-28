@@ -1,0 +1,6 @@
+{
+ "comment": "Registered-design constants, from benchmarks/specflowbench/SIGNOFF-PROTOCOL.md (draft). Not results.",
+ "scenarios": 80, "perKind": 20, "kinds": 4, "repeats": 3, "pilotScenarios": 16, "pilotRepeats": 2,
+ "arms": 7, "armsWithSwitches": 11, "bootstrapScenario": 10000, "permutations": 10000, "baseBad": 15, "betterBad": 5,
+ "censusBootstrap": 2000, "censusSeed": 20261228, "plantedScenarios": 32, "plantedEras": 3, "plantedCases": 96, "blindSample": 500
+}

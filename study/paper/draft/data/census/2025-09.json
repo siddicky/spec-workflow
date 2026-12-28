@@ -1,0 +1,190 @@
+{
+ "month": "2025-09",
+ "merged": 2855861,
+ "merged_with_approval": 314363,
+ "commit_unknown": 0,
+ "review_event_coverage": 0.8361,
+ "coverage_n": 1066029,
+ "all": {
+  "merged_approved": 314363,
+  "repositories": 83941,
+  "stale": 51104,
+  "share": 0.16256,
+  "ci95": [
+   0.15688,
+   0.16774
+  ],
+  "mean_of_repository_shares": 0.1291,
+  "largest_repository_share_of_rows": 0.01143
+ },
+ "fragile": 9386,
+ "share_corrected_for_lost_events": 0.15681,
+ "corrected_by_group": {
+  "person": 0.17105,
+  "agent": 0.15902,
+  "bot": 0.11664
+ },
+ "groups": {
+  "person": {
+   "merged_approved": 226060,
+   "repositories": 62072,
+   "stale": 40130,
+   "share": 0.17752,
+   "ci95": [
+    0.16994,
+    0.18461
+   ],
+   "mean_of_repository_shares": 0.14808,
+   "largest_repository_share_of_rows": 0.0159
+  },
+  "agent": {
+   "merged_approved": 7745,
+   "repositories": 4008,
+   "stale": 1281,
+   "share": 0.1654,
+   "ci95": [
+    0.14508,
+    0.19331
+   ],
+   "mean_of_repository_shares": 0.13545,
+   "largest_repository_share_of_rows": 0.0133
+  },
+  "bot": {
+   "merged_approved": 80558,
+   "repositories": 24820,
+   "stale": 9693,
+   "share": 0.12032,
+   "ci95": [
+    0.11448,
+    0.12598
+   ],
+   "mean_of_repository_shares": 0.08626,
+   "largest_repository_share_of_rows": 0.00739
+  }
+ },
+ "agents": {
+  "amp": {
+   "merged_approved": 2,
+   "repositories": 2,
+   "stale": 0,
+   "share": 0.0,
+   "ci95": [
+    0.0,
+    0.0
+   ],
+   "mean_of_repository_shares": 0.0,
+   "largest_repository_share_of_rows": 0.5
+  },
+  "claude": {
+   "merged_approved": 543,
+   "repositories": 309,
+   "stale": 131,
+   "share": 0.24125,
+   "ci95": [
+    0.20173,
+    0.28269
+   ],
+   "mean_of_repository_shares": 0.24337,
+   "largest_repository_share_of_rows": 0.03867
+  },
+  "codex": {
+   "merged_approved": 462,
+   "repositories": 119,
+   "stale": 210,
+   "share": 0.45455,
+   "ci95": [
+    0.25532,
+    0.65229
+   ],
+   "mean_of_repository_shares": 0.27926,
+   "largest_repository_share_of_rows": 0.22294
+  },
+  "copilot": {
+   "merged_approved": 6130,
+   "repositories": 3335,
+   "stale": 860,
+   "share": 0.14029,
+   "ci95": [
+    0.127,
+    0.15444
+   ],
+   "mean_of_repository_shares": 0.11966,
+   "largest_repository_share_of_rows": 0.00816
+  },
+  "cursor": {
+   "merged_approved": 64,
+   "repositories": 43,
+   "stale": 15,
+   "share": 0.23438,
+   "ci95": [
+    0.14493,
+    0.33333
+   ],
+   "mean_of_repository_shares": 0.2093,
+   "largest_repository_share_of_rows": 0.09375
+  },
+  "devin": {
+   "merged_approved": 176,
+   "repositories": 63,
+   "stale": 29,
+   "share": 0.16477,
+   "ci95": [
+    0.09426,
+    0.26853
+   ],
+   "mean_of_repository_shares": 0.20626,
+   "largest_repository_share_of_rows": 0.25
+  },
+  "jules": {
+   "merged_approved": 367,
+   "repositories": 173,
+   "stale": 36,
+   "share": 0.09809,
+   "ci95": [
+    0.05575,
+    0.15715
+   ],
+   "mean_of_repository_shares": 0.13834,
+   "largest_repository_share_of_rows": 0.20436
+  },
+  "opencode": {
+   "merged_approved": 1,
+   "repositories": 1,
+   "stale": 0,
+   "share": 0.0,
+   "ci95": null,
+   "mean_of_repository_shares": 0.0,
+   "largest_repository_share_of_rows": 1.0
+  }
+ },
+ "causes": {
+  "untraced": 18783,
+  "base_merge": 4544,
+  "rebase_same_commits": 2415,
+  "new_commits": 25362
+ },
+ "causes_by_group": {
+  "person": {
+   "untraced": 14780,
+   "base_merge": 3536,
+   "rebase_same_commits": 1528,
+   "new_commits": 20286
+  },
+  "agent": {
+   "untraced": 406,
+   "base_merge": 213,
+   "rebase_same_commits": 24,
+   "new_commits": 638
+  },
+  "bot": {
+   "untraced": 3597,
+   "base_merge": 795,
+   "rebase_same_commits": 863,
+   "new_commits": 4438
+  }
+ },
+ "already_stale_when_given": 1350,
+ "some_earlier_approval_matches": 186,
+ "missing_hours": 0,
+ "source": "gharchive"
+}

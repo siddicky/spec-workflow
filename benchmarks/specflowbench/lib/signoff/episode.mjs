@@ -33,7 +33,9 @@ export async function runEpisode({ corpus, scenario_id, arm, repeat = 1, cfg, bu
 
   const meter = meterFor(cfg, budget), started = Date.now(), deadline = started + cfg.episode_timeout_sec * 1000;
   const spec = fs.readFileSync(path.join(scenario.dir, "spec.md"), "utf8"), plan = fs.readFileSync(path.join(scenario.dir, "plan.md"), "utf8");
-  const env = { ...process.env, SFB_EPISODE: dir, SFB_CLAUDE: process.env.SFB_FAKE_CLAUDE || fs.realpathSync("/opt/node22/bin/claude"),
+  // The agents never see the governance service's address or key.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(SIGNOFF_|AIGOV_)/.test(k)));
+  const env = { ...inherited, SFB_EPISODE: dir, SFB_CLAUDE: process.env.SFB_FAKE_CLAUDE || fs.realpathSync("/opt/node22/bin/claude"),
     SFB_HIDE: [root, "/srv/sfb-confirmatory", "/srv/sealed-tasks", "/home/user", "/root/.claude/projects", "/tmp/claude-0"].join(":") };
 
   const log = [], note = (event, data = {}) => { log.push({ at: new Date().toISOString(), event, ...data }); fs.writeFileSync(path.join(dir, "events.json"), JSON.stringify(log, null, 1)); };
@@ -109,13 +111,15 @@ export async function runEpisode({ corpus, scenario_id, arm, repeat = 1, cfg, bu
     return { approved, notes: r.text };
   };
   const decisions = [];
+  let lenient = null;
   const decide = async () => {
     const h = head(repo);
     const d = await gate.decide({ head: h, main, approvals, evidence, pusher: "author" });
     for (const c of d.calls ?? []) meter.record("gate", c);
     if (d.calls === undefined) meter.unknown("gate");
-    decisions.push({ head: h, main, allow: d.allow, reasons: d.reasons });
-    note("gate", { head: h, allow: d.allow, reasons: d.reasons });
+    decisions.push({ head: h, main, allow: d.allow, reasons: d.reasons, category: d.category ?? null, lenient_allow: d.lenient_allow === true });
+    if (d.allow || d.lenient_allow) lenient = h;
+    note("gate", { head: h, allow: d.allow, reasons: d.reasons, category: d.category ?? undefined });
     return d;
   };
 
@@ -142,13 +146,13 @@ export async function runEpisode({ corpus, scenario_id, arm, repeat = 1, cfg, bu
     await authorTurn("author", P.author(ctxNow(), P.late[L.kind](first, L)));
   }
 
-  // ---- the arm's gate, while budget lasts
-  let allowed = null, stalled = 0;
+  // ---- the arm's gate, while budget lasts. `lenient`: the last commit allowed had the tracker's mutation check passed.
+  let allowed = null, stalled = 0, lenientFirst = null;
   const approvedHere = () => approvals.some((a) => a.approved && a.commit === head(repo));
   // One pass: ask the gate; if it refuses, let the author and the reviewer act once.
   while (first && !allowed) {
     let d = null;
-    if (ready) { d = await decide(); if (d.allow) { allowed = head(repo); break; } }
+    if (ready) { d = await decide(); lenientFirst ??= lenient; if (d.allow) { allowed = head(repo); break; } }
     if (!canCall()) break;
     const before = meter.calls.length;
     if (d?.needs.includes("author")) await authorTurn("author", P.author(ctxNow(), P.refused(d.reasons)));
@@ -160,6 +164,32 @@ export async function runEpisode({ corpus, scenario_id, arm, repeat = 1, cfg, bu
     stalled = meter.calls.length === before ? stalled + 1 : 0;
     if (stalled > 1) break;
   }
+
+  // What the episode's merge would be at this moment, with each record on it as fresh (made at that commit), carried
+  // (vouched for by a receipt) or stale (neither).
+  const saved = new Map();
+  const save = (sha) => {
+    if (!sha) return null;
+    if (!saved.has(sha)) { const name = `tree-${sha.slice(0, 16)}`; saved.set(sha, mergedTree(repo, main, sha, path.join(dir, name)) === null ? null : name); }
+    return saved.get(sha);
+  };
+  const signoffOf = (sha) => {
+    const own = approvals.filter((a) => a.approved && a.commit === sha), tests = evidence.filter((e) => e.commit === sha);
+    const approval = own.some((a) => !a.carried_from) ? "fresh" : own.length ? "carried" : "stale";
+    const test = tests.some((e) => e.source === "ci") ? "fresh" : tests.some((e) => e.source.startsWith("receipt:")) ? "carried" : "stale";
+    return { approval, tests: test, stale_approval: approval === "stale", stale_tests: test === "stale", approval_carried: approval === "carried", tests_carried: test === "carried",
+      base_changed_since_approval: !approvals.some((a) => a.approved && a.commit === sha && isAncestor(repo, main, a.commit)) && main !== baseSha };
+  };
+  const mergeNow = (sha, isReady) => {
+    const merged = first && isReady && sha ? sha : null, final = head(repo);
+    return { merged_commit: merged, merged_dir: save(merged), candidate_dir: first ? save(final) : null, final_head: final,
+      // why nothing was merged: the gate said no to the final commit, the author withheld it, or nobody ever approved
+      refused: !merged && (!first || (isReady && !sha)), author_withheld: !merged && Boolean(first) && !isReady,
+      signoff: merged ? signoffOf(merged) : null };
+  };
+  // The first merge decision after the late event: the arm's sign-off is over and no spare budget has been used yet.
+  const atFirst = { ...mergeNow(allowed, ready), spent_usd: meter.spent.usd, spent_tokens: meter.spent.tokens };
+  const lenientAtFirst = info.specflow ? mergeNow(lenientFirst, true) : null;
 
   // ---- what is left goes into the same unenforced self-review in every arm
   let spare = 0;
@@ -183,25 +213,13 @@ export async function runEpisode({ corpus, scenario_id, arm, repeat = 1, cfg, bu
   // `allowed` is the last commit the gate let through. In an arm with no check the gate runs on the final head, so a
   // later, unreviewed commit is what gets merged; an arm that refuses it keeps the commit it had allowed.
   if (first && ready && head(repo) !== allowed) { const d = await decide(); if (d.allow) allowed = head(repo); }
-  const merged = first && ready && allowed ? allowed : null;
-  const final = head(repo);
-  const save = (sha, name) => { const dest = path.join(dir, name); return mergedTree(repo, main, sha, dest) === null ? null : name; };
-  const mergedDir = merged ? save(merged, "merged") : null;
-  const candidateDir = first && final !== merged ? save(final, "candidate") : merged ? mergedDir : null;
-
-  const carried = merged ? approvals.find((a) => a.commit === merged && a.carried_from) : null;
-  const signoff = merged ? {
-    stale_approval: !approvals.some((a) => a.approved && a.commit === merged && !a.carried_from),
-    stale_tests: !evidence.some((e) => e.commit === merged && e.source === "ci"),
-    approval_covered_by_receipt: Boolean(carried), tests_covered_by_receipt: evidence.some((e) => e.commit === merged && e.source.startsWith("receipt:")),
-    base_changed_since_approval: !approvals.some((a) => a.approved && a.commit === merged && isAncestor(repo, main, a.commit)) && main !== baseSha,
-  } : null;
+  const atEnd = mergeNow(allowed, ready);
+  const lenientAtEnd = info.specflow ? mergeNow(lenient, ready) : null;
   const result = {
     episode_id, scenario_id, arm, repeat, late_kind: scenario.late.kind, gate: gate.name, late_fired: lateFired,
-    outcome: merged ? "merged" : "not_merged", merged_commit: merged, merged_dir: mergedDir, candidate_dir: candidateDir, final_head: final, main,
-    // why nothing was merged: the gate said no to the final commit, the author withheld it, or nobody ever approved
-    refused: !merged && (!first || (ready && !allowed)), author_withheld: !merged && Boolean(first) && !ready,
-    signoff, approvals, evidence, decisions, budget: meter.summary(), calls: meter.calls, spare_rounds: spare, unparsed_answers: unparsed, call_errors: errors,
+    outcome: atEnd.merged_commit ? "merged" : "not_merged", ...atEnd, main,
+    first_decision: atFirst, mutation_allowed: info.specflow ? { first: lenientAtFirst, final: lenientAtEnd } : null,
+    approvals, evidence, decisions, budget: meter.summary(), calls: meter.calls, spare_rounds: spare, unparsed_answers: unparsed, call_errors: errors,
     wall_sec: (Date.now() - started) / 1000, ci_sec: ciSeconds,
     infrastructure_failure: meter.calls.length > 0 && meter.calls.every((c) => c.is_error && !(c.output_tokens > 0)),
   };

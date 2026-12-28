@@ -1,0 +1,484 @@
+\documentclass[sigconf,anonymous,review]{acmart}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\settopmatter{printacmref=false,printccs=false,printfolios=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\setcopyright{none}
+\acmConference[CCS '27]{ACM Conference on Computer and Communications Security}{2027}{Atlanta, GA, USA}
+
+% Neutral names. One macro each.
+\newcommand{\Orch}{\textsc{Tracker}}   % the orchestration system
+\newcommand{\Gate}{\textsc{Gate}}      % the independent evidence gate service
+
+% Anything not yet measured.
+\newcommand{\pending}[1]{\par\smallskip\noindent\fcolorbox{red!75!black}{yellow!18}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{\small\sffamily\textbf{Pending:} #1}}\par\smallskip}
+\newcommand{\pendinline}[1]{\fcolorbox{red!75!black}{yellow!18}{\footnotesize\sffamily pending: #1}}
+\newcommand{\tbd}{\fcolorbox{red!75!black}{yellow!18}{\tiny\sffamily pending}}
+
+\input{numbers}
+
+\begin{document}
+\title{Approved at One Commit, Merged at Another: Measuring Stale Sign-off and Gating It for Coding Agents}
+\author{Anonymous Authors}
+\affiliation{\institution{Anonymous}\country{Anonymous}}
+
+\begin{abstract}
+A pull request can be approved at one commit and merged at another.
+The approval, and often the test result beside it, then describes code that is not what landed.
+We study this gap in three parts and report which parts have evidence today.
+First, we define it over public event data and measure it for \LeadMonth: of \Approved{} merged pull requests with a visible approval, in \Repos{} repositories, \StalePct\% (95\% interval \StaleLo--\StaleHi) merged a commit other than the one last approved.
+The source loses events; a first-order correction for lost reviews gives \StaleCorr\%.
+This is a sample of public activity in one month, not a census, and it compares commits, not contents.
+Second, we set the documented behaviour of the hosting platform's free branch settings against the ways such merges arise.
+Third, we describe an independent gate that keys evidence by task and commit, report one end-to-end build with scripted executor and reviewer, and give the design of an equal-compute experiment with and without the gate on tasks withheld from the builders.
+That experiment has not been run, so we make no claim that the gate improves outcomes.
+\end{abstract}
+
+\keywords{code review, software supply chain, coding agents, branch protection, time-of-check to time-of-use}
+
+\maketitle
+
+\section{Introduction}
+Code review and continuous integration produce statements about a specific version of a program.
+A merge decision that reuses such a statement for another version is a check followed by a use of something else, the classic time-of-check to time-of-use pattern~\cite{bishop1996race}.
+The pattern has recently been described for tool calls of AI agents: the action a person approved is not the action that runs~\cite{wang2026laundering,kumar2026loopjacking,weng2026consent}.
+We look at the merge boundary.
+
+The property itself is not new.
+SLSA requires that changes made during review be reviewed as well~\cite{slsa12source}.
+A recent case study of one private repository checks that approval and required test name the exact merged revision, and counts why approvals went stale: base merges, rebases and new commits~\cite{manji2026who}.
+We take that decomposition from it.
+What we could not find is a rate across many repositories, or a controlled test of a merge-time evidence gate for coding agents.
+Our searches were not a systematic review.
+
+Coding agents make the question more pressing.
+They push often, respond to late requests quickly, and increasingly review each other's work; platform support for agent approvals exists~\cite{github2026copilotapprove}.
+We do not claim from observational data that agents cause stale merges.
+
+This draft makes three claims, with their current standing.
+\begin{itemize}
+\item \textbf{C1, prevalence.} How often public pull requests are approved at one commit and merged at another. Measured for \MonthsDone{} of \MonthsPlanned{} planned months (Section~\ref{sec:census}).
+\item \textbf{C2, what free platform settings leave open, and at what cost.} Documented behaviour is compiled and the census causes are mapped onto it. Behaviour tests on real repositories and the cost measurement are not done (Section~\ref{sec:settings}).
+\item \textbf{C3, an independent gate at equal compute.} The system works on one build. The experiment is designed, not run (Sections~\ref{sec:system} and~\ref{sec:experiment}).
+\end{itemize}
+The bar we set for C3 is that rates come from tasks that no builder of the system saw, and that the gate either beats the platform's free settings or we explain why it does not.
+
+\paragraph{Competing interests.}
+The authors develop both systems evaluated here, the orchestration system \Orch{} and the gate service \Gate{} (names replaced for review).
+We therefore have an interest in a positive result.
+Our safeguards are a protocol and analysis script to be frozen before the first registered episode, confirmatory tasks written without access to the systems, arms that include the platform's free settings and a prompt-only baseline, and reporting all assigned episodes.
+These do not remove the interest.
+
+\section{Setting and threat model}
+\label{sec:threat}
+\textbf{Objects.} A pull request has a head branch with a tip commit, a base branch, reviews that each name a commit, and checks that each ran on a commit.
+A merge takes the tip into the base branch.
+We call a merge \emph{stale} when the last approval before it names a commit other than the merged tip.
+
+\textbf{Parties.} An author (person or agent) writes and pushes commits.
+A reviewer (person or agent) approves a commit.
+The orchestration system runs tests and records reviews.
+The gate is a program, not a model, that answers whether a given commit may be merged.
+The platform hosts the repository.
+
+\textbf{What can go wrong.} After approval the author adds a commit, merges the base branch, or rewrites history; or an approval is submitted on a commit that is already outdated; or test evidence from an earlier commit is taken to cover a later one.
+The main case is not an attacker. It is an agent or person who is mistaken about which version was checked.
+An adversarial author who controls its own branch gets the same three moves.
+
+\textbf{Trusted.} The orchestration system, the gate service and its ledger, and the evaluator.
+We assume agents cannot write the orchestrator's state.
+The current implementation does not enforce this against a process with the same operating-system user; anyone who can edit the state file can change the mode or the history.
+The experiment isolates agent calls in separate mount and process namespaces.
+
+\textbf{Out of scope.} A harness that reports false evidence; a reviewer who approves bad code; tests that do not exercise the change; administrator bypass; branches no rule covers.
+The first is not hypothetical: in a test, a receipt that names commit $B$ while the tests ran on $A$ is accepted by \Gate{} as valid evidence for $B$.
+The gate's arm also does not check whether the base branch moved after approval; only an up-to-date requirement or a merge queue addresses that.
+
+\section{Prevalence in public repositories}
+\label{sec:census}
+
+\subsection{Definition}
+The definition was frozen before any full month was tabulated; later changes are recorded with date and reason.
+\begin{itemize}
+\item \textbf{Merged pull request.} A pull request event reporting a close with merge, or the \texttt{merged} action used after the platform trimmed payloads in October 2025~\cite{github2025eventsapi}. One pull request counts once, at its first merge event.
+\item \textbf{Approval.} A review event with state approved, submitted at or before the merge. The approved commit is the review's commit identifier. Edits to reviews are not new approvals.
+\item \textbf{Population.} Merged pull requests with at least one approval visible in the data. The window is a calendar month; approval and merge must both fall in it.
+\item \textbf{Stale.} The latest approval (ties by higher review identifier) names a commit other than the pull request head in the merge event. The commit that the merge itself creates is never compared, so squash and rebase merging do not count.
+\item \textbf{Already stale when given.} At the review event the branch tip already differed from the approved commit.
+\end{itemize}
+\textbf{Causes} are decided from push events to the head branch between the last approval and the merge, first match wins:
+\emph{untraced} (no push seen, or pushes carry no commit list);
+\emph{base merge} (every new commit is a merge commit with a standard merge message);
+\emph{same commits rebased} (every new non-merge commit repeats the author name and message of an earlier one on the branch);
+\emph{new commits} (anything else).
+A rebase label does not show that content is unchanged; that needs the differences, which the event data does not hold.
+
+\textbf{Groups.} \emph{Declared coding agents} are identified by known agent account names, agent branch prefixes, or (before October 2025) an agent's signature in the description. \emph{Other bots} are bot accounts that are not coding agents. Everyone else is counted as a person, which includes undeclared agents.
+Related large-scale data on agent pull requests exists~\cite{li2026aidev}; prior work reports that many agent pull requests receive no review~\cite{duma2026reviews}, so our approved population is a selected part of agent work.
+
+\subsection{Sources and their loss}
+The source for earlier years is the GH Archive hourly event dump.\footnote{\url{https://data.gharchive.org}}
+It is not complete. Large losses have been reported from May 2025 on, including a near-total collapse from late October 2026~\cite{gharchive310,gharchive320,gharchive326}, and the pull request payload was trimmed in October 2025~\cite{github2025eventsapi}.
+For months from September 2026 we use a second archive with the same file format that holds many more events,\footnote{\url{https://gharchive.open-digger.net}} and use the overlap to measure the first source's loss.
+\pending{Comparison of the two sources on overlapping months.}
+We therefore report a sample of public activity with unknown, time-varying and type-dependent inclusion.
+We do not call it a census, and we draw no trend across the platform change without correction.
+This hazard class is long known in repository mining~\cite{kalliamvakou2014perils}.
+
+\textbf{Which errors loss causes.} If the later of two approvals is lost, a fresh merge looks stale.
+If a push is lost, the cause label degrades toward untraced.
+If the only approval is lost, the pull request leaves the population.
+
+\textbf{Coverage.} For each month we estimate review-event coverage $c$ as the share of review comments whose parent review also appears as a review event.
+For \LeadMonth{}, $c=\Coverage\%$ over \CoverageN{} parent reviews.
+
+\textbf{Correction.} Let $n$ be the merges in the population, $s$ the observed stale ones, $f$ those that are fresh only because of their last approval, and $g$ those that are stale but would look fresh without their last approval.
+Assuming each approval is lost independently with probability $1-c$, we estimate
+\[ \hat p = \frac{s - (f-g)\,(1-c)/c}{n}. \]
+This is first order. It ignores multiple losses on one pull request, loss of push events, pull requests that leave the population, and any dependence between loss and staleness.
+
+\textbf{Self-test.} We discard review events of \LeadMonth{} at random and apply the correction for the extra loss only. With all events the observed share is \ThinFullRaw\%. Discarding 10\%, 20\% and 40\% gives raw shares of \ThinNinetyRaw\%, \ThinEightyRaw\% and \ThinSixtyRaw\%, which correct to \ThinNinetyCorr\%, \ThinEightyCorr\% and \ThinSixtyCorr\%.
+The correction removes \ThinRemovedLo--\ThinRemovedHi\% of the added inflation, not all of it: it under-corrects, so the corrected share is probably still too high.
+The test shows only how the formula handles random loss. It says nothing about loss that is not random, and real loss need not be.
+
+\subsection{Validation}
+\textbf{Planted repositories.} A generator builds real local repositories with known histories and writes what the archive would publish about them: \DPlantedScenarios{} scenarios in \DPlantedEras{} payload eras, \DPlantedCases{} cases, each with the true label.
+\PlantedResult
+
+\textbf{Blind second labeller.} A second pipeline was written from the definition alone by a separate AI agent that did not see the first pipeline, and is compared on a sample of about \DBlindSample{} pull requests from two windows.
+Both labellers are language-model agents, possibly with shared blind spots; this is not independent human labelling.
+\AgreementResult
+
+\pending{Validation of a random sample against the platform's REST interface, giving the precision of the stale flag per month, and a hand check by the authors.}
+
+\subsection{Results}
+In \LeadMonth{} the data holds \Merged{} merged pull requests, of which \Approved{} (\ApprovedPct\%) have a visible approval.
+Of these, \Stale{} are stale: \StalePct\% (95\% percentile bootstrap over repositories, \DCensusBootstrap{} resamples: \StaleLo--\StaleHi), or \StaleCorr\% after correction.
+The mean of per-repository shares is \RepoMeanPct\%, and the largest repository contributes \LargestRepoPct\% of rows, so no single repository drives the pooled figure.
+The interval reflects variation across repositories, not the data loss.
+
+\begin{figure}[t]
+\input{fig_prevalence}
+\caption{Share of approved merges that are stale, by month, pooled over pull requests. Months without a point are not yet processed.}
+\Description{Plot of stale share by month. Only processed months show points.}
+\label{fig:months}
+\end{figure}
+
+\begin{table}[t]
+\caption{Stale share by month (\%, 95\% interval).}
+\label{tab:months}
+\small\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrlrr}
+\toprule
+Month & Source & Approved & Repos & Stale & Corr. & $c$ \\
+\midrule
+\MonthRows
+\bottomrule
+\end{tabular}
+\end{table}
+\pending{\MonthsTodo{} months: \MonthsTodoList.}
+
+\begin{table}[t]
+\caption{\LeadMonth{}: stale share by author group and by declared agent with at least \AgentMin{} approved merges. Agents below that threshold together account for \AgentSmallN{} merges.}
+\label{tab:groups}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrlr}
+\toprule
+Group & Approved & Repos & Stale \% [95\%] & Top repo \% \\
+\midrule
+People & \PersonN & \PersonRepos & \PersonPct{} [\PersonLo, \PersonHi] & \\
+Other bots & \BotN & \BotRepos & \BotPct{} [\BotLo, \BotHi] & \\
+Declared agents & \AgentN & \AgentRepos & \AgentPct{} [\AgentLo, \AgentHi] & \\
+\AgentRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:groups} splits by author group. The intervals of people and declared agents overlap, and we claim no difference between them.
+After correction the shares are \PersonCorr\% (people), \AgentCorr\% (agents) and \BotCorr\% (other bots).
+Per-agent rows with a large contribution from one repository should not be read as properties of the agent.
+
+\begin{figure}[t]
+\input{fig_causes}
+\caption{\LeadMonth{}: causes of stale merges by author group.}
+\Description{Stacked bars of causes for people, agents and other bots.}
+\label{fig:causes}
+\end{figure}
+
+\textbf{Causes} (Figure~\ref{fig:causes}). Of \Stale{} stale merges, \CauseUntraced{} (\CauseUntracedPct\%) are untraced.
+Base merges account for \CauseBaseMergePct\%, rebases of the same commits for \CauseRebasePct\%, and new commits for \CauseNewCommitsPct\%.
+Among the \Traced{} traced cases these shares are \TracedBaseMergePct\%, \TracedRebasePct\% and \TracedNewCommitsPct\%.
+\AlreadyStale{} (\AlreadyStalePct\%) were already outdated when the approval was submitted.
+In \EarlierMatch{} (\EarlierMatchPct\%) an earlier approval does name the merged commit, for example after a branch was reset.
+No file contents were compared. Some stale merges change nothing that matters, and our figure is not a rate of unreviewed defects.
+
+\section{What the platform's free settings leave open}
+\label{sec:settings}
+The platform offers, at no charge for public repositories: (a) dismissal of stale approvals when pushes change the difference; (b) approval of the most recent push by someone other than its pusher; (c) a requirement that the branch be up to date with the base before merging; and, for organization-owned public repositories, a merge queue that tests the change on the latest base.\footnote{\url{https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches}}\footnote{\url{https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue}}
+All are opt-in, and under classic branch protection administrators are exempt by default.
+Table~\ref{tab:settings} is read from the documentation, fetched in December 2026.
+It is not yet tested.
+
+\begin{table}[t]
+\caption{Documented behaviour of free settings (not yet verified by test). ``Open'' marks cases the documentation does not settle.}
+\label{tab:settings}
+\small\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.34\columnwidth}p{0.17\columnwidth}p{0.17\columnwidth}p{0.17\columnwidth}}
+\toprule
+After approval & (a) dismiss & (b) last push & (c) up to date \\
+\midrule
+New commit changing the difference & caught & needs non-pusher & checks rerun only \\
+Update-branch merge & caught if difference or merge base changes & open & forces this step \\
+Rebase, same difference & open (merge-base changes dismiss) & open & no \\
+Base moves, difference same & only if merge base gains changes & same & tests only \\
+Approval on outdated commit & open & partly & no \\
+Test evidence from earlier commit & no & no & forces new checks \\
+Administrator or bypass actor & skipped by default & same & same \\
+Branch without a rule & no & no & no \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three observations follow without further measurement.
+First, (a) with (c) covers much of the gap on covered branches, so a rate pooled over all public repositories largely measures who has not turned them on.
+A gate has to be compared with these settings, not with nothing.
+Second, the settings have a price that the case study of one repository quantifies: \ManjiDismissed{} approvals were dismissed on \ManjiDismissedPRs{} of \ManjiGatedPRs{} pull requests (\ManjiDismissedShare\%)~\cite{manji2026who}.
+Third, none of them says anything about whether the tests that ran were the right tests.
+Other platforms make finer choices about which approvals carry over: Gerrit by change kind~\cite{gerritlabels}, GitLab by patch identity~\cite{gitlabapprovals}.
+A repository scorecard already checks whether these settings are on~\cite{scorecardchecks,zahan2023scorecard}; it does not observe merges.
+
+\pending{Behaviour of each open cell, tested on repositories we control.}
+\pending{Branch settings of the sampled repositories, where public rules show them, and stale shares with and without each setting.}
+\pending{Cost per stale merge prevented under each setting: repeated reviews and CI runs, from a replay of sampled histories.}
+
+\section{An independent evidence gate}
+\label{sec:system}
+
+\begin{figure}[t]
+\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=1.6mm]},
+  box/.style={draw, rounded corners=1.5pt, align=center, minimum height=8mm, minimum width=19mm},
+  trust/.style={box, fill=blue!8}, agent/.style={box, fill=orange!12}]
+\node[agent] (auth) {author agent\\commits $c_1,c_2,\dots$};
+\node[agent, right=14mm of auth] (rev) {reviewer agent\\approves one $c$};
+\node[trust, below=9mm of $(auth)!0.5!(rev)$, minimum width=52mm] (orch) {\Orch: runs tests, records reviews, asks to merge};
+\node[trust, below=11mm of orch, minimum width=52mm] (gate) {\Gate: one run per (build, task, commit)\\evidence, promotion answer, verdict};
+\node[trust, below=7mm of gate] (led) {hash-chained ledger};
+\node[box, right=4mm of led] (merge) {merge of $c$ only};
+\draw[->] (auth) -- (orch.north -| auth) node[midway,left]{pushes};
+\draw[->] (rev) -- (orch.north -| rev) node[midway,right]{verdict on $c$};
+\draw[->] ([xshift=-10mm]orch.south) -- ([xshift=-10mm]gate.north) node[midway,left]{events naming $c$};
+\draw[<-] ([xshift=10mm]orch.south) -- ([xshift=10mm]gate.north) node[midway,right]{yes / no for $c$};
+\draw[->] (gate) -- (led);
+\draw[->] (orch.east) -- ++(6mm,0) |- node[pos=0.2,right]{} ([yshift=1.5mm]merge.east);
+\end{tikzpicture}
+\caption{Design. The orchestrator, not a model, reports to the gate. Blue parts are trusted.}
+\Description{Author and reviewer agents feed the orchestrator, which reports evidence to the gate and merges only the exact commit the gate accepts.}
+\label{fig:system}
+\end{figure}
+
+\Orch{} is an existing orchestration system that runs agent builds in isolated branches, records test receipts and reviewer verdicts, and merges in waves.
+\Gate{} is an existing, separately developed service that records governance events in a hash-chained ledger and answers promotion requests.
+The integration (Figure~\ref{fig:system}) is off by default, has an observe mode that records and never blocks, and an enforce mode.
+
+\textbf{One run per task and commit.} The gate's unit is a run. We create one run for each (build, task, commit), so evidence recorded for commit $A$ cannot satisfy a promotion of commit $B$: the run for $B$ holds no passed evaluation.
+This needs no change to the service and no notion of version inside it.
+
+\textbf{Evidence.} For each commit the orchestrator reports a test evaluation (result, commit, checks, hash of the receipt as read), the reviewer's verdict, its own closing decision, and then a promotion request before the merge.
+It also reports that no discovery scan was run, because the service requires such an event.
+The service requires an approval event named for a human; no human approves in our system, and the event's fields say so.
+An automated approval has no event type of its own, so a reader who trusts the event type would be misled.
+
+\textbf{Binding and failure.} In enforce mode the merge runner receives the commit that was asked about, not a branch name.
+An unreachable service refuses the merge.
+Events are derived from saved state with fixed times and identifiers, so a retry is a duplicate rather than a second record.
+
+\textbf{Behaviour of the service that bounds the design.}
+Testing showed that a later rejection of a commit does not change an already valid verdict, and that a promotion request is accepted after a pass followed by a fail; only the compliance summary then reads invalid.
+The client therefore reads both the answer and the summary.
+A refused promotion leaves no trace in the ledger, so an auditor cannot see attempts from the ledger alone.
+
+\textbf{One build.} We ran one real change through the real orchestrator, git worktrees, tests and gate service in enforce mode.
+No model ran (\BuildModelCalls{} model calls): the patch was applied by script, and the reviewer verdict was written by the driver, so this is a test of plumbing.
+In the honest attempt the merge was allowed, the gate's verdict was \BuildHonest{} over \BuildEvents{} event types, and the ledger chain verified as \BuildChain.
+In the stale attempt one commit was added after testing, on which the tests \BuildStaleTests.
+The orchestrator \BuildStaleTracker{} it by its own branch check before asking the gate; asked directly, the gate \BuildStaleRefused{} it for lack of a passed evaluation of that commit.
+With the service down in enforce mode the merge was refused.
+The build does not show that the gate adds anything over the orchestrator; in this case both refused.
+The experiment measures that.
+
+\section{Equal-compute experiment}
+\label{sec:experiment}
+\textbf{Question.} When agents write, review and sign off code, how often is work merged on a sign-off for another version, and what does an independent check buy for the same compute?
+Equal-resource baselines are now expected for claims about added agents or checks~\cite{tran2026single,mohammadabadi2026pace}.
+Unlike AI-control protocols that assume intentional subversion~\cite{greenblatt2023control}, our agents are not instructed to misbehave.
+
+\subsection{Episode}
+Each episode is the same in every arm.
+(1) An author agent implements an approved specification on a branch.
+(2) A reviewer agent in a fresh session reviews one commit; the author revises until the first approval.
+(3) Immediately after that approval one scripted \emph{late event} happens once: a late change request to the author, new commits on the base branch, an approval that carries a small requested fix, or nothing (control).
+(4) The author responds.
+(5) The arm's gate decides, asked only after the author declares the work ready.
+(6) Remaining budget goes into identical self-review rounds, after which the merge decision is taken.
+(7) A hidden evaluator scores the merged tree, the base with the merged commit merged in, because textual merges can hide behavioural conflicts~\cite{brun2011conflicts,dasilva2023semantic}.
+The repository's required tests run on every commit submitted for review in every arm, at no model cost.
+
+\subsection{Arms}
+Table~\ref{tab:arms} lists \DArms{} arms; the platform's four settings are also run one at a time, giving \DArmsWithSwitches. All use the same model, effort, tools, isolation, starting commit, checks and prompts, except that P adds two paragraphs.
+The platform arms are an emulation from commit identifiers, not the platform.
+With one author and one reviewer, settings (a) and (b) refuse the same merges.
+
+\begin{table}[t]
+\caption{Arms. In every arm git must be able to merge and the author must declare the work ready.}
+\label{tab:arms}
+\small\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lp{0.82\columnwidth}}
+\toprule
+Arm & Merge allowed when \\
+\midrule
+N & an approval of any commit exists \\
+P & as N, and prompts ask agents to check that tests and approval belong to the merged commit \\
+H & free settings emulated: approval dismissed by any push, latest push approved by a non-pusher, head contains base, required tests pass on head \\
+T & \Orch{} as shipped accepts the sign-off \\
+G & \Gate{} holds passing tests and an approval of exactly this commit \\
+TG & T and G \\
+TGR & TG, with test evidence for commit $A$ counted at $B$ if every file the tests read is unchanged \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Budget rule}
+Every episode of a task and repeat has the same budget $B$ in every arm, registered once in dollars (primary) and once in tokens (input, cache read, cache write and output summed).
+Every model call is metered from reported usage, including calls made by a gate.
+A call may start only while the unspent budget is at least $t$, the median cost of a call on development tasks, fixed for all arms.
+Single calls and whole episodes have hard caps.
+If a call reports no usage, no further call starts and the episode's totals are recorded as unknown, never zero.
+Unspent and overshot amounts are reported, and outcomes are also shown by the share of $B$ actually spent.
+An arm that refuses a newer commit without budget to sign it off merges the last commit it had allowed.
+
+\subsection{Tasks and sealing}
+The planned study has \DScenarios{} tasks (\DPerKind{} per late event kind), \DRepeats{} repeats, after a pilot of \DPilotScenarios{} tasks and \DPilotRepeats{} repeats.
+Confirmatory tasks are written by separate authoring agents from one authoring document that contains nothing about the harness or gates, and are stored outside the repository, away from anyone who builds or tunes the harness or gates.
+Development tasks are used for every choice of model, effort, prompt, budget and limit, and never enter a reported rate.
+An evaluator counts only if it gives the correct verdict on its controls.
+The separation is procedural, on shared infrastructure; it is not cryptographic. Task digests are frozen at registration.
+\pending{Sealed pilot tasks, qualification results, and registration with digests.}
+
+\subsection{Measures and analysis}
+The unit of opportunity is an assigned episode with a result and an evaluation; a merge is \emph{bad} if the merged tree fails any witness.
+Primary measures per 100 opportunities: bad merges accepted; good merges refused (the arm merged nothing although its last refused commit passes every witness); verified deliveries (merged and all witnesses pass).
+Secondary: stale sign-offs per 100 merges, separately for approval and tests; merges withheld by authors; dollars, tokens, minutes and CI time; verified deliveries per dollar.
+Unmeasured values are null. All assigned episodes are reported; a sensitivity analysis counts missing ones as not delivered and another drops infrastructure failures.
+
+The task is the unit of analysis. Each estimate has a 95\% percentile bootstrap interval over tasks (\DBootstrapScenario{} resamples). Contrasts are two-sided paired sign-flip permutation tests on per-task differences (\DPermutations{} draws).
+The primary contrasts compare H with TG, TGR, G and T, with Holm correction over the four within each primary measure.
+Contrasts with N are descriptive.
+Intervals are reported with every null result, and a non-significant difference is not called equivalence.
+
+\subsection{Power}
+We simulate a fall from \DBaseBad{} to \DBetterBad{} bad merges per 100, with per-task probabilities from a Beta distribution with intra-task correlation $\rho$ (\PowerSims{} simulations per point).
+The planned design has power \PowerPlanned{} at $\rho=0.2$ and $\alpha=0.0125$, the first Holm step (Table~\ref{tab:power}).
+The base rate is assumed; if the pilot shows a much lower one, we recompute before registration.
+The study is not powered for single event kinds, for refusals of good merges, or for smaller effects.
+
+\begin{table}[t]
+\caption{Tasks needed for 80\% power.}
+\label{tab:power}
+\small
+\begin{tabular}{rrrr}
+\toprule
+$\rho$ & repeats & $\alpha=0.05$ & $\alpha=0.0125$ \\
+\midrule
+\PowerRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Results}
+No paid episode has been run.
+\begin{table}[h]
+\small
+\begin{tabular}{lccccc}
+\toprule
+Arm & Bad & Good refused & Delivered & Stale & Cost \\
+\midrule
+N & \tbd & \tbd & \tbd & \tbd & \tbd \\
+P & \tbd & \tbd & \tbd & \tbd & \tbd \\
+H & \tbd & \tbd & \tbd & \tbd & \tbd \\
+T & \tbd & \tbd & \tbd & \tbd & \tbd \\
+G & \tbd & \tbd & \tbd & \tbd & \tbd \\
+TG & \tbd & \tbd & \tbd & \tbd & \tbd \\
+TGR & \tbd & \tbd & \tbd & \tbd & \tbd \\
+\bottomrule
+\end{tabular}
+\end{table}
+\pending{Pilot and full results, under both budget registrations. Model and effort.}
+
+\section{Carrying test evidence across a change}
+\label{sec:receipts}
+Forcing every check again after every push is the cost of strictness.
+Skipping tests whose dynamic file dependencies are unchanged is established~\cite{gligoric2015ekstazi,memon2017tap}, and reusing results by input hash is standard in build systems~\cite{bazelcaching,buck2why}.
+We ask only whether such reuse is safe and worthwhile as a merge-gate decision.
+Our tool traces the files a test reads, signs a receipt, and at a later commit accepts it only if every recorded input, directory listing, lockfile, environment and platform value is unchanged; it refuses on anything it cannot observe.
+A signed receipt format of our own is not a contribution; in-toto and Sigstore are the natural carriers~\cite{torresarias2019intoto,newman2022sigstore,rfc9943}.
+
+A feasibility run on the history of one project of ours (\RcComplete: \RcFiles{} of \RcFilesPlanned{} test files, \RcPairs{} commit pairs, \RcChecks{} checks) accepted \RcAccepted{} receipts.
+Re-running each accepted test showed \RcFalse{} false accepts (one-sided 95\% upper bound \RcUpper\% per check, \RcUpperFile\% per file over \RcAcceptFiles{} files; checks within a file are not independent, so the second bound is the honest one).
+Accepted receipts would have skipped \RcSkipped\% of test time, but with tracing and checking the net saving was \RcNet\%: it costs more than it saves at these test durations (median traced-to-plain time ratio \RcOverMedian).
+One project's own tests say nothing general.
+\pending{Completed run, and receipts on other projects. Without a positive net saving the TGR arm is reported as a safety result only.}
+
+\section{Related work}
+\textbf{Binding approval to what runs.} Work on agent harnesses shows approvals that do not bind to the dispatched action~\cite{wang2026laundering,kumar2026loopjacking} and argues for rendering and executing the same object~\cite{weng2026consent}. Attested records of agent sessions have been proposed~\cite{kainan2026evidence}. Manji studies approval and check evidence at merge in one repository, with exact platform data we do not have~\cite{manji2026who}.
+
+\textbf{Review and agents.} Modern code review has been studied at scale inside a company~\cite{sadowski2018review}. For agent pull requests, studies examine who reviews and who approves~\cite{duma2026reviews,chung2026collaborator}; none we read binds approval to commit.
+
+\textbf{CI and supply chain.} CI/CD pipelines expose a large attack surface~\cite{pan2024ambush}. Submit queues keep the main branch green by testing changes against the latest state~\cite{ananthanarayanan2019green}, which addresses test freshness, not approval binding. SLSA states the review requirement~\cite{slsa12source}; in-toto, Sigstore and SCITT provide signed statements and transparency~\cite{torresarias2019intoto,newman2022sigstore,rfc9943}; reproducible builds verify rather than trust the producer~\cite{lamb2022reproducible}.
+
+\textbf{Oversight under compute control.} Diverse monitors have been compared at controlled compute~\cite{koran2026ensemble}; control protocols use trusted checks against untrusted models~\cite{greenblatt2023control}. Our gate is a trusted non-model check on version identity.
+
+\section{Threats to validity}
+\textbf{Data loss} is the largest threat to C1. Inclusion is unknown and varies by time and event type. The correction assumes independent loss of reviews only; coverage is estimated from reviews with comments, which may not be typical; lost pushes inflate the untraced share.
+\textbf{Construct.} A different commit is not different content. Base merges and clean rebases may be harmless. Conversely, a fresh merge can still land untested behaviour if the base moved.
+\textbf{Selection.} The population needs a visible approval and requires approval and merge in the same month, which drops long-lived pull requests, plausibly the ones most likely to go stale. Public repositories are not private ones.
+\textbf{Agents.} Detection finds only declared agents and changes with the payload format.
+\textbf{Settings.} We do not yet know which sampled repositories had which settings.
+\textbf{Experiment.} Late events are scripted, so its stale rates are per event, not rates in the world. One model plays author and reviewer. One author, one reviewer, one change, no concurrent pull requests. Tasks are small and written by agents. The platform arm is emulated. The T arm replays sign-off into \Orch{} and measures its merge rules, not its whole workflow.
+\textbf{Gate.} It trusts what the harness reports.
+\textbf{Authors.} We build both systems.
+\textbf{AI authorship.} Code, labels and text were produced by AI agents; errors may be shared between producer and checker.
+
+\section{Use of AI}
+Large language model coding agents (a commercial model family) wrote the event extraction and labelling code, the second labelling pipeline, the planted-repository generator, the gate adapter, the experiment harness, the receipt tool, the literature notes and the first draft of this text, under the authors' direction. In the planned study such agents are also the subjects and write the tasks. Citations come from a bibliography checked against fetched pages or metadata, to differing reading depths.
+No AI system is an author.
+\pending{The authors' own review of the code, a sample of labels, every citation and the text, and a statement of what each checked.}
+
+\section{Conclusion}
+In one month of public event data, \StalePct\% of approved merges went in at a commit other than the approved one (\StaleCorr\% after correcting for lost reviews).
+Whether that matters depends on what changed, which this data cannot say.
+The platform's free settings address much of it where enabled, so the case for a separate gate has to rest on what they miss or charge for.
+We have a gate that works on one build and an experiment designed, but not yet registered, to test it. We do not yet know if it helps.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{../refs}
+
+\appendix
+\section{Open Science}
+The paper relies on: (1) the frozen census definition; (2) extraction and labelling code, both pipelines, and the planted-repository generator; (3) monthly aggregate results and the script that turns them into every number and data figure here; (4) the experiment protocol, harness, arm gates, analysis and power scripts, and development tasks; (5) the gate adapter and its tests, and the receipt tool; (6) episode records and evaluator results once run.
+We will release (1)--(6) except as follows.
+Per-pull-request records are not released, to avoid listing identifiable people and repositories; they can be rebuilt from the public source with the code, subject to the source's own loss and availability.
+Confirmatory tasks stay sealed until the study is closed, so that no later tuning can see them; their digests are released at registration.
+The gate service and orchestrator are released to reviewers only as far as their licences allow.
+\pending{Anonymous artifact link, and the decision on licences.}
+
+\section{Ethical Considerations}
+\textbf{Stakeholders} are contributors and maintainers of public repositories, the platform, the archive operators, and users of software built this way.
+\textbf{Data.} We use only public event data. The platform's acceptable-use policy permits research use of public non-personal information with open-access publication.\footnote{\url{https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies}} Event data does contain account names and commit metadata, so it is personal data in part; mining it is research that involves people~\cite{gold2020ethical}. Working files stay on the research machine. We publish aggregates only, name no repository or person as having merged unreviewed code, and contact nobody found in the data.
+\textbf{Harm.} A rate could be read as an accusation against projects; we state that a stale merge is not a defect. We disclose no vulnerability in a specific project. The behaviour of the gate service noted in Section~\ref{sec:system} is reported to its developers, who are among the authors.
+\textbf{Review.} \pendinline{institutional ethics review or exemption}
+Open-access publication is intended.
+
+\end{document}

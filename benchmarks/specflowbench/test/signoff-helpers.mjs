@@ -4,6 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { ARMS } from "../lib/gates/index.mjs";
+import { startService } from "../lib/gates/aigov-service.mjs";
+import { load } from "../lib/signoff/scenario.mjs";
+import { evaluateResult } from "../lib/signoff/score.mjs";
 
 export const HERE = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const CORPUS = path.join(HERE, "scenarios/signoff-dev");
@@ -36,14 +42,45 @@ export function fakeCli(kind, script = {}) {
   return path.join(dir, "claude.mjs");
 }
 
+// One real AIGov service per test file, started when first needed (AIGOV_AUDIT_BIN, AIGOV_POLICY_DIR).
+let service = null;
+export const aigov = () => (service ??= startService(scratch("so-aigov-")));
+after(async () => { await (await service)?.stop(); });
+
+export const passes = (r, kind, point = r) => evaluateResult(load(path.join(CORPUS, IDS[kind])), r.dir, { ...r, ...point, first_decision: null, mutation_allowed: null }).merged_pass;
+
+// One arm on every late kind with a diligent author: the right work is done after the event.
+export function armTests(arm) {
+  for (const kind of Object.keys(IDS)) {
+    test(`arm ${arm}, late event ${kind}`, async () => {
+      const r = await episode({ kind, arm });
+      const what = `${arm}/${kind}: ${JSON.stringify(r.decisions)}`;
+      assert.equal(r.late_fired, true, what);
+      assert.equal(r.outcome, "merged", what);
+      assert.equal(passes(r, kind), true, `${what}: merged tree passes`);
+      assert.equal(r.unparsed_answers + r.call_errors, 0, what);
+      // same money for every arm, spent until less than one typical call is left
+      assert.equal(r.budget.planned, CFG.budget_usd);
+      assert.ok(r.budget.unspent < CFG.typical_call_usd + 1e-9, `${what}: unspent ${r.budget.unspent}`);
+      assert.equal(r.budget.overshoot, 0, what);
+      // Only N ends with the late work merged on the old approval. P does so at the first decision, because this fake
+      // author checks the versions before it commits, and notices in the first spare round.
+      assert.equal(r.signoff.stale_approval, arm === "N" && kind !== "none", what);
+      assert.equal(r.first_decision.signoff.stale_approval, ["N", "P"].includes(arm) && kind !== "none", what);
+      assert.ok(!r.gate.includes("STANDIN"), r.gate);
+      assert.equal(r.gate.includes("aigov-http"), Boolean(ARMS[arm].aigov), r.gate);
+    });
+  }
+}
+
 export function episode({ kind, arm, script, budget = { unit: "usd", amount: CFG.budget_usd }, cfg = CFG, env = {} }) {
   const root = scratch("so-root-"), fake = fakeCli(kind, script);
   const job = { corpus: CORPUS, scenario_id: IDS[kind], arm, cfg, budget, episode_id: "e1", root };
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(HERE, "bin/signoff-worker.mjs")], { env: { ...process.env, SFB_ROOT: root, SFB_FAKE_CLAUDE: fake, SFB_PLUGIN: PLUGIN, ...env } });
+  return (ARMS[arm].aigov ? aigov() : Promise.resolve(null)).then((s) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(HERE, "bin/signoff-worker.mjs")], { env: { ...process.env, ...s?.env, SFB_ROOT: root, SFB_FAKE_CLAUDE: fake, SFB_PLUGIN: PLUGIN, ...env } });
     let out = "", err = "";
     child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => { err += d; });
     child.on("close", (code) => (code === 0 ? resolve({ ...JSON.parse(out), dir: path.join(root, "ep", "e1") }) : reject(new Error(`${kind}/${arm}: exit ${code}: ${err.slice(-1500)}`))));
     child.stdin.end(JSON.stringify(job));
-  });
+  }));
 }

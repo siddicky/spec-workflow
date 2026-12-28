@@ -3,6 +3,8 @@
 // A gate is { name, decide(state) -> { allow, reasons: string[], needs: ("author"|"review")[], calls: Call[] } }.
 //   state   { head, main, approvals: [{commit, approved, by, round}], evidence: [{commit, passed, source}], pusher }
 //   needs   who can act on a refusal
+//   category, lenient_allow   (tracker only) why it refused: commit_binding, tests, mutation or other; and whether it
+//           would have allowed this head had the mutation check counted as passed
 //   calls   every model call the gate made, each {cost_usd, input_tokens, output_tokens}; [] says it made none.
 //           A gate that leaves `calls` out has unknown cost and the episode's totals become null.
 // Gates decide from commit ids and records; they never edit the author's repository.
@@ -51,6 +53,7 @@ export async function createArmGate(arm, ctx) {
       const all = [];
       for (const g of gates) { all.push(await g.decide(view)); if (g.name === "git" && !all[0].allow) break; }
       return { allow: all.every((d) => d.allow), reasons: all.flatMap((d) => d.reasons), needs: [...new Set(all.flatMap((d) => d.needs))],
+        category: all.find((d) => d.category)?.category ?? null, lenient_allow: all.every((d) => d.allow || d.lenient_allow === true),
         calls: all.every((d) => Array.isArray(d.calls)) ? all.flatMap((d) => d.calls) : undefined };
     },
   };

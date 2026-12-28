@@ -1,0 +1,4 @@
+{
+ "comment": "Figures reported by others, copied from study/paper/related-work.md (read in full there). Not our measurements.",
+ "manji2026who": {"merged": 786, "people": 3, "dismissed": 106, "dismissedPRs": 84, "gatedPRs": 332, "dismissedShare": 25.3, "setupHeld": 103, "setupTotal": 391, "enforcedHeld": 263, "enforcedTotal": 263}
+}

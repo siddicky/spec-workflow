@@ -6,12 +6,12 @@
 //     record({ repo, commit, commands }) -> receipt { commit, passed, output }   runs the tests and keeps what they read
 //     holds(receipt, { repo, commit }) -> { valid, reason }                       never runs a test
 //   }
-// SIGNOFF_RECEIPTS names a module exporting createReceipts ("cli" selects the adapter for study/receipts); without it
-// the local stand-in is used.
+// The tool is study/receipts, through receipts-cli.mjs. SIGNOFF_RECEIPTS names another module exporting createReceipts
+// (for development); `register` and `run` refuse it.
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 export async function loadReceipts(opts) {
   const which = process.env.SIGNOFF_RECEIPTS;
-  const mod = await import(!which ? "./receipts-standin.mjs" : which === "cli" ? "./receipts-cli.mjs" : pathToFileURL(which).href);
+  const mod = await import(!which || which === "cli" ? "./receipts-cli.mjs" : pathToFileURL(which).href);
   return mod.createReceipts(opts);
 }

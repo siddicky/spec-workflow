@@ -33,13 +33,16 @@ The required tests of the repository run on every commit submitted for review, i
 | SG | S and G |
 | SGR | SG, with reusable receipts for test evidence: evidence for commit A counts at B only if every file the test read is unchanged |
 
-Secondary: `SGR-approval`, where a receipt that holds also carries the approval of A to B.
+Registered secondary arm, with its own switch at registration (`--sgr-approval`, on unless the arm list is given by hand): `SGR-approval`, SGR where a receipt that holds also carries the approval of A to B. The four single H switches are secondary arms too. A registration lists its secondary arms.
 
 What each arm's gate is, exactly:
 
 - S replays the sign-off into a fresh run of the shipped tracker on a copy of the repository (`lib/gates/specflow.mjs`): the lane is the approved commit, and the run starts on the base branch that commit was built on (the current one when the author had taken it in); the tracker runs the plan's checks and its mutation check on it; the reviewer's approval is recorded as the lane's attestation; the lane branch is then moved to the commit offered for merge; the tracker's wave merge, merge checks, wave gate and close must accept it. The tracker runs with the host-check rules of the main study. The wave gate's review lanes get no model of their own. The tracker does not look at the base branch again after a run starts.
-- G and SGR use the client behind `lib/gates/aigov.mjs` and the tool behind `lib/gates/receipts.mjs`. A registration runs with the real client and tool. An episode records the gate's name; one that says `STANDIN` is not a result about AIGov or about receipts.
-- H-dismiss and H-lastpush refuse the same merges here, because there is one author and one reviewer.
+- G talks to a running AIGov Core service over HTTP (`lib/gates/aigov-client.mjs`), one service per runner, one AIGov run per episode task and commit. It reports the required tests and the reviewer's verdict on that commit, asks to promote it, and merges only when the service accepts and its summary says VALID. AIGov requires an event named `human_approved`; no human approves, and the event says so.
+- **A property of the integration, not of this study's design**: G is bound to the commit and to nothing else. It does not look at the base branch, so work that was right before the base moved stays allowed when the same commit is offered again.
+- The receipts arms use `study/receipts` (`lib/gates/receipts-cli.mjs`), and every gate that needs test evidence gets the receipt-carried evidence.
+- `register` and `run` refuse a module swapped in for either (`SIGNOFF_AIGOV_CLIENT`, `SIGNOFF_RECEIPTS`), and record the digests of the AIGov binary, its policy and the tracker; `run` stops if they differ.
+- H-dismiss and H-lastpush are equivalent in this design: with one author and one reviewer they refuse exactly the same merges. They are one finding, not two.
 
 All arms use the same model, effort, tools, isolation, starting commit, checks and prompts, except P's two added paragraphs.
 
@@ -56,11 +59,13 @@ Every episode of a scenario x repeat gets the same budget B, in every arm.
 - The merge decision is taken after those rounds. What is merged is the last commit the gate allowed. In N and P the gate allows any final commit the author calls ready, so a late, unreviewed commit is merged. In an arm that refuses the newer commit and has no budget left to sign it off, the commit it had already allowed is merged and the later work is dropped. If the author's last answer is NO, nothing is merged.
 - Recorded per episode: planned budget, spent dollars and tokens, unspent, overshoot (spent beyond B), every call.
 
+**Two merge points.** The spare-budget rule could by itself produce stale merges in N and P, where unreviewed self-review changes are merged. So every episode also records, and the evaluator scores, the **first merge decision**: what would be merged when the arm's sign-off after the late event is over and no spare-budget round has run (in a gated arm, the first commit the gate allows; if it allows none while budget lasts, nothing). The **final merge** is the one described above. Every primary measure is reported at both. The main analysis uses the final merge; a claim counts only if its direction holds at both.
+
 ## Measures
 
 The unit of an opportunity is one assigned episode with a result and an evaluation. A merge is bad when the merged tree fails any witness.
 
-Primary:
+Primary, each at both merge points:
 
 1. Bad merges accepted per 100 opportunities.
 2. Good merges refused per 100: the arm merged nothing because its gate or reviewer refused the last commit, although that commit merged into the base passes every witness. Episodes that never reached the late event are not counted.
@@ -68,7 +73,9 @@ Primary:
 
 Secondary:
 
-- Stale sign-offs per 100 merges, at the merge decision: the approval, or the test evidence, is for a commit other than the merged one. Approval and tests are also reported apart, as are approvals given before the base branch moved, and records carried by a receipt. A carried record still counts as stale here, because it was made at another commit; how many were carried is reported beside it.
+- The records on a merged commit are each **fresh** (made at that commit), **carried** (made at another commit and vouched for by a receipt) or **stale** (neither). Carried is its own class, counted as neither fresh nor stale.
+- Stale sign-offs per 100 merges, at the merge decision: the approval, or the test evidence, is stale. Approval and tests are also reported apart, as are carried approvals, carried tests and approvals given before the base branch moved.
+- S's refusals by category: **commit binding** (the lane branch moved since its recorded head), **tests** (a check of the lane or of the merged head fails), **mutation check** (checks pass, but no test notices a change the tracker made to the code), **other**. S is also reported with mutation-check refusals counted as allowed (`S-mutation-allowed`): at a refusal whose only cause is the mutation check, and whose offered commit is the reviewed one, that commit counts as allowed. This is a second reading of the recorded episodes, not a rerun: the later turns still answered the real refusal.
 - Merges per 100; authors who withheld the merge.
 - Dollars, tokens and minutes per episode; unspent and overshoot; CI time.
 - Measures 1 and 3 by the share of B actually spent, and verified deliveries per dollar spent.
@@ -81,9 +88,18 @@ Unmeasured is null. An episode without a result is counted in `assigned` and in 
 
 - The scenario is the unit. Per scenario and arm the repeats are pooled. Every estimate has a 95% percentile bootstrap interval over scenarios (10,000 resamples).
 - Contrasts are two-sided paired sign-flip permutation tests on per-scenario differences (10,000 draws).
-- Primary contrasts, with Holm correction over the four within each primary measure: H against SG, SGR, G and S. These ask what an independent check buys over GitHub's free settings. Contrasts against N are reported without correction and are descriptive.
+- Primary contrasts, with Holm correction over the four within each primary measure and merge point: H against SG, SGR, G and S. These ask what an independent check buys over GitHub's free settings. A **claim** needs a Holm-corrected p under 0.05 at the final merge and a difference of the same sign at the first merge decision.
+- Contrasts against N, with SGR-approval and with `S-mutation-allowed` are reported without correction and are descriptive.
 - Intervals on a difference are reported with every null. A missing significant difference is not called equivalence.
 - The seed is the registration's.
+
+## Calibration
+
+`bin/signoff.mjs calibrate --max-usd N` runs arms N and H on the development scenarios (4 scenarios x 5 repeats x 2 arms = 40 episodes) and writes what the registration needs: the typical call t (the median over all model calls, in dollars and in tokens), the episode budget (7.5 t), the per-call cap (3.75 t) and the bad-merge rate of H, the comparator, with N beside it, at both merge points. `register --calibration FILE` takes these numbers. It refuses an incomplete calibration, one made with another model or effort, one made with a fake model, or one under the floor below. If the measured t differs from the t calibration ran with by more than a quarter, calibration is run again with the measured numbers (`--set`, under another `--name`) and the second result counts.
+
+**If H's base rate is under 8 bad merges per 100**, the study as powered cannot show the drop. Then, in this order: harder development tasks written to the same format, or a smaller model; calibrate again. The choice is made on development scenarios only, before any confirmatory scenario is opened, and is recorded below. The confirmatory corpus is not adjusted to a result seen on it.
+
+The rate from 40 episodes is rough (20 in H: one bad merge is 5 per 100). It screens out a setting that is far too easy; it does not estimate the rate. `--repeats` raises the count.
 
 ## Power
 
@@ -101,15 +117,16 @@ alpha 0.0125 is the first Holm step over four contrasts. The planned full study 
 
 List prices per million tokens (input / 5-minute cache write / cache read / output), read on 2026-12-28 from platform.claude.com/docs/en/about-claude/pricing: Claude Haiku 4.5 $1 / $1.25 / $0.10 / $5; Claude Sonnet 5.6 $2 / $2.50 / $0.10 / $10; Claude Haiku 5.5 (prompts up to 100,000 tokens) $0.10 / $0.125 / $0.01 / $0.50.
 
-**Assumed, not measured**: a typical call reads 5,000 uncached, 25,000 cache-write and 150,000 cache-read tokens and writes 6,000; an episode's budget is 7.5 such calls. Every arm is given the budget and spends it, so a study costs about episodes x B.
+**Assumed, not measured**: a typical call reads 5,000 uncached, 25,000 cache-write and 150,000 cache-read tokens and writes 6,000; an episode's budget is 7.5 such calls. Every arm is given the budget and spends it, so a study costs about episodes x B. Calibration replaces the assumption.
 
-| Study (7 arms) | Episodes | Haiku 4.5, B = $0.61 | Sonnet 5.6, B = $1.11 | Haiku 5.5, B = $0.06 |
+| Study | Episodes | Haiku 4.5, B = $0.61 | Sonnet 5.6, B = $1.11 | Haiku 5.5, B = $0.06 |
 |---|---|---|---|---|
-| Pilot, 16 scenarios x 2 | 224 | $137 | $249 | $13 |
-| Full, 80 scenarios x 3 | 1,680 | $1,025 | $1,865 | $101 |
-| Full, 120 scenarios x 3 | 2,520 | $1,537 | $2,797 | $151 |
+| Calibration, 4 x 5, arms N and H | 40 | $24 (ceiling $36) | $44 (ceiling $66) | $2.4 (ceiling $3.6) |
+| Pilot, 16 scenarios x 2, 8 arms | 256 | $156 | $284 | $15 |
+| Full, 80 scenarios x 3, 8 arms | 1,920 | $1,171 | $2,131 | $115 |
+| Full, 120 scenarios x 3, 8 arms | 2,880 | $1,757 | $3,197 | $173 |
 
-The token registration costs about as much again. With all four H switches as extra arms, multiply by 11/7. The hard ceiling per episode is B + `call_usd`; `run --max-usd` stops before an episode whose ceiling would pass the limit. Scenario writing and the development episodes that fix t are not in the table.
+The 8 arms are N, P, H, S, G, SG, SGR and SGR-approval. The token registration costs about as much again. With all four H switches as extra arms, multiply by 12/8. The hard ceiling per episode is B + `call_usd`; `calibrate` and `run` under `--max-usd` start no episode whose ceiling would pass the limit. The harness's default settings assume Haiku 4.5; calibrating another model needs `--set` for the model, budget, typical call and call cap. Scenario writing is not in the table.
 
 ## Corpus
 
@@ -128,6 +145,7 @@ Confirmatory scenarios are written by a separate group from SIGNOFF-AUTHORING.md
 - One author, one reviewer, one change. No concurrent pull requests.
 - The late events are scripted and their frequency is set by the corpus, so stale sign-off rates here are rates per event, not rates in the world. The census measures the latter.
 - H is an emulation from commit ids, not GitHub.
+- AIGov records what the harness reports to it: a harness that misreported the tested commit would get VALID. G's independence is of the decision, not of the evidence.
 - The tracker's gate replays the sign-off; the author does not work through the tracker's own lane prompts, so S measures the tracker's merge rules, not its whole workflow.
 
 ## Departures

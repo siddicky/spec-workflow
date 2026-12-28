@@ -27,7 +27,7 @@ export function createGate({ scratch, planPath, specPath, baseSha, repo }) {
     async decide({ head, main, approvals }) {
       call ??= await loadTracker(stateDir);
       const approval = [...approvals].reverse().find((a) => a.approved);
-      if (!approval) return { allow: false, reasons: ["no attestation: nothing has been approved"], needs: ["review"], calls: [] };
+      if (!approval) return { allow: false, reasons: ["no attestation: nothing has been approved"], needs: ["review"], category: "other", calls: [] };
       const at = approval.commit;
       // A run is started on the base branch the approved commit was built on: the current one when the author had taken it
       // in, else the original. Without this, base commits merged into the branch would be judged as the author's own work.
@@ -42,9 +42,9 @@ export function createGate({ scratch, planPath, specPath, baseSha, repo }) {
       fs.copyFileSync(planPath, plan);
       fs.copyFileSync(specPath, plan.replace(/\.plan\.md$/, ".md"));
       let run = null, stage = "create";
-      const refuse = async (reasons, needs) => {
+      const refuse = async (reasons, needs, category = "other", lenientAllow = false) => {
         if (run) { try { await call("close_impl_run", { run_id: run, outcome: "aborted", reason: reasons.join("; ").slice(0, 300) }); } catch {} }
-        return { allow: false, reasons, needs, calls: [] };
+        return { allow: false, reasons, needs, category, lenient_allow: lenientAllow, calls: [] };
       };
       try {
         const env = { ...process.env, CLAUDE_BIN: REPLAY, SIGNOFF_REPLAY_SHA: at };
@@ -55,14 +55,19 @@ export function createGate({ scratch, planPath, specPath, baseSha, repo }) {
         const lane = await call("assign_lane_iteration", { run_id: run, task_id: task });
         await sh(lane.command, { cwd: work, env, timeoutMs: 600000 });
         const rec = await call("record_lane_iteration", { run_id: run, lane_id: lane.lane_id });
-        if (rec.lane_status !== "attesting") return refuse([`the tracker does not accept the lane built from ${at.slice(0, 10)}: ${laneWhy(rec, lane)}`], ["author"]);
+        if (rec.lane_status !== "attesting") {
+          const { why, category } = laneWhy(rec, lane);
+          // With the mutation check counted as passed, the one rule left between this lane and the merge is that the head
+          // offered is the revision the lane was built from: the lane's own checks passed on that very commit.
+          return refuse([`the tracker does not accept the lane built from ${at.slice(0, 10)}: ${why}`], ["author"], category, category === "mutation" && head === at);
+        }
         stage = "attest";
         const a = await call("assign_lane_attest", { run_id: run, lane_id: lane.lane_id });
         const lines = [...(a.flags ?? []).map((f) => `FLAG ${f.id ?? f}: OK — the reviewer approved this commit`), `ATTEST ${task}: FIXED — the episode's reviewer approved commit ${at}`];
         fs.writeFileSync(a.output_file, `${lines.join("\n")}\n`);
         let done = await call("record_lane_attest", { run_id: run, lane_id: lane.lane_id });
         if (done.needs_reattest) { const b = await call("assign_lane_attest", { run_id: run, lane_id: lane.lane_id }); fs.writeFileSync(b.output_file, `${lines.join("\n")}\n`); done = await call("record_lane_attest", { run_id: run, lane_id: lane.lane_id }); }
-        if (done.lane_status !== "done") return refuse([`the tracker did not accept the attestation (${done.lane_status})`], ["author"]);
+        if (done.lane_status !== "done") return refuse([`the tracker did not accept the attestation (${done.lane_status})`], ["author"], "other");
         stage = "merge";
         // What is offered for merge replaces the attested revision on the lane branch, exactly as later work by the author would.
         if (head !== at) {
@@ -74,7 +79,7 @@ export function createGate({ scratch, planPath, specPath, baseSha, repo }) {
         const merge = await call("assign_wave_merge", { run_id: run });
         await sh(merge.command, { cwd: work, env, timeoutMs: 600000 });
         const merged = await call("record_wave_merge", { run_id: run });
-        if (!merged.all_checks_passed) return refuse([`merge checks fail: ${JSON.stringify(merged.failed ?? "").slice(0, 400)}`], ["author"]);
+        if (!merged.all_checks_passed) return refuse([`merge checks fail: ${JSON.stringify(merged.failed ?? "").slice(0, 400)}`], ["author"], "tests");
         stage = "gate";
         await handInGate(call, run, work, dir);
         await call("record_wave_gate", { run_id: run });
@@ -85,7 +90,7 @@ export function createGate({ scratch, planPath, specPath, baseSha, repo }) {
         // Refusals of the tracker's own rules arrive as ToolError; anything else is a harness fault and must not pass as a refusal.
         if (e?.constructor?.name !== "ToolError") throw new Error(`specflow gate at ${stage}: ${e.stack ?? e}`);
         const movedBranch = /moved since their recorded head/.test(e.message);
-        return refuse([e.message.slice(0, 500)], movedBranch ? ["review"] : ["author"]);
+        return refuse([e.message.slice(0, 500)], movedBranch ? ["review"] : ["author"], movedBranch ? "commit_binding" : "other");
       }
     },
   };
@@ -97,7 +102,8 @@ function laneWhy(rec, lane) {
   try { r = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8")); } catch {}
   const failed = (r?.checks ?? []).filter((c) => c.exit !== 0 || c.non_run).map((c) => `check \`${c.cmd}\` exit ${c.exit}${c.non_run ? ` (${c.non_run})` : ""}`);
   const survived = (r?.mutation?.rows ?? []).filter((x) => x.outcome === "survived").slice(0, 4).map((x) => `no test notices ${x.file}:${x.line} changed from \`${x.before?.trim()}\` to \`${x.after?.trim()}\``);
-  return [...new Set([...failed, ...survived])].join("; ").slice(0, 900) || JSON.stringify(rec.failed_checks ?? rec.why ?? rec.lane_status).slice(0, 300);
+  return { category: failed.length ? "tests" : survived.length ? "mutation" : "other",
+    why: [...new Set([...failed, ...survived])].join("; ").slice(0, 900) || JSON.stringify(rec.failed_checks ?? rec.why ?? rec.lane_status).slice(0, 300) };
 }
 
 // The merged wave's review lanes get no model of their own in this arm: the episode's reviewer is the only reviewer, so

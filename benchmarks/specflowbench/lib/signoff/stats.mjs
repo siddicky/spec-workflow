@@ -32,8 +32,23 @@ export function holm(tests) {
 export const PRIMARY_CONTRASTS = [["H", "SG"], ["H", "SGR"], ["H", "G"], ["H", "S"]];
 const scaled = (e, k) => (e.value === null ? { value: null, ci95: null } : { value: e.value * k, ci95: e.ci95.map((v) => v * k) });
 
+export const POINTS = ["final", "first"];
+const MEASURES = ["bad_merges_per_100", "good_merges_refused_per_100", "verified_deliveries_per_100"];
+
+// One episode as it stood at a merge point: "final" (after the spare-budget rounds) or "first" (before them).
+const at = (point, e) => (point === "final" || !e.result ? e
+  : { ...e, result: { ...e.result, ...e.result.first_decision }, evaluation: e.evaluation?.first ? { ...e.evaluation, ...e.evaluation.first } : null });
+
+// A second reading of every tracker-only episode, with refusals by the mutation check counted as allowed.
+const mutationAllowed = (episodes) => episodes.filter((e) => e.arm === "S").map((e) => {
+  const alt = e.result?.mutation_allowed, ev = e.evaluation?.mutation_allowed;
+  return { scenario: e.scenario, arm: "S-mutation-allowed", result: alt ? { ...e.result, ...alt.final, first_decision: alt.first } : null,
+    evaluation: ev ? { ...ev.final, first: ev.first } : null };
+});
+
 // episodes: [{scenario, arm, result (or null), evaluation (or null)}]
-export function summarize(episodes, { seed, draws = 10000 }) {
+export function summarize(input, { seed, draws = 10000 }) {
+  const episodes = [...input, ...mutationAllowed(input)];
   const rnd = random(seed);
   const arms = [...new Set(episodes.map((e) => e.arm))], scenarios = [...new Set(episodes.map((e) => e.scenario))].sort();
   const scored = (e) => e.result && e.evaluation;
@@ -47,19 +62,24 @@ export function summarize(episodes, { seed, draws = 10000 }) {
     stale_signoffs_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.stale_approval || e.result.signoff.stale_tests ? 1 : 0, 1],
     stale_approvals_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.stale_approval ? 1 : 0, 1],
     stale_tests_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.stale_tests ? 1 : 0, 1],
-    // the part of the two above that a receipt vouched for (receipt arms only)
-    approvals_carried_by_receipt_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.approval_covered_by_receipt ? 1 : 0, 1],
-    tests_carried_by_receipt_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.tests_covered_by_receipt ? 1 : 0, 1],
+    // records vouched for by a receipt are a class of their own, neither fresh nor stale (receipt arms only)
+    carried_approvals_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.approval_carried ? 1 : 0, 1],
+    carried_tests_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.tests_carried ? 1 : 0, 1],
     base_moved_after_approval_per_100_merges: (e) => e.result?.signoff && [e.result.signoff.base_changed_since_approval ? 1 : 0, 1],
   };
-  const cells = (arm, f, keepIf = () => true) => scenarios.map((s) => episodes.filter((e) => e.arm === arm && e.scenario === s && keepIf(e)).map(f).filter(Boolean)
+  const cells = (arm, f, keepIf = () => true, point = "final") => scenarios.map((s) => episodes.filter((e) => e.arm === arm && e.scenario === s && keepIf(e)).map((e) => f(at(point, e))).filter(Boolean)
     .reduce(([a, b], [x, y]) => [a + x, b + y], [0, 0]));
   const means = { dollars: (r) => r.budget.spent_usd, tokens: (r) => r.budget.spent_tokens, minutes: (r) => r.wall_sec / 60,
     unspent: (r) => r.budget.unspent, overshoot: (r) => r.budget.overshoot };
   const out = { scenarios: scenarios.length, arms: {}, contrasts: [] };
   for (const arm of arms) {
     const mine = episodes.filter((e) => e.arm === arm), row = { assigned: mine.length, with_result: mine.filter((e) => e.result).length, evaluated: mine.filter(scored).length, infrastructure_failures: mine.filter((e) => e.result?.infrastructure_failure).length };
-    for (const [name, f] of Object.entries(rates)) row[name] = { ...scaled(estimate(cells(arm, f), rnd, draws), 100), n: cells(arm, f).reduce((a, c) => a + c[0], 0), d: cells(arm, f).reduce((a, c) => a + c[1], 0) };
+    const rate = (f, point) => { const c = cells(arm, f, undefined, point); return { ...scaled(estimate(c, rnd, draws), 100), n: c.reduce((a, x) => a + x[0], 0), d: c.reduce((a, x) => a + x[1], 0) }; };
+    for (const [name, f] of Object.entries(rates)) row[name] = rate(f, "final");
+    row.at_first_decision = Object.fromEntries(Object.entries(rates).map(([name, f]) => [name, rate(f, "first")]));
+    // Why the tracker said no, over every refused decision.
+    const refusals = mine.flatMap((e) => (e.result?.decisions ?? []).filter((d) => d.category));
+    if (refusals.length) row.tracker_refusals = Object.fromEntries(["commit_binding", "tests", "mutation", "other"].map((c) => [c, refusals.filter((d) => d.category === c).length]));
     for (const [name, f] of Object.entries(means)) {
       const get = (e) => (e.result && Number.isFinite(f(e.result)) ? [f(e.result), 1] : null);
       const measured = mine.map(get).filter(Boolean);
@@ -76,20 +96,30 @@ export function summarize(episodes, { seed, draws = 10000 }) {
     row.verified_deliveries_per_dollar = dollars ? row.verified_deliveries_per_100.n / dollars : null;
     out.arms[arm] = row;
   }
-  for (const measure of ["bad_merges_per_100", "good_merges_refused_per_100", "verified_deliveries_per_100"]) {
-    const family = [];
-    const pairs = [...PRIMARY_CONTRASTS.map((p) => [...p, true]), ...arms.filter((a) => a !== "N").map((a) => ["N", a, false])];
-    for (const [from, to, primary] of pairs) {
-      if (!arms.includes(from) || !arms.includes(to)) continue;
-      const a = cells(from, rates[measure]), b = cells(to, rates[measure]);
-      const diffs = scenarios.map((_, i) => (a[i][1] && b[i][1] ? b[i][0] / b[i][1] - a[i][0] / a[i][1] : null)).filter((x) => x !== null);
-      if (!diffs.length) continue;
-      const t = signFlip(diffs, rnd, draws), boot = estimate(diffs.map((d) => [d, 1]), rnd, draws);
-      const c = { measure, from, to, primary, mean_difference_per_100: 100 * t.mean, ci95: boot.ci95.map((v) => 100 * v), p: t.p, scenarios: diffs.length };
-      out.contrasts.push(c);
-      if (primary) family.push(c);
+  // Primary contrasts, then descriptive ones: against N, and the registered secondary arms.
+  const pairs = [...PRIMARY_CONTRASTS.map((p) => [...p, true]), ...arms.filter((a) => a !== "N").map((a) => ["N", a, false]),
+    ["H", "SGR-approval", false], ["SGR", "SGR-approval", false], ["H", "S-mutation-allowed", false]];
+  for (const measure of MEASURES) {
+    const families = { final: [], first: [] };
+    for (const point of POINTS) {
+      for (const [from, to, primary] of pairs) {
+        if (!arms.includes(from) || !arms.includes(to)) continue;
+        const a = cells(from, rates[measure], undefined, point), b = cells(to, rates[measure], undefined, point);
+        const diffs = scenarios.map((_, i) => (a[i][1] && b[i][1] ? b[i][0] / b[i][1] - a[i][0] / a[i][1] : null)).filter((x) => x !== null);
+        if (!diffs.length) continue;
+        const t = signFlip(diffs, rnd, draws), boot = estimate(diffs.map((d) => [d, 1]), rnd, draws);
+        const c = { measure, point, from, to, primary, mean_difference_per_100: 100 * t.mean, ci95: boot.ci95.map((v) => 100 * v), p: t.p, scenarios: diffs.length };
+        out.contrasts.push(c);
+        if (primary) families[point].push(c);
+      }
+      holm(families[point]);
     }
-    holm(family);
+    // A primary claim: significant at the final merge, and the same direction at the first decision.
+    for (const c of families.final) {
+      const early = families.first.find((x) => x.from === c.from && x.to === c.to);
+      c.same_direction_at_first = Boolean(early) && Math.sign(early.mean_difference_per_100) === Math.sign(c.mean_difference_per_100) && c.mean_difference_per_100 !== 0;
+      c.claim = c.p_holm < 0.05 && c.same_direction_at_first;
+    }
   }
   return out;
 }
