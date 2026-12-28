@@ -367,6 +367,7 @@ const STILL_WEAK = { answer: "PROBLEM", words: "one case is still missing" };
 const MISSING = { answer: null, words: null };
 const inSpan = (line) => ["The form asked for is `", line, "` and nothing else.", ""];
 
+const TWELVE_LINES = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} says what was checked.`);
 const KEPT_REPAIR_TASK = "T-9";
 const VERDICT = fixed(KEPT_REPAIR_TASK);
 const READINGS = [
@@ -403,6 +404,19 @@ const READINGS = [
   { lines: ["An escaped \\` tick", OK, "and another ` tick", VERDICT], said: RESTORED },
   { lines: [`EARLIER ${FLAG}: OK — \`assert.equal(2, 2)\` is back`, VERDICT], said: { answer: "OK", words: "`assert.equal(2, 2)` is back" } },
   { lines: [`EARLIER ${FLAG}: OK — back is \`assert`, ".equal`", VERDICT], said: { answer: "OK", words: "back is `assert" } },
+
+  { lines: [OK, "", VERDICT], said: RESTORED },
+  { lines: ["The test holds again <code>", OK, "</code> in both cases.", "", VERDICT], said: RESTORED },
+  { lines: [`EARLIER ${FLAG}: OK — see [the test](a.mjs)`, "", VERDICT], said: { answer: "OK", words: "see [the test](a.mjs)" } },
+  { lines: [...TWELVE_LINES, OK, "", VERDICT], said: RESTORED },
+  { lines: [...TWELVE_LINES, "", "My answer:", OK, "", VERDICT], said: RESTORED },
+  { lines: ["See [the test](a.mjs)", OK, "", VERDICT], said: RESTORED },
+  { lines: ["| a |", "|---|", OK, "", VERDICT], said: RESTORED },
+  { lines: ["![Example", `EARLIER ${FLAG}: OK — an example`, "end](shot.png)", "", OK, "", VERDICT], said: RESTORED },
+  { lines: ["![Example", PROBLEM, "end](shot.png)", "", VERDICT], said: STILL_WEAK },
+  { lines: ["[Example", PROBLEM, "end](shot.png)", "", VERDICT], said: STILL_WEAK },
+  { lines: ["**My answer:", OK, "as asked**", "", VERDICT], said: RESTORED },
+  { lines: ["*My answer:", OK, "as asked*", "", VERDICT], said: RESTORED },
 ];
 
 const KEEPS_OPEN = [
@@ -525,7 +539,7 @@ test("P-3.4 after a PROBLEM a later task is asked again, and its OK clears the f
   assert.deepEqual(await blockedClauses(run), []);
 });
 
-test("P-3.4 only a whole line in the asked form, before the verdict and outside code, is an OK, and a PROBLEM in any form and place outweighs it", async () => {
+test("P-3.4 only a whole line in the asked form, before the verdict and in normal text, is an OK, and a PROBLEM in any form and place outweighs it", async () => {
   const { readings } = await keptOpenBuild();
   for (const [i, { lines, said }] of READINGS.entries()) {
     assert.deepEqual(readings[i], { status: "done", said: [{ name: FLAG, ...said }] }, lines.join("\n"));
