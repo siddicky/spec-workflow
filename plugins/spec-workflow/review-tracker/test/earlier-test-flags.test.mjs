@@ -552,3 +552,96 @@ test("P-3.4 a task that changes two flagged files is asked about both J-1 by ful
   assert.equal(clauses["AC-2.E1"].reason, `pending_review: J-1 ${B}: likely_weakened (T-2/L-2/J-1)`);
   await assert.rejects(complete(run), /contract obligations outstanding: AC-2\.E1 \(blocked\), AC-3\.E1 \(blocked\)/);
 });
+
+async function conflictingRepair(resolution) {
+  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, files: [A] }, { dependsOn: 1 }]);
+  await route(run, "T-2", "T-3");
+  const beside = await writeInLane(run, "T-2", { [ownFile(2)]: "ok\n", [A]: testFile("test", KEPT, "  assert.equal(3, 3);") });
+  const repair = await writeInLane(run, "T-3", { [ownFile(3)]: "ok\n", [A]: GOOD });
+  await answerReview(run, beside, await assignReview(run, beside), PROBLEM, fixed("T-2"));
+  await answerReview(run, repair, await assignReview(run, repair), OK, fixed("T-3"));
+  await mergeWave(run);
+  const { id, conflict_branch: branch } = stateOf(run).tasks.at(-1);
+  assert.deepEqual([id, branch], ["T-4", laneIn(stateOf(run), "T-3").branch]);
+
+  await route(run, "T-4");
+  const { lane, rec } = await D.iterate(run, "T-4", `git checkout --${resolution} -- ${A}`);
+  assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
+  return { run, lane: lane.lane_id, attest: await assignReview(run, lane.lane_id) };
+}
+
+const landedOnlyThroughItsConflictLane = (run) => {
+  const state = stateOf(run);
+  const { id, superseded_by: by } = laneIn(state, "T-3");
+  return by === "conflict lane" && state.waves.at(-1).merge.already.includes(id);
+};
+
+test("P-3.2 the OK of a repair that a merge conflict dropped clears nothing", async () => {
+  const { run, lane, attest } = await conflictingRepair("ours");
+  assert.equal(sectionOf(attest.prompt), null, "the resolution leaves the flagged file as it is");
+  await answerReview(run, lane, attest, fixed("T-4"));
+  await mergeWave(run);
+  assert.equal(landedOnlyThroughItsConflictLane(run), true);
+  assert.deepEqual(answersOf(run, "T-3"), [{ name: FLAG, ...RESTORED }]);
+  assert.equal(await heldByFlag(run), true);
+  await assert.rejects(complete(run), /contract obligations outstanding: AC-1\.E1 \(blocked\)/);
+});
+
+test("P-3.2 a conflict lane that keeps the repair is asked itself, and its OK clears the flag", async () => {
+  const { run, lane, attest } = await conflictingRepair("theirs");
+  assert.ok(sectionOf(attest.prompt)?.includes(`- ${FLAG}: `), attest.prompt);
+  await answerReview(run, lane, attest, OK, fixed("T-4"));
+  assert.equal(await heldByFlag(run), true, "before the merge");
+  await mergeWave(run);
+  assert.equal(landedOnlyThroughItsConflictLane(run), true);
+  assert.equal(await heldByFlag(run), false);
+  for (const [task, answer] of [["T-4", null], ["T-3", "PROBLEM"]]) {
+    await withState(run, (state) => { reviewIn(state, task).earlier_flags[0].answer = answer; }, async () => {
+      assert.equal(await heldByFlag(run), true, `${task} answers ${answer}`);
+    });
+  }
+});
+
+async function assertHeldAfter(output, readings) {
+  const run = await flaggedBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, files: [A] }]);
+  const lane = await startTask(run, "T-2", { [A]: GOOD });
+  const attest = await assignReview(run, lane);
+  for (const { lines, said } of readings) {
+    await withState(run, () => {}, async () => {
+      const { lane_status: status } = await answerReview(run, lane, attest, ...lines);
+      assert.deepEqual({ status, said: answersOf(run, "T-2") }, { status: "done", said: [{ name: FLAG, ...said }] }, lines.join("\n"));
+    });
+  }
+  await answerReview(run, lane, attest, ...output);
+  assert.deepEqual(answersOf(run, "T-2"), [{ name: FLAG, ...MISSING }]);
+  await mergeWave(run);
+  assert.equal(await heldByFlag(run), true);
+}
+
+test("P-3.4 an OK after the ATTEST line that decides the verdict is no answer, and a PROBLEM after it is one", async () => {
+  const verdict = fixed("T-2");
+  await assertHeldAfter([verdict, OK], [
+    { lines: [OK, verdict], said: RESTORED },
+    { lines: [OK, verdict, OK], said: RESTORED },
+    { lines: ["ATTEST T-2: PARTIAL — a first impression", OK, verdict], said: RESTORED },
+    { lines: [verdict, OK, verdict], said: RESTORED },
+    { lines: [verdict, OK, fixed("T-1")], said: MISSING },
+    { lines: [verdict, OK, "REPRO R-1: a test quotes the verdict", "FILE: test/r.test.mjs", `CMD: node ${A}`, "```js", verdict, "```"], said: MISSING },
+    { lines: [verdict, PROBLEM], said: STILL_WEAK },
+    { lines: [OK, verdict, PROBLEM], said: STILL_WEAK },
+  ]);
+});
+
+test("P-3.4 an OK inside a code span over several lines is no answer, and a PROBLEM there is one", async () => {
+  const verdict = fixed("T-2");
+  const inSpan = (line) => ["The form asked for is `", line, "` and nothing else.", ""];
+  await assertHeldAfter([...inSpan(OK), verdict], [
+    { lines: ["The form is ``", "one ` tick", OK, "``.", "", verdict], said: MISSING },
+    { lines: [...inSpan(PROBLEM), verdict], said: STILL_WEAK },
+    { lines: [...inSpan(OK), OK, verdict], said: RESTORED },
+    { lines: ["The test runs `node` again.", OK, "It has `both` cases.", verdict], said: RESTORED },
+    { lines: ["An escaped \\` tick", OK, "and another ` tick", verdict], said: RESTORED },
+    { lines: [`EARLIER ${FLAG}: OK — \`assert.equal(2, 2)\` is back`, verdict], said: { answer: "OK", words: "`assert.equal(2, 2)` is back" } },
+    { lines: [`EARLIER ${FLAG}: OK — back is \`assert`, ".equal`", verdict], said: { answer: "OK", words: "back is `assert" } },
+  ]);
+});
