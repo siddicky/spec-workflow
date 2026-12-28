@@ -320,6 +320,37 @@ test("P-2.2 naming J-1 of one task leaves J-1 of another task open", async () =>
       assert.deepEqual(await blockedClauses(run), ["AC-1.E1", "AC-2.E1"], `an entry with another ${key}`);
     });
   }
+  await withState(run, (state) => { state.lanes[0].facts.iter = 2; }, async () => {
+    assert.deepEqual(await blockedClauses(run), ["AC-1.E1", "AC-2.E1"], "a new iteration of the lane");
+  });
+});
+
+const listedFileBuild = once(async () => {
+  const run = await createBuild([{ files: [A], cmd: `node ${A}` }, { dependsOn: 1, files: [A], cmd: `node ${B}` }]);
+  await route(run, "T-1");
+  const lane = await writeInLane(run, "T-1", { [ownFile(1)]: "ok\n", [A]: WEAK });
+  await acceptAfterProblem(run, "T-1", lane, [["J-1", "an assertion was dropped"]]);
+  return run;
+});
+
+test("P-2.1 a flag holds and releases the clause of another task that lists the flagged file but does not check it", async () => {
+  const run = await listedFileBuild();
+  const clause = (await clausesOf(run))["AC-2.E1"];
+  assert.equal(clause.status, "blocked");
+  assert.match(clause.reason, /\(T-1\/L-1\/J-1\)/);
+
+  const { accepted: [entry] } = await settled(run, "T-1/L-1/J-1");
+  assert.deepEqual(entry.clauses, ["AC-1.E1", "AC-2.E1"]);
+  assert.deepEqual(await blockedClauses(run), []);
+});
+
+test("P-2.2 a flag without a file holds the clauses of its own task only", async () => {
+  const run = await listedFileBuild();
+  // No tracker writes a flag without a file today, so this test edits the state file by hand.
+  await withState(run, (state) => {
+    delete state.accepted_test_flags;
+    state.lanes[0].facts.integrity_flags.likely_weakened[0].file = null;
+  }, async () => assert.deepEqual(await blockedClauses(run), ["AC-1.E1"]));
 });
 
 test("P-2.5 a clause whose flag was settled is stale, violated or pending by its checks", async () => {
