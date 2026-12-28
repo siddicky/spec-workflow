@@ -1,0 +1,23 @@
+spec-workflow
+Copyright 2026 Abdullah Siddique
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software
+
+The review tracker ships with the following packages under
+plugins/spec-workflow/review-tracker/server/node_modules. Each keeps its own
+licence, and each package folder holds its licence text.
+
+  MIT:           @typesafe-ai/sdk, @xmldom/xmldom, acorn, ajv, fast-deep-equal,
+                 json-schema-traverse, linkify-it, markdown-it, mdurl,
+                 picomatch, punycode.js, require-from-string, sh-syntax,
+                 uc.micro
+  BSD-2-Clause:  entities
+  BSD-3-Clause:  fast-uri
+  ISC:           yaml
+  Python-2.0:    argparse
+
+plugins/spec-workflow/review-tracker/server/mutation-rules.mjs is adapted from
+githubnext/pdd-kit, MIT License, Copyright GitHub, Inc. The full text is in
+mutation-rules.LICENSE beside that file.
