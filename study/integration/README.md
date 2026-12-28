@@ -68,6 +68,15 @@ The script clones the repository's committed HEAD and runs the tracker from the 
 versions. `evidence/` holds both AIGov exports and summaries, the verify result, the ledger file, both tracker states, the
 lane receipts, the merge manifest and the stale attempt.
 
+## Test results (2026-12-28, Node 22.24)
+
+- `test/aigov.test.mjs`: 12 of 12 pass. `test/aigov-real-service.mjs`: 10 of 10 pass.
+- The 42 existing test files that drive the touched tools: 37 pass, 5 fail. The same 5 files fail with the same 152
+  failing test names on a clean clone of HEAD: `oracle-headings` (no `zsh` on this machine), `oracle-unread-lines`,
+  `replay-ki14`, `replay-ki2`, `replay-ki20`.
+- `server/impl.mjs` puts two statements on one line in four places. The guard models cite its line numbers
+  (`handover-guards.test.mjs` fails when they move), so the hooks add no line above the cited ones.
+
 ## Limits
 
 - **A receipt that lies is not caught.** If the receipt says commit B while the tests ran on A, AIGov answers `VALID`

@@ -60,7 +60,7 @@ code{font-size:14px;overflow-wrap:anywhere}.note{color:var(--mute);font-size:14p
 <tr><td>A commit added after the tests</td><td><b class="no">Refused.</b> Branch moved since its recorded head</td><td><b class="no">Refused.</b> <code>missing_passed_evaluation_for_promotion</code></td></tr>
 <tr><td>AIGov service switched off</td><td><b class="no">Refused.</b> Nothing merged without an answer</td><td>Not reachable</td></tr>
 <tr><td>Receipt names a commit the tests never ran on</td><td>Not run in this build</td><td><b class="yes">Allowed, wrongly.</b> It sees only what the harness reports</td></tr></tbody></table>
-<p class="note" style="margin-top:14px">The change was a small real improvement to SpecFlow. A Claude session wrote the patch and scripts applied it and signed it off, so this shows the connection works, not that agents behave this way.</p></div></section>
+<p class="note" style="margin-top:14px">The change was a small real improvement to SpecFlow. A Claude session wrote the patch and scripts applied it and signed it off, so this shows the connection works, not that agents behave this way. In the second attempt SpecFlow refused before asking AIGov, so AIGov was asked directly: this build does not show AIGov catching anything SpecFlow misses. AIGov’s policy needs an event named <code>human_approved</code>; ours says in its approver field that no human approved.</p></div></section>
 
 <section class="band"><div class="in"><h2>What I need from you</h2><ol class="ask" id="ask"></ol>
 <h3 style="margin-top:26px">Estimated cost of the experiment</h3>
