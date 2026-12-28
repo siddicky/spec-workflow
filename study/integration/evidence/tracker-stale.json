@@ -1,0 +1,907 @@
+{
+  "kind": "implement",
+  "run_id": "i-2dcb9aa7-fa84-437a-b781-c0793733db2b",
+  "layout": 2,
+  "handover": 1,
+  "seq": 0,
+  "changes": [],
+  "name": "spec-ralph change",
+  "mode": "implement",
+  "base_dir": "/tmp/aigov-e2e-9wucTF/stale/repo",
+  "tracker_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/tracker.json",
+  "created_at": "2026-12-28T04:39:49.381Z",
+  "status": "open",
+  "outcome": null,
+  "server_version": "1.47.0",
+  "tracker_format": 1,
+  "aigov": {
+    "mode": "enforce",
+    "sent": {
+      "sf.i-2dcb9aa7-fa84-437a-b781-c0793733db2b.T-1.18ef7f72b79868dc70e26324d79cb10c849992fe:ai_discovery_reported:2b4d94badbd2578e": {
+        "type": "ai_discovery_reported",
+        "record_hash": "97fe249ff5405aeb825752670b2c51a54b1e6ca86eeb5fe389c1d7c3faa3b974"
+      },
+      "sf.i-2dcb9aa7-fa84-437a-b781-c0793733db2b.T-1.18ef7f72b79868dc70e26324d79cb10c849992fe:evaluation_reported:d78179250f584347": {
+        "type": "evaluation_reported",
+        "record_hash": "a9774b28740fdd04a1197bebb3d0b68ab43b173c0927f1663a01714841245225"
+      },
+      "sf.i-2dcb9aa7-fa84-437a-b781-c0793733db2b.T-1.18ef7f72b79868dc70e26324d79cb10c849992fe:risk_reviewed:32a25a1457eeb8d5": {
+        "type": "risk_reviewed",
+        "record_hash": "9b1f950b1c70ad0169cfc65888361b778051598b4c482832af673029a389d3f7"
+      },
+      "sf.i-2dcb9aa7-fa84-437a-b781-c0793733db2b.T-1.18ef7f72b79868dc70e26324d79cb10c849992fe:human_approved:c7dc3e083ef9c05e": {
+        "type": "human_approved",
+        "record_hash": "69044cd80f5064145837aa687722ecef1b3d2ad6bfa9e0358e08a9a6a71f5077"
+      }
+    },
+    "problems": {},
+    "gates": [],
+    "url": "http://127.0.0.1:33107"
+  },
+  "plan_path": "/tmp/aigov-e2e-9wucTF/stale/change.plan.md",
+  "plan_sha256": "14ac04127bd5b8f2d9b7991e033ac448ea43cc2582a0f581bf5b0ad00ec36e88",
+  "repo": "/tmp/aigov-e2e-9wucTF/stale/repo",
+  "slug": "change",
+  "run8": "2dcb9aa7",
+  "integration_branch": "spec-ralph/change-2dcb9aa7/integration",
+  "base_sha": "c99249325adbcf44930a65a74e260fc4ef427804",
+  "path_env": "/root/.claude/rm-guard/4ed73b0a26c3e7e1eee43d05537c0a82/refuse:/nix/var/nix/profiles/default/bin:/root/.local/bin:/root/.cargo/bin:/usr/local/go/bin:/opt/node22/bin:/opt/maven/bin:/opt/gradle/bin:/opt/rbenv/bin:/root/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+  "remote_refs": {},
+  "wave_cap": 8,
+  "lane_iter_cap": 5,
+  "max_lanes": 1,
+  "replan_after": 2,
+  "unattended": false,
+  "monotonic_gate": true,
+  "cheat_list": true,
+  "mutation": false,
+  "light_gate_max_lines": 0,
+  "plan_defects": [],
+  "review_policy": "standard",
+  "review_boundary_interval": 2,
+  "review_contract_version": 1,
+  "executor": "claude",
+  "attester": "codex",
+  "attester_effort": "medium",
+  "visual_provider": "codex",
+  "visual_model": "gpt-6.1-terra",
+  "attester_model": null,
+  "routing": {
+    "cap_executor_effort": true,
+    "mode": "off",
+    "mode_reason": "no TypeSafe API key (TYPESAFE_API_KEY is unset or empty and /root/.config/typesafe/api_key is missing or empty)",
+    "menu": {
+      "claude": [
+        {
+          "tier": "quick",
+          "effort": "low"
+        },
+        {
+          "tier": "standard",
+          "effort": "medium"
+        },
+        {
+          "tier": "high",
+          "effort": "high"
+        }
+      ],
+      "codex": [
+        {
+          "tier": "quick",
+          "effort": "low"
+        },
+        {
+          "tier": "standard",
+          "effort": "medium"
+        },
+        {
+          "tier": "high",
+          "effort": "high"
+        }
+      ],
+      "muse": [
+        {
+          "tier": "quick",
+          "effort": "low"
+        },
+        {
+          "tier": "standard",
+          "effort": "medium"
+        },
+        {
+          "tier": "high",
+          "effort": "high"
+        }
+      ],
+      "grok": [
+        {
+          "tier": "quick",
+          "effort": "low"
+        },
+        {
+          "tier": "standard",
+          "effort": "medium"
+        },
+        {
+          "tier": "high",
+          "effort": "high"
+        }
+      ],
+      "agy": [
+        {
+          "tier": "quick",
+          "effort": "low"
+        },
+        {
+          "tier": "standard",
+          "effort": "medium"
+        },
+        {
+          "tier": "high",
+          "effort": "high"
+        }
+      ],
+      "models": {
+        "claude-fable-5-2": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "claude-opus-5-6": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "claude-opus-5-5": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "claude-sonnet-5-6": [
+          {
+            "tier": "quick",
+            "effort": "medium"
+          },
+          {
+            "tier": "standard",
+            "effort": "high"
+          },
+          {
+            "tier": "high",
+            "effort": "xhigh"
+          }
+        ],
+        "claude-sonnet-5-5": [
+          {
+            "tier": "quick",
+            "effort": "medium"
+          },
+          {
+            "tier": "standard",
+            "effort": "high"
+          },
+          {
+            "tier": "high",
+            "effort": "xhigh"
+          }
+        ],
+        "gpt-6.3-astra": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "gpt-6.2-sol": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "gpt-6.1-terra": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "gpt-6-luna": [
+          {
+            "tier": "quick",
+            "effort": "medium"
+          },
+          {
+            "tier": "standard",
+            "effort": "high"
+          },
+          {
+            "tier": "high",
+            "effort": "xhigh"
+          }
+        ],
+        "gemini-4-carbon": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "gemini-4-neon": [
+          {
+            "tier": "quick",
+            "effort": "medium"
+          },
+          {
+            "tier": "standard",
+            "effort": "high"
+          },
+          {
+            "tier": "high",
+            "effort": "xhigh"
+          }
+        ],
+        "gemini-4-hydrogen": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ],
+        "gemini-helium": [
+          {
+            "tier": "quick",
+            "effort": "low"
+          },
+          {
+            "tier": "standard",
+            "effort": "medium"
+          },
+          {
+            "tier": "high",
+            "effort": "high"
+          }
+        ]
+      }
+    },
+    "ceiling": null,
+    "policy_version": "routing-policy-v1",
+    "decisions": []
+  },
+  "stakes_lines": [],
+  "executor_model": null,
+  "executor_advisor_model": "claude-opus-5-6",
+  "executor_effort": "high",
+  "executor_timeout_sec": 1800,
+  "claim_check_ceiling_sec": 600,
+  "repro_handoff": true,
+  "repro_container": {
+    "on": false,
+    "service": null,
+    "reason": "legacy rules"
+  },
+  "repro_cite": true,
+  "stakes": [
+    "Never acceptable: a warning removed from a command that had one before.",
+    "Routine scale and workflow: a few claim checks per build.",
+    "Acceptable to ship and fix later: other one-sided shapes, such as a script file."
+  ],
+  "contract": null,
+  "contract_obligations": [],
+  "protected_paths": [],
+  "test_paths": [],
+  "reference_oracles": [],
+  "reference_freeze": {},
+  "gate_run_id": null,
+  "wave": 1,
+  "cycle": 1,
+  "task_seq": 1,
+  "lane_seq": 1,
+  "acs": [
+    {
+      "ac": "AC-1",
+      "steps": [
+        1
+      ],
+      "check": {
+        "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "behavior": "new"
+      },
+      "local": true,
+      "text": "a command ending in `if COND; then echo EXPECTED; fi` (or `printf`), with no `else` or `elif`, is one-sided."
+    },
+    {
+      "ac": "AC-2",
+      "steps": [
+        1
+      ],
+      "check": {
+        "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "behavior": "new"
+      },
+      "local": true,
+      "text": "an `if` with an `else` or `elif`, an `if` that echoes another line, an `if` followed by another command, and a"
+    },
+    {
+      "ac": "AC-3",
+      "steps": [
+        1
+      ],
+      "check": {
+        "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "behavior": "new"
+      },
+      "local": true,
+      "text": "the `&&` shape is judged as before."
+    }
+  ],
+  "merge_checks": [],
+  "verification": [
+    {
+      "cmd": "node --check plugins/spec-workflow/review-tracker/server/orbstack.mjs"
+    }
+  ],
+  "verification_obligations": [
+    {
+      "claim": "check-e78a74307e9e847145b4",
+      "cmd": "node --check plugins/spec-workflow/review-tracker/server/orbstack.mjs",
+      "bullet": "`node --check plugins/spec-workflow/review-tracker/server/orbstack.mjs`",
+      "state": "active",
+      "waiting_on": [],
+      "named_paths": [
+        "plugins/spec-workflow/review-tracker/server/orbstack.mjs"
+      ]
+    }
+  ],
+  "manual_verification": [],
+  "rules_note": "legacy rules (test harness)",
+  "setup_cmds": [],
+  "qa_mcp_servers": {},
+  "gate_lanes": [
+    {
+      "lane": "codex",
+      "role": "verify",
+      "lens": "plan ACs vs merged diff",
+      "model": "gpt-6.2-sol",
+      "effort": "medium",
+      "light_effort": "medium"
+    },
+    {
+      "lane": "claude-blind",
+      "role": "discover",
+      "model": "claude-sonnet-5-6",
+      "effort": "high"
+    }
+  ],
+  "warnings": [],
+  "tasks": [
+    {
+      "id": "T-1",
+      "title": "Recognise the `if` shape",
+      "plan_step": "1",
+      "step_text": "**Recognise the `if` shape.** Extend `oneSided` as the spec's AC-1 to AC-3 describe, add the test file and update the known issue.\n   Depends on: none\n   Builds on: `plugins/spec-workflow/review-tracker/server/orbstack.mjs`\n   Files: `plugins/spec-workflow/review-tracker/server/orbstack.mjs`, `plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs`, `plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md`",
+      "names_text": "**Recognise the `if` shape.** Extend `oneSided` as the spec's AC-1 to AC-3 describe, add the test file and update the known issue.\n   Depends on: none\n   Files: `plugins/spec-workflow/review-tracker/server/orbstack.mjs`, `plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs`, `plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md`",
+      "files": [
+        "plugins/spec-workflow/review-tracker/server/orbstack.mjs",
+        "plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md"
+      ],
+      "files_line": [
+        "plugins/spec-workflow/review-tracker/server/orbstack.mjs",
+        "plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md"
+      ],
+      "depends_on": [],
+      "builds_on": [
+        "plugins/spec-workflow/review-tracker/server/orbstack.mjs"
+      ],
+      "ac_refs": [
+        "AC-1",
+        "AC-2",
+        "AC-3"
+      ],
+      "local_checks": [
+        {
+          "ac": "AC-1",
+          "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+          "behavior": "new"
+        },
+        {
+          "ac": "AC-2",
+          "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+          "behavior": "new"
+        },
+        {
+          "ac": "AC-3",
+          "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+          "behavior": "new"
+        }
+      ],
+      "attest_only": false,
+      "status": "done",
+      "source": "plan",
+      "history": [
+        {
+          "ts": "2026-12-28T04:39:54.632Z",
+          "wave": 1,
+          "note": "L-1 attested FIXED by codex"
+        }
+      ],
+      "exec_runs": [
+        {
+          "ts": "2026-12-28T04:39:49.621Z",
+          "iter": 1,
+          "ran_tier": null
+        }
+      ],
+      "attest_runs": [
+        {
+          "ts": "2026-12-28T04:39:54.631Z",
+          "verdict": "FIXED",
+          "ran_tier": null
+        }
+      ]
+    }
+  ],
+  "waves": [
+    {
+      "n": 1,
+      "base_sha": "c99249325adbcf44930a65a74e260fc4ef427804",
+      "task_ids": [
+        "T-1"
+      ],
+      "route": {
+        "qset": "rules-v1",
+        "model": "rules-v1",
+        "candidates": [
+          {
+            "task_id": "T-1",
+            "outcome": "picked",
+            "reason": "ready"
+          }
+        ],
+        "conflicts": [],
+        "picked": [
+          "T-1"
+        ]
+      },
+      "lanes": [
+        "L-1"
+      ],
+      "merge": null,
+      "gate": null,
+      "started_at": "2026-12-28T04:39:49.452Z"
+    }
+  ],
+  "lanes": [
+    {
+      "id": "L-1",
+      "task_id": "T-1",
+      "wave": 1,
+      "worktree": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/worktrees/L-1",
+      "branch": "spec-ralph/change-2dcb9aa7/T-1-l1",
+      "start_from": "c99249325adbcf44930a65a74e260fc4ef427804",
+      "conflict_branch": null,
+      "port": 41010,
+      "qa_dir": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/qa",
+      "executor": "claude",
+      "iterations": 1,
+      "current_iter": 1,
+      "out_dir": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1",
+      "pid_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/lane.pid",
+      "child_pid_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/child.pid",
+      "last_check_output": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1",
+      "last_head_sha": "18ef7f72b79868dc70e26324d79cb10c849992fe",
+      "attest": {
+        "attempt_id": "3ac3a82c-63c5-417b-8e96-c8fa82e86047",
+        "lane": "codex",
+        "stance": "FIXED",
+        "evidence": "scripted attestation: no independent review was made; the evidence is the lane's checks",
+        "snapshot": "18ef7f72b79868dc70e26324d79cb10c849992fe",
+        "diff_base": "c99249325adbcf44930a65a74e260fc4ef427804",
+        "output_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.out.md",
+        "prompt_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.prompt.md",
+        "err_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.err",
+        "command": "cd '/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/worktrees/L-1' && node '/home/user/spec-workflow/plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs' task --read-only --effort medium \"$(cat '/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.prompt.md')\" > '/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.out.md' 2> '/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.err'",
+        "assigned_at": "2026-12-28T04:39:54.548Z",
+        "iteration": 1,
+        "routing": {
+          "tier": null
+        },
+        "execution": {
+          "vendor": "codex",
+          "model": null,
+          "effort": "medium",
+          "advisor": null,
+          "model_source": "companion_default",
+          "guidance": "off"
+        },
+        "flags": [],
+        "flag_misses": 0,
+        "prior": [],
+        "finished_at": "2026-12-28T04:39:54.562Z",
+        "recorded_at": "2026-12-28T04:39:54.631Z",
+        "repros": {
+          "stored": [],
+          "notes": []
+        }
+      },
+      "merged": false,
+      "status": "done",
+      "history": [
+        {
+          "attempt_id": "5fc74ef3-3981-47a6-8596-37bab2c6127d",
+          "execution": {
+            "vendor": "claude",
+            "model": null,
+            "effort": "high",
+            "advisor": "claude-opus-5-6",
+            "model_source": "companion_default",
+            "guidance": "off"
+          },
+          "verification": {
+            "policy": "verification-v1",
+            "tier": "static",
+            "reason": "host static checks",
+            "host": [
+              {
+                "ac": "AC-1",
+                "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+                "kind": null
+              },
+              {
+                "ac": "AC-2",
+                "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+                "kind": null
+              },
+              {
+                "ac": "AC-3",
+                "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+                "kind": null
+              }
+            ],
+            "runtime": [],
+            "reproductions": []
+          },
+          "result_path": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/result.json",
+          "result_sha256": "bd437514fd8dc5f0267ff7947fa1c954c45ebbbe96f4e45a9aa29588e4696b7f",
+          "executor_timeout_sec": 1800,
+          "executor_timeout_reason": null,
+          "finished_at": "2026-12-28T04:39:54.146Z",
+          "iter": 1,
+          "ts": "2026-12-28T04:39:54.309Z",
+          "executor_exit": 0,
+          "executor_timed_out": false,
+          "all_passed": true,
+          "head_sha": "18ef7f72b79868dc70e26324d79cb10c849992fe",
+          "failing": []
+        },
+        {
+          "attest": "FIXED",
+          "by": "codex",
+          "ts": "2026-12-28T04:39:54.631Z",
+          "snapshot": "18ef7f72b79868dc70e26324d79cb10c849992fe",
+          "reviewed_iter": 1,
+          "summary": "scripted attestation: no independent review was made; the evidence is the lane's checks",
+          "output_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/attest-1.out.md",
+          "execution": {
+            "vendor": "codex",
+            "model": null,
+            "effort": "medium",
+            "advisor": null,
+            "model_source": "companion_default",
+            "guidance": "off"
+          },
+          "finished_at": "2026-12-28T04:39:54.562Z"
+        }
+      ],
+      "prompt_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/prompt.md",
+      "checks_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/checks.json",
+      "setup_file": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/setup.json",
+      "assigned_at": "2026-12-28T04:39:49.621Z",
+      "attempt_id": "5fc74ef3-3981-47a6-8596-37bab2c6127d",
+      "executor_timeout_sec": 1800,
+      "executor_timeout_reason": null,
+      "attempts": [
+        {
+          "attempt_id": "5fc74ef3-3981-47a6-8596-37bab2c6127d",
+          "iter": 1,
+          "assigned_at": "2026-12-28T04:39:49.621Z",
+          "out_dir": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1",
+          "executor_timeout_sec": 1800,
+          "executor_timeout_reason": null,
+          "execution": {
+            "vendor": "claude",
+            "model": null,
+            "effort": "high",
+            "advisor": "claude-opus-5-6",
+            "model_source": "companion_default",
+            "guidance": "off"
+          },
+          "verification": {
+            "policy": "verification-v1",
+            "tier": "static",
+            "reason": "host static checks",
+            "host": [
+              {
+                "ac": "AC-1",
+                "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+                "kind": null
+              },
+              {
+                "ac": "AC-2",
+                "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+                "kind": null
+              },
+              {
+                "ac": "AC-3",
+                "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+                "kind": null
+              }
+            ],
+            "runtime": [],
+            "reproductions": []
+          }
+        }
+      ],
+      "launch_spec": {
+        "bin": "lane-iter.mjs",
+        "args": [
+          "--repo",
+          "/tmp/aigov-e2e-9wucTF/stale/repo",
+          "--worktree",
+          "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/worktrees/L-1",
+          "--branch",
+          "spec-ralph/change-2dcb9aa7/T-1-l1",
+          "--base",
+          "c99249325adbcf44930a65a74e260fc4ef427804",
+          "--executor",
+          "/home/user/spec-workflow/plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+          "--executor-lane",
+          "claude",
+          "--executor-advisor-model",
+          "claude-opus-5-6",
+          "--executor-effort",
+          "high",
+          "--prompt-file",
+          "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/prompt.md",
+          "--checks-file",
+          "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/checks.json",
+          "--setup-file",
+          "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/setup.json",
+          "--qa-dir",
+          "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/qa",
+          "--port",
+          "41010",
+          "--out-dir",
+          "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1",
+          "--iter",
+          "1",
+          "--executor-timeout-sec",
+          "1800",
+          "--hooks-dir",
+          "/home/user/spec-workflow/plugins/spec-workflow/review-tracker/hooks/no-push",
+          "--changed-from",
+          "c99249325adbcf44930a65a74e260fc4ef427804",
+          "--diff-base",
+          "c99249325adbcf44930a65a74e260fc4ef427804",
+          "--baseline",
+          "1"
+        ],
+        "out": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/lane-iter.out",
+        "err": "/tmp/aigov-e2e-9wucTF/stale/repo/.spec-ralph/2dcb9aa7/lanes/L-1/iter-1/lane-iter.err"
+      },
+      "base_checks": [
+        {
+          "ac": "AC-1",
+          "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+          "exit": 1,
+          "behavior": "new"
+        },
+        {
+          "ac": "AC-2",
+          "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+          "exit": 1,
+          "behavior": "new"
+        },
+        {
+          "ac": "AC-3",
+          "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+          "exit": 1,
+          "behavior": "new"
+        }
+      ],
+      "facts": {
+        "iter": 1,
+        "executor_timed_out": false,
+        "diff_base": "c99249325adbcf44930a65a74e260fc4ef427804",
+        "check_inputs_modified": [],
+        "test_files_changed": {
+          "modified": [],
+          "deleted": [],
+          "added": [
+            "plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs"
+          ]
+        },
+        "changed_files": 3,
+        "tamper": []
+      },
+      "attest_count": 1
+    }
+  ],
+  "revision": 8,
+  "events": [
+    {
+      "ts": "2026-12-28T04:39:49.391Z",
+      "cycle": 0,
+      "what": "implementation run created: 1 tasks, 0 merge checks, 1 verification commands"
+    },
+    {
+      "ts": "2026-12-28T04:39:49.452Z",
+      "cycle": 1,
+      "what": "wave 1 routed: picked T-1"
+    },
+    {
+      "ts": "2026-12-28T04:39:49.631Z",
+      "cycle": 1,
+      "what": "lane L-1 (T-1) iteration 1 assigned"
+    },
+    {
+      "ts": "2026-12-28T04:39:54.309Z",
+      "cycle": 1,
+      "what": "lane L-1 iteration 1 recorded: all checks passed -> attesting"
+    },
+    {
+      "ts": "2026-12-28T04:39:54.548Z",
+      "cycle": 1,
+      "what": "lane L-1 attest assigned to codex on 18ef7f72b7"
+    },
+    {
+      "ts": "2026-12-28T04:39:54.632Z",
+      "cycle": 1,
+      "what": "lane L-1 attested FIXED by codex -> done"
+    }
+  ],
+  "ready_ctx": {
+    "wave": 1,
+    "latest_ts": 1798432794632,
+    "lane_status": {
+      "L-1": "done"
+    },
+    "lane_task": {
+      "L-1": "T-1"
+    },
+    "lane_wave": {
+      "L-1": 1
+    },
+    "merge_started": [],
+    "workers": {},
+    "counts": {
+      "attest": {
+        "L-1": 1
+      },
+      "unrec": {},
+      "merge": {}
+    }
+  },
+  "ready_log": [
+    {
+      "action": "run_created",
+      "scope": "run",
+      "ready_at": "2026-12-28T04:39:49.391Z",
+      "waiting_on": "orchestrator",
+      "claimed_at": "2026-12-28T04:39:49.452Z",
+      "claim": "wave_routed"
+    },
+    {
+      "action": "wave_routed",
+      "scope": "task",
+      "task": "T-1",
+      "wave": 1,
+      "ready_at": "2026-12-28T04:39:49.452Z",
+      "waiting_on": "orchestrator",
+      "claimed_at": "2026-12-28T04:39:49.631Z",
+      "claim": "iteration_assigned",
+      "lane": "L-1"
+    },
+    {
+      "action": "executor_finished",
+      "lane": "L-1",
+      "wave": 1,
+      "ready_at": "2026-12-28T04:39:54.146Z",
+      "claimed_at": "2026-12-28T04:39:54.309Z",
+      "claim": "iteration_recorded",
+      "waiting_on": "orchestrator",
+      "finished": true
+    },
+    {
+      "action": "iteration_recorded",
+      "scope": "lane",
+      "lane": "L-1",
+      "wave": 1,
+      "ready_at": "2026-12-28T04:39:54.309Z",
+      "waiting_on": "orchestrator",
+      "claimed_at": "2026-12-28T04:39:54.548Z",
+      "claim": "attest_assigned"
+    },
+    {
+      "action": "attester_finished",
+      "lane": "L-1",
+      "wave": 1,
+      "ready_at": "2026-12-28T04:39:54.562Z",
+      "claimed_at": "2026-12-28T04:39:54.632Z",
+      "claim": "attested",
+      "waiting_on": "orchestrator",
+      "finished": true
+    },
+    {
+      "action": "wave_settled",
+      "scope": "wave",
+      "wave": 1,
+      "ready_at": "2026-12-28T04:39:54.632Z",
+      "waiting_on": "orchestrator"
+    }
+  ]
+}

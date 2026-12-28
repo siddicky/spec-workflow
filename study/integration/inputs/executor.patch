@@ -1,0 +1,62 @@
+diff --git a/plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md b/plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md
+index 6d2b32f..5898f30 100644
+--- a/plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md
++++ b/plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md
+@@ -3,7 +3,7 @@
+ ## FIXED attestations (tracker 1.23.0)
+ 
+ 1. **Pins stay disabled on gate runs.** `planObligation` still returns false on a spec-ralph gate run: the pin route skips receipt validation entirely, so it was not opened there. A gate finding is shown fixed by a replay or by the merge's finding-check receipt.
+-2. **The one-sided detector is a heuristic.** It looks at the last `&&` step only (an `echo`/`printf` of the expected line with no pipe or `;`). An `if ...; then echo ...; fi` or a script file of the same one-sided shape gets no warning; a two-sided command whose last step happens to match gets one.
++2. **The one-sided detector is a heuristic.** It looks at the last `&&` step (an `echo`/`printf` of the expected line with no pipe or `;`) and at a closing `if ...; then echo ...; fi` with no `else` or `elif`. A script file of the same one-sided shape, or an `if` with more than the one `echo` inside, gets no warning; a two-sided command whose last step happens to match gets one.
+ 
+ ## Lane hand-in and integrations (tracker 1.22.0)
+ 
+diff --git a/plugins/spec-workflow/review-tracker/server/orbstack.mjs b/plugins/spec-workflow/review-tracker/server/orbstack.mjs
+index dc737db..b5f62af 100644
+--- a/plugins/spec-workflow/review-tracker/server/orbstack.mjs
++++ b/plugins/spec-workflow/review-tracker/server/orbstack.mjs
+@@ -882,9 +882,12 @@ export const commandClaim = (command) => "check-" + digest(command).slice(0, 20)
+ // through the deployed app's own interface (app). Absent = not stated. Reviews may claim user-facing effects only from app.
+ export const CHECK_LEVELS = ["sql", "unit", "app"];
+ export const ONE_SIDED_WARNING = "one-sided check: the expected line is printed only behind `&& echo`, so once the condition stops holding the command prints nothing. If you adopt the finding on this receipt, a FIXED attestation can never replay it to show the fixed state: print the observed state in both outcomes (e.g. `echo \"assertions: $n; harness: $h\"`) and adopt with that receipt instead. Pass-only is fine for acceptance, pin and finding checks";
+-// A shell check whose last `&&` step only echoes the expected line: true when the line can appear in one outcome only.
++// A shell check whose last `&&` step only echoes the expected line, or that ends in an `if` with no other branch whose one
++// command echoes it: true when the line can appear in one outcome only.
+ export function oneSided(argv, expected) {
+   const script = (argv ?? []).join(" ");
++  const guarded = script.match(/(?:^|[;\n]|\s-l?c)\s*if\s[\s\S]*?[;\n]\s*then\s+((?:echo|printf)\b[^;\n|]*?)\s*[;\n]\s*fi[\s;]*$/);
++  if (guarded && !/[;\n]\s*(?:else|elif)\b/.test(script)) return guarded[1].includes(expected);
+   const steps = script.split("&&");
+   if (steps.length < 2) return false;
+   const last = steps.at(-1).trim();
+diff --git a/plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs b/plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs
+new file mode 100644
+index 0000000..19aa95b
+--- /dev/null
++++ b/plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs
+@@ -0,0 +1,25 @@
++// The one-sided check detector: a command that prints the expected line in one outcome only.
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { oneSided } from "../server/orbstack.mjs";
++
++const sh = (script) => ["sh", "-c", script];
++
++test("AC-1: an if with no other branch whose one command echoes the expected line is one-sided", () => {
++  assert.equal(oneSided(sh("if grep -q x f; then echo found; fi"), "found"), true);
++  assert.equal(oneSided(sh("n=1\nif [ $n -gt 0 ]\nthen\n  echo 'found'\nfi\n"), "found"), true);
++  assert.equal(oneSided(["bash", "-lc", "if test -f f; then printf 'found\\n'; fi;"], "found"), true);
++});
++
++test("AC-2: a command that prints in both outcomes, or another line, is not flagged", () => {
++  assert.equal(oneSided(sh("if grep -q x f; then echo found; else echo missing; fi"), "found"), false);
++  assert.equal(oneSided(sh("if a; then b; elif c; then echo found; fi"), "found"), false);
++  assert.equal(oneSided(sh("if grep -q x f; then echo other; fi"), "found"), false);
++  assert.equal(oneSided(sh("if grep -q x f; then echo found; fi; echo done"), "found"), false);
++  assert.equal(oneSided(sh("n=$(grep -c x f); echo \"found: $n\""), "found"), false);
++});
++
++test("AC-3: the `&&` shape is judged as before", () => {
++  assert.equal(oneSided(sh("grep -q x f && echo found"), "found"), true);
++  assert.equal(oneSided(sh("grep -q x f && echo found || echo missing"), "found"), false);
++});

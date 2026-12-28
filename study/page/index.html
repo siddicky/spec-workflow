@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Stale sign-off study</title>
+<meta name="claude:search" content="Progress page of a research study on code approved at one commit and merged at another. Shows the share of public GitHub merges that were stale, a tester that compares what five merge checks would decide, the evidence of one integration build, and open decisions. Green and white, with bar charts.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@700&family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1a17);--ink:light-dark(#0b2a24,#e9f3ef);--mute:light-dark(#4d6660,#a3bab3);--line:light-dark(#cfdcd7,#28403a);--field:light-dark(#eef5f1,#132620);--top:#00463c;--topink:#fff;--lime:#e6f5c8;--coral:#ff6f59;--no:light-dark(#b3321d,#ff8f7d);--yes:light-dark(#00614f,#a9dfb9)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(32px,5vw,64px) max(5vw,16px)}.in{max-width:1160px;margin:auto}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;font-weight:700;line-height:1.06;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,5.4vw,52px);max-width:19ch}h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:12px;max-width:26ch}
+h3{font-size:17px;margin:0 0 4px}p{margin:0 0 14px;max-width:68ch}a{color:inherit;text-underline-offset:3px}
+.top{background:var(--top);color:var(--topink)}.top p{color:#d3e6df}.top .lead{font-size:18px;margin-top:16px}
+.seg{display:flex;height:112px;margin:32px 0 6px;gap:2px}.seg div{flex:none}.seg .ok{flex:1;background:#1d6a5d}
+.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:18px;margin-top:22px}
+.keys b{display:block;font:700 30px/1.1 "Inter Tight",sans-serif}.keys span{color:#d3e6df;font-size:14px}.keys i{display:inline-block;width:12px;height:12px;margin-right:7px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(24px,4vw,56px)}
+.field{background:var(--field)}
+fieldset{border:0;padding:0;margin:0 0 18px}legend{font-weight:600;padding:0;margin-bottom:6px}
+.opt{display:flex;flex-wrap:wrap;gap:8px}.opt label{cursor:pointer}.opt input{position:absolute;opacity:0}
+.opt span{display:flex;align-items:center;min-height:44px;padding:8px 14px;border:1.5px solid var(--line);background:var(--bg)}
+.opt input:checked+span{background:var(--top);border-color:var(--top);color:#fff}.opt input:focus-visible+span{outline:3px solid var(--coral);outline-offset:2px}
+.gate{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 16px;padding:12px 0;border-top:1px solid var(--line)}.gate strong{font-weight:600}
+.gate em{font-style:normal;font-weight:700}.gate small{grid-column:1/-1;color:var(--mute);font-size:14px;line-height:1.45}
+.yes{color:var(--yes)}.no{color:var(--no)}.truth{font-weight:600;padding:12px 14px;background:var(--bg);border:1.5px solid var(--line)}
+.row{display:grid;grid-template-columns:130px minmax(0,1fr) 62px;gap:12px;align-items:center;margin:14px 0}.track{position:relative;height:22px}
+.track::before{content:"";position:absolute;inset:10px 0;background:var(--line)}.ci{position:absolute;top:8px;height:6px;background:light-dark(#7fb0a4,#4f8477)}.dot{position:absolute;top:4px;width:14px;height:14px;border-radius:50%;background:light-dark(#00463c,#e6f5c8);margin-left:-7px}
+.num{font-variant-numeric:tabular-nums;font-weight:600;text-align:right}
+table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:10px 14px 10px 0;border-top:1px solid var(--line);vertical-align:top}th{font-weight:600;border-top:0;color:var(--mute)}
+.ask li{margin-bottom:14px;max-width:72ch}.ask{padding-left:22px;margin:0}
+code{font-size:14px;overflow-wrap:anywhere}.note{color:var(--mute);font-size:14px}
+@media(max-width:600px){.row{grid-template-columns:92px minmax(0,1fr) 54px}.seg{height:84px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-top:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0 3px 8em}.stack td::before{content:attr(data-l);float:left;width:7.5em;margin-left:-8em;color:var(--mute)}}
+</style></head><body>
+<section class="band top"><div class="in">
+<h1 id="head"></h1><p class="lead" id="lead"></p>
+<div class="seg" id="seg" role="img"></div><p class="note" style="color:#d3e6df" id="segnote"></p>
+<div class="keys" id="keys"></div>
+</div></section>
+
+<section class="band field" id="try"><div class="in"><h2>Try it: what would each check decide?</h2>
+<p>A change is approved, then merged. Set what happened in between and see who lets it through.</p>
+<div class="two"><form id="f">
+<fieldset><legend>After the approval, the branch</legend><div class="opt" id="o-change"></div></fieldset>
+<fieldset><legend>The approval that counts was given for</legend><div class="opt" id="o-appr"></div></fieldset>
+<fieldset><legend>The tests really ran on</legend><div class="opt" id="o-ran"></div></fieldset>
+<fieldset><legend>The test receipt says they ran on</legend><div class="opt" id="o-says"></div></fieldset>
+<fieldset><legend>On the merged commit the tests would</legend><div class="opt" id="o-pass"></div></fieldset>
+</form><div><p class="truth" id="truth" aria-live="polite"></p><div id="gates" aria-live="polite"></div></div></div></div></section>
+
+<section class="band"><div class="in two"><div><h2>Declared coding agents look much like people</h2>
+<p id="grouptext"></p><div id="groups"></div><p class="note">Dot: share stale. Bar: 95% interval, resampling repositories. Agents are found by account, branch name or signature, so undeclared ones count as people.</p></div>
+<div><h2 id="mh"></h2><p id="mtext"></p><div id="months"></div><p class="note" id="mnote"></p></div></div></section>
+
+<section class="band field"><div class="in"><h2>One build, checked by both systems</h2>
+<p>SpecFlow's tracker now reports each test receipt, sign-off and merge to a running AIGov service, with one AIGov run per task and commit. No AIGov code was changed or copied.</p>
+<table class="stack"><thead><tr><th>Attempt</th><th>SpecFlow</th><th>AIGov</th></tr></thead><tbody>
+<tr><td>Tests and sign-off on the merged commit</td><td><b class="yes">Allowed.</b> Merged, checks passed</td><td><b class="yes">Allowed.</b> <code>VALID</code>, ledger chain intact</td></tr>
+<tr><td>A commit added after the tests</td><td><b class="no">Refused.</b> Branch moved since its recorded head</td><td><b class="no">Refused.</b> <code>missing_passed_evaluation_for_promotion</code></td></tr>
+<tr><td>AIGov service switched off</td><td><b class="no">Refused.</b> Nothing merged without an answer</td><td>Not reachable</td></tr>
+<tr><td>Receipt names a commit the tests never ran on</td><td>Not run in this build</td><td><b class="yes">Allowed, wrongly.</b> It sees only what the harness reports</td></tr></tbody></table>
+<p class="note" style="margin-top:14px">The change was a small real improvement to SpecFlow. A Claude session wrote the patch and scripts applied it and signed it off, so this shows the connection works, not that agents behave this way.</p></div></section>
+
+<section class="band"><div class="in"><h2>What I need from you</h2><ol class="ask" id="ask"></ol>
+<h3 style="margin-top:26px">Estimated cost of the experiment</h3>
+<table class="stack"><thead><tr><th>Study</th><th>Episodes</th><th>Haiku 4.5</th><th>Sonnet 5.6</th></tr></thead><tbody>
+<tr><td>Pilot, 16 tasks, 2 repeats, 7 arms</td><td>224</td><td>$137</td><td>$249</td></tr><tr><td>Full, 80 tasks, 3 repeats, 7 arms</td><td>1,680</td><td>$1,025</td><td>$1,865</td></tr></tbody></table>
+<p class="note" style="margin-top:12px">List prices on 28 December 2026. The size of a typical call is assumed until the pilot measures it. Repeating the study with budgets matched in tokens costs about as much again.</p></div></section>
+
+<section class="band field"><div class="in two"><div><h2>Where the work stands</h2><table><tbody id="status"></tbody></table></div>
+<div><h2>For your co-author</h2><p><a href="https://claude.ai/artifact/Pu6cnNstVDHoJ7fQ7iGtiw">The two-page paper outline</a> is a separate document you can both edit and comment on. It is private until you share it.</p>
+<h3>What the paper no longer claims</h3><p>Comparing the approved with the merged commit is not new: <a href="https://arxiv.org/abs/2610.28683">Manji, October 2026</a> did it on one company's repository. What remains is the rate across public repositories, what GitHub's free settings leave open, and the equal-compute experiment.</p>
+<h3>Data limits</h3><p id="limits"></p><p class="note" id="stamp"></p></div></div></section>
+<script>{
+const D={"lead_month": "2025-09", "headline": "One approved merge in six went in at a different commit than the one approved", "monthtext": "September 2025 is complete: all 720 hours. The other months since late 2020 are downloading, about one per quarter first.", "monthnote": "More months appear here as they finish.", "limits": "GH Archive is not complete. About 16% of review events were missing in September 2025, which makes some fresh merges look stale; correcting for that gives 15.7%. Losses grow later, so months from September 2026 on will come from a fuller public mirror. No file contents were compared, so this is an upper figure for changed code.", "stamp": "Updated 28 December 2026.", "asks": [["A spending cap for the pilot.", "I suggest $300 on Sonnet 5.6. That covers the 16-task pilot in dollars. The runner stops before it would pass the cap. Nothing paid has run."], ["An API key once the cap is set.", "I will open a secure form for it. Please do not paste it in chat."], ["Your co-author's yes on the scope.", "The outline ends with the decisions you both need to make."], ["A decision on licences.", "AIGov Core is AGPL-3.0 and SpecFlow is proprietary. They only talk over HTTP today. Decide what the public artifact may include."], ["Leave to read sampled public pull requests from GitHub.", "It is needed to say whether a stale merge changed source, tests or build files. This session can only read your own repository there."]], "status": [["Census", "1 full month done, the next is downloading. A second labeller who never saw the first pipeline is checking 500 cases."], ["Integration", "Working, off by default. All its tests pass, including against the real AIGov service."], ["Experiment harness", "Seven arms and the equal-budget rule are written. Tests with fake models are under way."], ["Hidden tasks", "Two separate groups are writing 16. No builder has seen them."], ["Reusable receipts", "Tool built; its safety test on real history is running."], ["Related work", "Done: 34 numbered sources, GitHub's settings and the conference rules."], ["Paper", "Outline ready. The draft follows the pilot."]], "months": [{"month": "2025-09", "all": {"merged_approved": 314363, "repositories": 83941, "stale": 51104, "share": 0.16256, "ci95": [0.15688, 0.16774], "mean_of_repository_shares": 0.1291, "largest_repository_share_of_rows": 0.01143}, "groups": {"person": {"merged_approved": 226060, "repositories": 62072, "stale": 40130, "share": 0.17752, "ci95": [0.16994, 0.18461], "mean_of_repository_shares": 0.14808, "largest_repository_share_of_rows": 0.0159}, "agent": {"merged_approved": 7745, "repositories": 4008, "stale": 1281, "share": 0.1654, "ci95": [0.14508, 0.19331], "mean_of_repository_shares": 0.13545, "largest_repository_share_of_rows": 0.0133}, "bot": {"merged_approved": 80558, "repositories": 24820, "stale": 9693, "share": 0.12032, "ci95": [0.11448, 0.12598], "mean_of_repository_shares": 0.08626, "largest_repository_share_of_rows": 0.00739}}, "causes": {"untraced": 18783, "base_merge": 4544, "rebase_same_commits": 2415, "new_commits": 25362}, "share_corrected_for_lost_events": 0.15681, "review_event_coverage": 0.8361, "source": "census"}], "lead": {"month": "2025-09", "all": {"merged_approved": 314363, "repositories": 83941, "stale": 51104, "share": 0.16256, "ci95": [0.15688, 0.16774], "mean_of_repository_shares": 0.1291, "largest_repository_share_of_rows": 0.01143}, "groups": {"person": {"merged_approved": 226060, "repositories": 62072, "stale": 40130, "share": 0.17752, "ci95": [0.16994, 0.18461], "mean_of_repository_shares": 0.14808, "largest_repository_share_of_rows": 0.0159}, "agent": {"merged_approved": 7745, "repositories": 4008, "stale": 1281, "share": 0.1654, "ci95": [0.14508, 0.19331], "mean_of_repository_shares": 0.13545, "largest_repository_share_of_rows": 0.0133}, "bot": {"merged_approved": 80558, "repositories": 24820, "stale": 9693, "share": 0.12032, "ci95": [0.11448, 0.12598], "mean_of_repository_shares": 0.08626, "largest_repository_share_of_rows": 0.00739}}, "causes": {"untraced": 18783, "base_merge": 4544, "rebase_same_commits": 2415, "new_commits": 25362}, "share_corrected_for_lost_events": 0.15681, "review_event_coverage": 0.8361, "source": "census"}};
+const $=i=>document.getElementById(i),pc=x=>(100*x).toFixed(1)+'%',n=x=>x.toLocaleString('en-US'),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const M=D.lead,a=M.all,C=M.causes,name=m=>new Date(m+'-15T12:00').toLocaleDateString('en-US',{month:'long',year:'numeric'});
+$('head').textContent=D.headline;
+$('lead').textContent=`${n(a.stale)} of ${n(a.merged_approved)} approved pull requests merged in ${name(M.month)} went in at a commit other than the last one approved, across ${n(a.repositories)} public repositories. 95% interval ${pc(a.ci95[0])} to ${pc(a.ci95[1])}.`;
+const parts=[['new_commits','#ff6f59','New commits after approval'],['base_merge','#f5b83d','Only the base branch merged in'],['rebase_same_commits','#8fd3c4','Same commits, rebased'],['untraced','#e6f5c8','Change not visible in the data']];
+$('seg').innerHTML=parts.map(([k,c])=>`<div style="width:${100*C[k]/a.merged_approved}%;background:${c}"></div>`).join('')+'<div class="ok"></div>';
+$('seg').setAttribute('aria-label',`Of all approved merges, ${pc(a.share)} were stale`);
+$('segnote').textContent='The full width is every approved merge. The dark green part was merged at the approved commit.';
+$('keys').innerHTML=parts.map(([k,c,t])=>`<div><b>${pc(C[k]/a.merged_approved)}</b><span><i style="background:${c}"></i>${t}</span></div>`).join('');
+const scale=.3,row=(l,s,ci)=>`<div class="row"><span>${esc(l)}</span><div class="track"><span class="ci" style="left:${100*ci[0]/scale}%;width:${100*(ci[1]-ci[0])/scale}%"></span><span class="dot" style="left:${100*s/scale}%"></span></div><span class="num">${pc(s)}</span></div>`;
+const G=M.groups;$('groups').innerHTML=[['People','person'],['Coding agents','agent'],['Other bots','bot']].map(([l,k])=>row(l,G[k].share,G[k].ci95)).join('');
+$('grouptext').textContent=`In ${name(M.month)}, ${pc(G.agent.share)} of ${n(G.agent.merged_approved)} approved agent merges were stale, against ${pc(G.person.share)} for people. The intervals overlap.`;
+$('mh').textContent=D.months.length>1?'Month by month':'The rest of the years are loading';
+$('mtext').textContent=D.monthtext;$('months').innerHTML=D.months.map(m=>row(name(m.month).replace(/(\w{3})\w*/,'$1'),m.all.share,m.all.ci95)).join('');$('mnote').textContent=D.monthnote;
+$('limits').textContent=D.limits;$('stamp').textContent=D.stamp;
+$('ask').innerHTML=D.asks.map(x=>`<li><b>${esc(x[0])}</b> ${esc(x[1])}</li>`).join('');
+$('status').innerHTML=D.status.map(x=>`<tr><td><b>${esc(x[0])}</b></td><td>${esc(x[1])}</td></tr>`).join('');
+const O={change:[['code','got a new commit'],['base','merged in the base branch'],['none','did not change']],appr:[['old','the earlier commit'],['new','the merged commit']],ran:[['old','the earlier commit'],['new','the merged commit']],says:[['old','the earlier commit'],['new','the merged commit']],pass:[['no','fail'],['yes','pass']]};
+for(const k in O)$('o-'+k).innerHTML=O[k].map(([v,t],i)=>`<label><input type="radio" name="${k}" id="${k}-${v}" value="${v}"${i?'':' checked'}><span>${t}</span></label>`).join('');
+const show=()=>{const v=Object.fromEntries(new FormData($('f')));const same=v.change==='none';
+ for(const k of['appr','ran','says'])for(const e of $('f').elements[k])e.disabled=same;
+ const at=k=>same||v[k]==='new',A=at('appr'),R=at('ran'),S=at('says'),P=v.pass==='yes',lie=S&&!R,good=A&&P;
+ $('truth').textContent=A&&P?'This merge is fine: the merged commit was approved and its tests pass.':A?'This merge is bad: the tests fail on the merged commit.':P?'Nobody approved the merged commit, although its tests pass.':'This merge is bad: nobody approved the merged commit, and its tests fail.';
+ const honest=A&&R&&S&&P,stale=v.change==='code'&&!A&&!R&&!S&&!P,ran='Seen on the real system.',rule='From its rules; this case was not run.';
+ const g=[['No check',true,'An approval exists, for some version.',''],
+ ['GitHub, free settings on',A&&S,A&&S?(lie?'The status check names this commit, and GitHub takes its word.':'Approval and checks are for the latest commit.'):!A?'Dismissing stale approvals removes this one.':'Required checks must be on the latest commit.','From GitHub\u2019s documentation; not run.'],
+ ['SpecFlow',A&&S&&P,!A||!S?'Its evidence is for another commit.':P?'Evidence matches, and its own re-run of the checks passes.':'It runs the checks again when merging, and they fail.',honest||stale?ran:rule],
+ ['AIGov',A&&S,A&&S?(lie?'It is told the tests ran here and cannot tell otherwise.':P?'This commit\u2019s run has passing tests and an approval.':'It relies on the reported result.'):'This commit\u2019s run lacks a passing test or an approval.',honest||stale||(lie&&A)?ran:rule],
+ ['SpecFlow and AIGov',A&&S&&P,A&&S&&P?'Both agree.':'At least one of them refuses.',honest||stale?ran:rule]];
+ $('gates').innerHTML=g.map(([t,ok,w,src])=>`<div class="gate"><strong>${t}</strong><em class="${ok===good?'yes':'no'}">${ok?'Merges':'Refuses'}${ok===good?'':', wrongly'}</em><small>${w} ${src}</small></div>`).join('')};
+$('f').addEventListener('change',show);show();
+for(const c of document.querySelectorAll('.stack td')){const h=c.closest('table').tHead;if(h)c.dataset.l=h.rows[0].cells[c.cellIndex].textContent}
+}</script>
+<script type="module">const h=self.claude?.hot;h?.snapshot?.(()=>({v:[...document.querySelectorAll('#f input:checked')].map(e=>e.id)}));h?.ready?.(d=>{for(const i of d.v||[]){const e=document.getElementById(i);if(e){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}))}}})</script>
+</body></html>

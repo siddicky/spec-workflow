@@ -1,0 +1,43 @@
+{
+  "setup": [],
+  "wave": 1,
+  "baseline": true,
+  "lanes": [
+    {
+      "id": "L-1",
+      "task_id": "T-1",
+      "branch": "spec-ralph/change-fe7e91b8/T-1-l1",
+      "sha": "2e683f3d8aaf295134e385630b09312d3341c682"
+    }
+  ],
+  "changed_since": "c99249325adbcf44930a65a74e260fc4ef427804",
+  "changed_from": "c99249325adbcf44930a65a74e260fc4ef427804",
+  "checks": {
+    "verification": [
+      {
+        "cmd": "node --check plugins/spec-workflow/review-tracker/server/orbstack.mjs"
+      }
+    ],
+    "merge": [],
+    "local": [
+      {
+        "task_id": "T-1",
+        "ac": "AC-1",
+        "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "behavior": "new"
+      },
+      {
+        "task_id": "T-1",
+        "ac": "AC-2",
+        "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "behavior": "new"
+      },
+      {
+        "task_id": "T-1",
+        "ac": "AC-3",
+        "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+        "behavior": "new"
+      }
+    ]
+  }
+}

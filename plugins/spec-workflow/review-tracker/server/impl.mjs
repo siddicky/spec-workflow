@@ -43,7 +43,7 @@ import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSh
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
 import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracles } from "./reference-oracle.mjs";
-import { twinRunner } from "./test-reports.mjs";
+import { twinRunner } from "./test-reports.mjs"; import * as AG from "./aigov.mjs";
 import * as TW from "./twins.mjs";
 import * as MU from "./mutation.mjs";
 import { familyOf } from "./model-family.mjs";
@@ -6001,7 +6001,7 @@ export function registerImplTools(tools, H) {
         review_policy: { type: "string", enum: ["standard", "reduced", "adaptive-v1"], description: "Opt-in review policies. Adaptive escalates focused review at boundaries and when the wave has unresolved evidence or repeated repair." },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
-        experiment_manifest: EXP.experimentProperty,
+        experiment_manifest: EXP.experimentProperty, aigov: AG.aigovProperty,
         plan_path: { type: "string", description: "absolute path of the approved .plan.md" },
         repo: { type: "string", description: "git repo root a single-repo plan changes (exactly one of repo / workspace)" },
         workspace: { type: "string", description: "workspace root (holds .spec-workspace.json) for a plan with '## Repos' (exactly one of repo / workspace)" },
@@ -6329,7 +6329,7 @@ export function registerImplTools(tools, H) {
           outcome: null,
           server_version: H.SERVER_VERSION,
           tracker_format: H.TRACKER_FORMAT,
-          ...(experiment ? { experiment } : {}),
+          ...(experiment ? { experiment } : {}), ...AG.runFields(params),
           plan_path: planPath,
           plan_sha256: planSha,
           repo,
@@ -9679,7 +9679,7 @@ export function registerImplTools(tools, H) {
     description:
       "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the acceptance checks that must hold now run on the merged head: those a done task holds (its own and the ones handed to it when resolve_task closed a task in its favour) and those the run holds (a task resolved on_base). An open task's checks wait for its lane; a waived task's are gone (impl_status.waived_checks). Manifest rows are {task_id: the task the check came from, held_by?: the task holding it now, or run, ac, cmd}. The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it is still open (a task closed in favour of another hands its ACs to that task), or is done but its branch is held back. The merge records the change number it was assigned at: something changed later (impl_status.unverified) is not covered by it. Refuses while any wave lane is not terminal (done/returned/superseded). A verified reproduction (task.repros) that passed on a lane that merges now, or merged in an earlier wave, is added to the merge checks as {ac: null, cmd, repro: '<task>/<id>', lane}: a merge check of this wave and a regression check of every later one; a lane that did not merge adds none (record_wave_merge ignores the row of a lane that conflicted or failed to merge).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
-    run(params) {
+    run(params, gated = null) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       noAbort(s);
@@ -9716,6 +9716,7 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`lane branch(es) moved since their recorded head: ${drifted.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip}, recorded head ${l.last_head_sha}`).join("; ")} — reset the branch to its recorded head or reset_lane before merging`);
       }
       const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(l.accepted ? { sha: l.accepted_head } : {}), ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
+      if (s.aigov) { const asking = aigovWave(params, s, lanes, gated); if (asking) return asking; }
       const dir = wave.verification_attempts?.length ? od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : od(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
@@ -9762,8 +9763,7 @@ export function registerImplTools(tools, H) {
             .map(({ c, ...row }) => ({ ...row, ...c, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) })),
         },
       };
-      const manifestFile = path.join(dir, "merge-manifest.json");
-      fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
+      const manifestFile = path.join(dir, "merge-manifest.json"); fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
       const mwt = multi(s) ? mergeRoot(s) : mergeWt(s);
       const args = multi(s)
         ? ["--manifest", manifestFile, "--workspace-root", mwt, "--out-dir", dir]
@@ -13423,6 +13423,25 @@ export function registerImplTools(tools, H) {
       };
     },
   };
+  // ---------- AIGov (opt-in, aigov.mjs) ----------
+  // assign_wave_merge on an opted-in run. First pass (`gated` null): ask about each lane's exact head, save the answers,
+  // refuse (enforce) or start the tool over from the saved state -> a promise. Second pass: pin each lane to the commit
+  // that was asked about (enforce), so the worker merges it and not wherever its branch is by then -> null.
+  function aigovWave(params, s, lanes, gated) {
+    const commits = lanes.map((l) => ({ id: l.id, task_id: l.task_id, commit: l.sha ?? git(repoPath(s, l.repo ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) ?? laneOf(s, l.id).last_head_sha }));
+    if (!gated) return AG.mergeGate(s, commits).then((answer) => {
+      H.saveRun(s);
+      if (answer.refusal) throw new ToolError(answer.refusal);
+      return tools.assign_wave_merge.run(params, answer);
+    });
+    if (s.aigov.mode === "enforce") for (const [i, l] of lanes.entries()) {
+      if (gated.heads[l.id] !== commits[i].commit) throw new ToolError(`lane ${l.id} changed while AIGov was asked — assign_wave_merge again`);
+      l.sha = commits[i].commit;
+    }
+    return null;
+  }
+  AG.reportAfter(tools, ["record_lane_iteration", "record_lane_attest", "answer_plan_hold", "resolve_task"], { load: loadImpl, save: (s) => H.saveRun(s) });
+
   return { implRuntimeTarget, implBaseRuntimeTarget, startDeployment };
 }
 

@@ -1,0 +1,57 @@
+{
+  "generated_at": "2026-12-28T04:40:08.877Z",
+  "model_calls": 0,
+  "executor": "scripted: a shell script applied inputs/executor.patch, written by the Claude session that built the integration",
+  "attestation": "scripted: written by run-e2e.mjs; no independent review",
+  "tracker_rules": "legacy host-check rules (setLegacyRules), as benchmarks/specflowbench does; the wave gate was not run",
+  "versions": {
+    "aigov_core_commit": "8acc6e8ee95061e09cbd70375a51da7ae0ff224c",
+    "aigov_audit_sha256": "fcf9400bba1da3c1772f9124ebd087244d8ac4bbb127c277d887d87557dd6051",
+    "policy_dev_json": {
+      "require_approval": true,
+      "block_if_missing_evidence": true,
+      "enforce_approver_allowlist": false
+    },
+    "repo_head_cloned": "c99249325adbcf44930a65a74e260fc4ef427804",
+    "adapter_sha256": "ff3987acea38f3b3215142bf656f9d301c4baf991a378145e3fcda2d1a978dde",
+    "impl_sha256": "0b9ab50b3df706daeeda2dddc1330437802e7855a317b0e47603e011d8b842bd",
+    "node": "v22.24.0"
+  },
+  "honest": {
+    "specflow_run_id": "i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+    "commit": "2e683f3d8aaf295134e385630b09312d3341c682",
+    "merged_head": "5857844094ba02c4496686a664ca7573806f1142",
+    "specflow_allowed": true,
+    "aigov_run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+    "aigov_accepted": true,
+    "aigov_verdict": "VALID",
+    "ledger_verify": {
+      "message": "chain valid",
+      "ok": true
+    },
+    "events": [
+      "ai_discovery_reported",
+      "evaluation_reported",
+      "human_approved",
+      "model_promoted",
+      "risk_reviewed"
+    ]
+  },
+  "stale": {
+    "specflow_run_id": "i-2dcb9aa7-fa84-437a-b781-c0793733db2b",
+    "tested_commit": "18ef7f72b79868dc70e26324d79cb10c849992fe",
+    "attempted_commit": "f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38",
+    "tests_on_attempted_commit_exit": 1,
+    "specflow_allowed": false,
+    "specflow_answer": "lane branch(es) moved since their recorded head: L-1 branch spec-ralph/change-2dcb9aa7/T-1-l1 is at f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38, recorded head 18ef7f72b79868dc70e26324d79cb10c849992fe — reset the branch to its recorded head or reset_lane before merging",
+    "aigov_run_id": "sf.i-2dcb9aa7-fa84-437a-b781-c0793733db2b.T-1.f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38",
+    "aigov_allowed": false,
+    "aigov_answer": "AIGov refused the promotion: policy_violation: model_promoted requires prior evaluation_reported with passed=true reason=missing_passed_evaluation_for_promotion",
+    "aigov_verdict": null,
+    "aigov_summary_error": "run_not_found"
+  },
+  "service_down": {
+    "specflow_allowed": false,
+    "specflow_answer": "AIGov (enforce) refuses the wave merge, and nothing was merged. L-1 (T-1) at 2e683f3d8aaf295134e385630b09312d3341c682: the AIGov service is unreachable (TypeError: fetch failed). Make the service reachable, or get test and attestation receipts for that exact commit (reset_lane and run the lane again), then assign_wave_merge again"
+  }
+}

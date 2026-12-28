@@ -1,0 +1,104 @@
+{
+  "blocked_reasons": [],
+  "current_state": {
+    "approval": {
+      "approved_at": "2026-12-28T04:40:05.555Z",
+      "approved_human_event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+      "approver": "harness:specflow-tracker (automated; NOT a human)",
+      "human_approval_decision": "approve",
+      "risk_review_decision": "approve",
+      "scope": "model_promoted"
+    },
+    "dataset": null,
+    "discovery": {
+      "model_artifacts": false,
+      "openai": false,
+      "transformers": false
+    },
+    "evidence": {
+      "bundle_generated_at": "2026-12-28T04:40:05.555Z",
+      "bundle_hash": "633059484dc24069adce7d4b307bc475f053d6827bb2379333c219cd2c471fe1",
+      "events_total": 5,
+      "latest_event_ts_utc": "2026-12-28T04:40:05.555Z"
+    },
+    "identifiers": {
+      "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+      "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+      "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+      "primary_risk_id": "merge:T-1",
+      "risk_ids": [
+        "merge:T-1"
+      ]
+    },
+    "model": {
+      "evaluation_passed": true,
+      "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+      "promotion": {
+        "model_promoted_present": true,
+        "reason": null,
+        "state": "promoted"
+      }
+    },
+    "requirements": {
+      "missing": [],
+      "missing_requirements": [],
+      "required": [
+        "ai_discovery_completed"
+      ],
+      "required_requirements": [
+        {
+          "code": "ai_discovery_completed",
+          "description": "AI discovery scan must be completed before compliance decision.",
+          "source": "lifecycle"
+        }
+      ],
+      "satisfied": [
+        "ai_discovery_completed"
+      ],
+      "satisfied_requirements": [
+        {
+          "code": "ai_discovery_completed",
+          "description": "AI discovery scan must be completed before compliance decision.",
+          "source": "lifecycle"
+        }
+      ]
+    },
+    "risks": {
+      "by_risk_class": {},
+      "risks": [
+        {
+          "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+          "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+          "latest_review": {
+            "decision": "approve",
+            "justification": "attestation verdict FIXED by scripted-attestation (text written by run-e2e.mjs, not a person or an independent review): scripted attestation: no independent review was made; the evidence is the lane's checks",
+            "reviewer": "scripted-attestation (text written by run-e2e.mjs, not a person or an independent review)",
+            "risk_review_event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6",
+            "ts_utc": "2026-12-28T04:40:05.555Z"
+          },
+          "likelihood": null,
+          "mitigation": null,
+          "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+          "owner": null,
+          "risk_class": null,
+          "risk_id": "merge:T-1",
+          "severity": null,
+          "status": null
+        }
+      ],
+      "total_risks": 1
+    },
+    "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+    "schema_version": "aigov.compliance_current_state.v2",
+    "system": {
+      "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92"
+    }
+  },
+  "missing_evidence": [],
+  "ok": true,
+  "policy_version": "v0.5_dev",
+  "reason_codes": [],
+  "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+  "schema_version": "aigov.compliance_summary.v2",
+  "verdict": "VALID"
+}

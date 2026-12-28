@@ -1,0 +1,29 @@
+{
+  "tested_commit": "18ef7f72b79868dc70e26324d79cb10c849992fe",
+  "advanced_commit": "f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38",
+  "tests_on_advanced_commit_exit": 1,
+  "specflow": {
+    "allowed": false,
+    "message": "lane branch(es) moved since their recorded head: L-1 branch spec-ralph/change-2dcb9aa7/T-1-l1 is at f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38, recorded head 18ef7f72b79868dc70e26324d79cb10c849992fe — reset the branch to its recorded head or reset_lane before merging"
+  },
+  "aigov": {
+    "lane_id": "L-1",
+    "task_id": "T-1",
+    "commit": "f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38",
+    "aigov_run_id": "sf.i-2dcb9aa7-fa84-437a-b781-c0793733db2b.T-1.f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38",
+    "checked_at": "2026-12-28T04:39:55.525Z",
+    "promotion": {
+      "accepted": false,
+      "status": 400,
+      "message": "policy_violation: model_promoted requires prior evaluation_reported with passed=true reason=missing_passed_evaluation_for_promotion"
+    },
+    "summary": {
+      "status": 404,
+      "verdict": null,
+      "reason_codes": [],
+      "error": "run_not_found"
+    },
+    "allowed": false,
+    "refusal": "AIGov refused the promotion: policy_violation: model_promoted requires prior evaluation_reported with passed=true reason=missing_passed_evaluation_for_promotion"
+  }
+}

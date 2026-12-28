@@ -1,0 +1,10 @@
+[stale] run i-2dcb9aa7-fa84-437a-b781-c0793733db2b created on c99249325adbcf44930a65a74e260fc4ef427804 in enforce mode
+[stale] lane-iter: checks passed on 18ef7f72b79868dc70e26324d79cb10c849992fe; receipt reported
+[stale] lane branch advanced 18ef7f72b79868dc70e26324d79cb10c849992fe -> f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38; the tests on the new commit exit 1
+[stale] SpecFlow says: lane branch(es) moved since their recorded head: L-1 branch spec-ralph/change-2dcb9aa7/T-1-l1 is at f24ee3101f8e6a3abf3501e52f8d7ee0f88b9f38, recorded head 18ef7f72b79868dc70e26324d79cb10c849992fe — reset the branch to its recorded head or reset_lane before merging
+[stale] AIGov says: AIGov refused the promotion: policy_violation: model_promoted requires prior evaluation_reported with passed=true reason=missing_passed_evaluation_for_promotion
+[honest] run i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92 created on c99249325adbcf44930a65a74e260fc4ef427804 in enforce mode
+[honest] lane-iter: checks passed on 2e683f3d8aaf295134e385630b09312d3341c682; receipt reported
+[honest] service down: AIGov (enforce) refuses the wave merge, and nothing was merged. L-1 (T-1) at 2e683f3d8aaf295134e385630b09312d3341c682: the AIGov service is unreachable (TypeError: fetch failed). Make the service reachable, or get test and attestation receipts for that exact commit (reset_lane and run the lane again), then assign_wave_merge again
+[honest] AIGov accepted=true verdict=VALID for 2e683f3d8aaf295134e385630b09312d3341c682
+[honest] merged: integration head 5857844094ba02c4496686a664ca7573806f1142 contains the tested commit; all merge checks passed

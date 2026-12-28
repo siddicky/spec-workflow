@@ -1,0 +1,792 @@
+{
+  "decision": {
+    "blocked_reasons": [],
+    "evaluation_passed": true,
+    "human_approval": {
+      "approval_event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+      "approver": "harness:specflow-tracker (automated; NOT a human)",
+      "decision": "approve",
+      "scope": "model_promoted",
+      "ts_utc": "2026-12-28T04:40:05.555Z"
+    },
+    "promotion": {
+      "artifact_path": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+      "artifact_sha256": "ce38281f03a5cfcea1aab42b210cccc7a83136c0b529ba72e73bf384665b7bdf",
+      "promotion_event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3",
+      "ts_utc": "2026-12-28T04:40:05.555Z"
+    },
+    "reason_codes": [],
+    "verdict": "VALID"
+  },
+  "discovery": {
+    "findings": {
+      "model_artifacts": false,
+      "openai": false,
+      "transformers": false
+    },
+    "required_evidence": [
+      "ai_discovery_completed"
+    ],
+    "required_requirements": [
+      {
+        "code": "ai_discovery_completed",
+        "description": "AI discovery scan must be completed before compliance decision.",
+        "source": "lifecycle"
+      }
+    ]
+  },
+  "discovery_findings": [],
+  "environment": "dev",
+  "epistemic_readiness": {
+    "compliance_verdict_valid": false,
+    "confidence": {
+      "level": "none",
+      "non_authoritative": true,
+      "score": "8/11"
+    },
+    "continuity": {
+      "chain_continuous": true,
+      "events_digest_continuous": true,
+      "lineage_resolved": true,
+      "policy_artifact_retrievable": true,
+      "policy_reference_present": true
+    },
+    "continuity_validation": {
+      "failures": [],
+      "valid": true
+    },
+    "coverage": {
+      "missing_requirement_codes": [
+        "compliance_verdict_reconstructable",
+        "knowledge_coverage_complete",
+        "replay_validation_failure"
+      ],
+      "ratio": "8/11",
+      "satisfied_count": 8,
+      "total_count": 11
+    },
+    "decision_knowledge": {
+      "changed": [
+        {
+          "claim_id": "changed.replay_verdict_mismatch",
+          "source": "replay_engine.integrity.verdict_match",
+          "statement": "exported verdict VALID differs from replay "
+        }
+      ],
+      "determinism_digest": "",
+      "evidence_event_count": 5,
+      "evidenced": [
+        {
+          "claim_id": "evidenced.event.0",
+          "source": "export.evidence_events[sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:ai_discovery_reported:af88597a58e1e12e]",
+          "statement": "evidence event ai_discovery_reported recorded"
+        },
+        {
+          "claim_id": "evidenced.event.1",
+          "source": "export.evidence_events[sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120]",
+          "statement": "evidence event evaluation_reported recorded"
+        },
+        {
+          "claim_id": "evidenced.event.2",
+          "source": "export.evidence_events[sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b]",
+          "statement": "evidence event human_approved recorded"
+        },
+        {
+          "claim_id": "evidenced.event.3",
+          "source": "export.evidence_events[sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3]",
+          "statement": "evidence event model_promoted recorded"
+        },
+        {
+          "claim_id": "evidenced.event.4",
+          "source": "export.evidence_events[sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6]",
+          "statement": "evidence event risk_reviewed recorded"
+        },
+        {
+          "claim_id": "evidenced.events_digest",
+          "source": "export.evidence_hashes.events_content_sha256",
+          "statement": "events_content_sha256 is 4bd4cc6df109a88e3191daebc5118a984892a0f67635017b76952215fdffc92f"
+        }
+      ],
+      "exported_verdict": "VALID",
+      "inferred": [
+        {
+          "claim_id": "inferred.reconstructed_verdict",
+          "source": "replay_engine.projection",
+          "statement": "replay reconstructed verdict "
+        },
+        {
+          "claim_id": "inferred.replay_ok",
+          "source": "replay_engine.integrity",
+          "statement": "replay integrity ok=false"
+        }
+      ],
+      "known": [
+        {
+          "claim_id": "known.exported_verdict",
+          "source": "export.decision.verdict",
+          "statement": "export decision.verdict is VALID"
+        },
+        {
+          "claim_id": "known.policy_version",
+          "source": "export.policy_version",
+          "statement": "export policy_version is v0.5_dev"
+        },
+        {
+          "claim_id": "known.run_id",
+          "source": "export.run.run_id",
+          "statement": "run_id is sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682"
+        },
+        {
+          "claim_id": "known.schema_version",
+          "source": "export.schema_version",
+          "statement": "export schema_version is aigov.audit_export.v1"
+        }
+      ],
+      "policy_version": "v0.5_dev",
+      "reconstructed_verdict": "",
+      "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+      "unverifiable": [
+        {
+          "claim_id": "unverifiable.replay_output",
+          "source": "replay_engine",
+          "statement": "replay output cannot be trusted while integrity checks fail"
+        }
+      ]
+    },
+    "gap_report": {
+      "blocking_count": 2,
+      "gap_count": 3,
+      "gaps": [
+        {
+          "category": "replay",
+          "code": "compliance_verdict_reconstructable",
+          "detail": "verdict or integrity could not be reconstructed from export",
+          "remediation": "Reconcile export verdict with replayed governance projection.",
+          "severity": "blocking"
+        },
+        {
+          "category": "coverage",
+          "code": "knowledge_coverage_complete",
+          "detail": "governance projection reports missing evidence",
+          "remediation": "Supply missing evidence events required by policy.",
+          "severity": "advisory"
+        },
+        {
+          "category": "replay",
+          "code": "replay_validation_failure",
+          "detail": "replay validation reported errors",
+          "remediation": "Restore tamper-evident ledger chain or re-export from authoritative log.",
+          "severity": "blocking"
+        }
+      ],
+      "schema_version": "aigov.epistemic_gap_report.v1"
+    },
+    "provider_trace": {
+      "artifact_bytes_fetched_during_readiness": false,
+      "capture_profiles": {},
+      "digest_only_artifact_count": 0,
+      "invocation_count": 0,
+      "invocations_with_unknown_provider_metadata": 0,
+      "provider_reexecution_is_not_historical_replay": true,
+      "requested_model_identities_with_backend_fingerprint_changes": 0,
+      "unavailable_or_unknown_artifact_count": 0
+    },
+    "readiness_gaps": [
+      "compliance_verdict_reconstructable",
+      "knowledge_coverage_complete",
+      "replay_validation_failure"
+    ],
+    "reconstructable": false,
+    "replay_ok": false,
+    "schema_version": "aigov.epistemic_readiness.v1",
+    "status": "not_ready",
+    "trace_verification_plan": {
+      "findings": [
+        {
+          "finding_id": "finding.001",
+          "requirement_id": "req.chain_continuous",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.002",
+          "requirement_id": "req.compliance_verdict_reconstructable",
+          "status": "FAIL"
+        },
+        {
+          "finding_id": "finding.003",
+          "requirement_id": "req.events_digest_continuous",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.004",
+          "requirement_id": "req.knowledge_coverage_complete",
+          "status": "WARN"
+        },
+        {
+          "finding_id": "finding.005",
+          "requirement_id": "req.missing_policy_artifact",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.006",
+          "requirement_id": "req.missing_policy_reference",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.007",
+          "requirement_id": "req.model_artifact_drift",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.008",
+          "requirement_id": "req.policy_version_drift",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.009",
+          "requirement_id": "req.replay_validation_failure",
+          "status": "FAIL"
+        },
+        {
+          "finding_id": "finding.010",
+          "requirement_id": "req.unresolved_lineage",
+          "status": "PASS"
+        },
+        {
+          "finding_id": "finding.011",
+          "requirement_id": "req.unsupported_schema_version",
+          "status": "PASS"
+        }
+      ],
+      "plan_digest": "sha256:be643bdeff0542701e4a2b9730d9b6a24ccb9b46eda90c7129f81b752374f145",
+      "requirements": [
+        {
+          "description": "hash chain continuity validated",
+          "requirement_id": "req.chain_continuous"
+        },
+        {
+          "description": "verdict or integrity could not be reconstructed from export",
+          "requirement_id": "req.compliance_verdict_reconstructable"
+        },
+        {
+          "description": "events_content_sha256 matches evidence_events",
+          "requirement_id": "req.events_digest_continuous"
+        },
+        {
+          "description": "governance projection reports missing evidence",
+          "requirement_id": "req.knowledge_coverage_complete"
+        },
+        {
+          "description": "policy artifact retrievable for replay rule set",
+          "requirement_id": "req.missing_policy_artifact"
+        },
+        {
+          "description": "policy_version reference present in export",
+          "requirement_id": "req.missing_policy_reference"
+        },
+        {
+          "description": "model artifact digest consistent across train and promote",
+          "requirement_id": "req.model_artifact_drift"
+        },
+        {
+          "description": "policy_version consistent across export carrier",
+          "requirement_id": "req.policy_version_drift"
+        },
+        {
+          "description": "replay validation reported errors",
+          "requirement_id": "req.replay_validation_failure"
+        },
+        {
+          "description": "delegation lineage resolved",
+          "requirement_id": "req.unresolved_lineage"
+        },
+        {
+          "description": "export schema_version is supported",
+          "requirement_id": "req.unsupported_schema_version"
+        }
+      ],
+      "schema_version": "aigov.standards.trace_verification_plan.v1",
+      "tenant_scope": "specflow-study",
+      "trace_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682"
+    }
+  },
+  "evidence_events": [
+    {
+      "actor": "harness:specflow-tracker",
+      "environment": "dev",
+      "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:ai_discovery_reported:af88597a58e1e12e",
+      "event_type": "ai_discovery_reported",
+      "payload": {
+        "commit": "2e683f3d8aaf295134e385630b09312d3341c682",
+        "model_artifacts": false,
+        "note": "no discovery scan was run: the tracker declares no signals",
+        "openai": false,
+        "task_id": "T-1",
+        "transformers": false
+      },
+      "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+      "system": "specflow-review-tracker",
+      "ts_utc": "2026-12-28T04:40:00.565Z"
+    },
+    {
+      "actor": "harness:specflow-tracker",
+      "environment": "dev",
+      "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120",
+      "event_type": "evaluation_reported",
+      "payload": {
+        "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "assessment_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+        "checks": [
+          {
+            "ac": "AC-1",
+            "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+            "exit": 0
+          },
+          {
+            "ac": "AC-2",
+            "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+            "exit": 0
+          },
+          {
+            "ac": "AC-3",
+            "cmd": "node --test plugins/spec-workflow/review-tracker/test/one-sided-check.test.mjs",
+            "exit": 0
+          }
+        ],
+        "commit": "2e683f3d8aaf295134e385630b09312d3341c682",
+        "dataset_governance_commitment": "specflow-plan-sha256:14ac04127bd5b8f2d9b7991e033ac448ea43cc2582a0f581bf5b0ad00ec36e88",
+        "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+        "failing": [],
+        "iteration": 1,
+        "lane_id": "L-1",
+        "metric": "specflow_checks_passed_fraction",
+        "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+        "passed": true,
+        "receipt_sha256": "46100b719dbce7df8fdf6882163adba8a5ebfe6c319f02a793332a139750e5a4",
+        "risk_id": "merge:T-1",
+        "specflow_run_id": "i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "task_id": "T-1",
+        "threshold": 1,
+        "value": 1
+      },
+      "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+      "system": "specflow-review-tracker",
+      "ts_utc": "2026-12-28T04:40:05.339Z"
+    },
+    {
+      "actor": "harness:specflow-tracker",
+      "environment": "dev",
+      "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+      "event_type": "human_approved",
+      "payload": {
+        "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "approver": "harness:specflow-tracker (automated; NOT a human)",
+        "approver_kind": "automated_harness",
+        "assessment_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+        "commit": "2e683f3d8aaf295134e385630b09312d3341c682",
+        "dataset_governance_commitment": "specflow-plan-sha256:14ac04127bd5b8f2d9b7991e033ac448ea43cc2582a0f581bf5b0ad00ec36e88",
+        "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+        "decision": "approve",
+        "justification": "No human approved this. The SpecFlow tracker's rules let the commit merge: the attester's verdict was FIXED.",
+        "lane_id": "L-1",
+        "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+        "risk_id": "merge:T-1",
+        "scope": "model_promoted",
+        "specflow_run_id": "i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "task_id": "T-1"
+      },
+      "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+      "system": "specflow-review-tracker",
+      "ts_utc": "2026-12-28T04:40:05.555Z"
+    },
+    {
+      "actor": "harness:specflow-tracker",
+      "environment": "dev",
+      "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3",
+      "event_type": "model_promoted",
+      "payload": {
+        "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "approved_human_event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+        "artifact_path": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+        "artifact_sha256": "ce38281f03a5cfcea1aab42b210cccc7a83136c0b529ba72e73bf384665b7bdf",
+        "assessment_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+        "commit": "2e683f3d8aaf295134e385630b09312d3341c682",
+        "dataset_governance_commitment": "specflow-plan-sha256:14ac04127bd5b8f2d9b7991e033ac448ea43cc2582a0f581bf5b0ad00ec36e88",
+        "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+        "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+        "promotion_reason": "SpecFlow tracker asks to merge this commit",
+        "risk_id": "merge:T-1",
+        "specflow_run_id": "i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "task_id": "T-1"
+      },
+      "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+      "system": "specflow-review-tracker",
+      "ts_utc": "2026-12-28T04:40:05.555Z"
+    },
+    {
+      "actor": "scripted-attestation (text written by run-e2e.mjs, not a person or an independent review)",
+      "environment": "dev",
+      "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6",
+      "event_type": "risk_reviewed",
+      "payload": {
+        "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "assessment_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+        "commit": "2e683f3d8aaf295134e385630b09312d3341c682",
+        "dataset_governance_commitment": "specflow-plan-sha256:14ac04127bd5b8f2d9b7991e033ac448ea43cc2582a0f581bf5b0ad00ec36e88",
+        "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+        "decision": "approve",
+        "justification": "attestation verdict FIXED by scripted-attestation (text written by run-e2e.mjs, not a person or an independent review): scripted attestation: no independent review was made; the evidence is the lane's checks",
+        "lane_id": "L-1",
+        "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+        "reviewer": "scripted-attestation (text written by run-e2e.mjs, not a person or an independent review)",
+        "risk_id": "merge:T-1",
+        "specflow_run_id": "i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+        "task_id": "T-1",
+        "verdict": "FIXED"
+      },
+      "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+      "system": "specflow-review-tracker",
+      "ts_utc": "2026-12-28T04:40:05.555Z"
+    }
+  ],
+  "evidence_hashes": {
+    "bundle_sha256": "633059484dc24069adce7d4b307bc475f053d6827bb2379333c219cd2c471fe1",
+    "chain_head_record_sha256": "e7b5efbd8d46a415c2c0b1adfdcafad926747176ff571f2dd4b952df34a0456d",
+    "events_content_sha256": "4bd4cc6df109a88e3191daebc5118a984892a0f67635017b76952215fdffc92f",
+    "log_chain": [
+      {
+        "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:ai_discovery_reported:af88597a58e1e12e",
+        "event_type": "ai_discovery_reported",
+        "prev_hash": "69044cd80f5064145837aa687722ecef1b3d2ad6bfa9e0358e08a9a6a71f5077",
+        "record_hash": "f78baa3ec29f74e2b608fa75b54f841e53f8fc594428c861eb787a4d333124da",
+        "ts_utc": "2026-12-28T04:40:00.565Z"
+      },
+      {
+        "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120",
+        "event_type": "evaluation_reported",
+        "prev_hash": "f78baa3ec29f74e2b608fa75b54f841e53f8fc594428c861eb787a4d333124da",
+        "record_hash": "1dcf2aa547786bb647f435b17990d522fa03aaad2c36876cd0321bd212ff6a54",
+        "ts_utc": "2026-12-28T04:40:05.339Z"
+      },
+      {
+        "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+        "event_type": "human_approved",
+        "prev_hash": "1dcf2aa547786bb647f435b17990d522fa03aaad2c36876cd0321bd212ff6a54",
+        "record_hash": "99a6813cfef60208362376a399b81eabc86b20d28dc4c2328e3a4b86f1bb81d2",
+        "ts_utc": "2026-12-28T04:40:05.555Z"
+      },
+      {
+        "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3",
+        "event_type": "model_promoted",
+        "prev_hash": "99a6813cfef60208362376a399b81eabc86b20d28dc4c2328e3a4b86f1bb81d2",
+        "record_hash": "3bbb656a626ffb89e94e6fe970b70323cb86a6e5952bfc7c7ef574d31d9c4a3e",
+        "ts_utc": "2026-12-28T04:40:05.555Z"
+      },
+      {
+        "event_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6",
+        "event_type": "risk_reviewed",
+        "prev_hash": "3bbb656a626ffb89e94e6fe970b70323cb86a6e5952bfc7c7ef574d31d9c4a3e",
+        "record_hash": "e7b5efbd8d46a415c2c0b1adfdcafad926747176ff571f2dd4b952df34a0456d",
+        "ts_utc": "2026-12-28T04:40:05.555Z"
+      }
+    ]
+  },
+  "evidence_requirements": {
+    "missing_evidence": [],
+    "missing_requirements": [],
+    "provided_evidence": [
+      "ai_discovery_completed"
+    ],
+    "provided_requirements": [
+      {
+        "code": "ai_discovery_completed",
+        "description": "AI discovery scan must be completed before compliance decision.",
+        "source": "lifecycle"
+      }
+    ],
+    "required_evidence": [
+      "ai_discovery_completed"
+    ],
+    "required_requirements": [
+      {
+        "code": "ai_discovery_completed",
+        "description": "AI discovery scan must be completed before compliance decision.",
+        "source": "lifecycle"
+      }
+    ]
+  },
+  "exported_at_utc": "2026-12-28T04:40:05.555Z",
+  "lineage": {
+    "delegation_types": [],
+    "governance_gates": [
+      "evaluation",
+      "human_approval"
+    ],
+    "graph": {
+      "edges": [
+        {
+          "edge_type": "sequence",
+          "from": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:ai_discovery_reported:af88597a58e1e12e",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120"
+        },
+        {
+          "edge_type": "sequence",
+          "from": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b"
+        },
+        {
+          "edge_type": "governance_gate",
+          "from": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120",
+          "to": "gate:evaluation"
+        },
+        {
+          "edge_type": "sequence",
+          "from": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3"
+        },
+        {
+          "edge_type": "governance_gate",
+          "from": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+          "to": "gate:human_approval"
+        },
+        {
+          "edge_type": "sequence",
+          "from": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6"
+        },
+        {
+          "edge_type": "contains",
+          "from": "run:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:ai_discovery_reported:af88597a58e1e12e"
+        },
+        {
+          "edge_type": "contains",
+          "from": "run:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120"
+        },
+        {
+          "edge_type": "contains",
+          "from": "run:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b"
+        },
+        {
+          "edge_type": "contains",
+          "from": "run:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3"
+        },
+        {
+          "edge_type": "contains",
+          "from": "run:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+          "to": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:ai_discovery_reported:af88597a58e1e12e",
+          "kind": "event",
+          "label": "ai_discovery_reported",
+          "metadata": {
+            "ts_utc": "2026-12-28T04:40:00.565Z"
+          }
+        },
+        {
+          "id": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:evaluation_reported:94a5556381372120",
+          "kind": "event",
+          "label": "evaluation_reported",
+          "metadata": {
+            "ts_utc": "2026-12-28T04:40:05.339Z"
+          }
+        },
+        {
+          "id": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:human_approved:9e0889121ccd5a6b",
+          "kind": "event",
+          "label": "human_approved",
+          "metadata": {
+            "ts_utc": "2026-12-28T04:40:05.555Z"
+          }
+        },
+        {
+          "id": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:model_promoted:bd4d1b1996733ed3",
+          "kind": "event",
+          "label": "model_promoted",
+          "metadata": {
+            "ts_utc": "2026-12-28T04:40:05.555Z"
+          }
+        },
+        {
+          "id": "event:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682:risk_reviewed:f85c4cfebf4a93f6",
+          "kind": "event",
+          "label": "risk_reviewed",
+          "metadata": {
+            "ts_utc": "2026-12-28T04:40:05.555Z"
+          }
+        },
+        {
+          "id": "gate:evaluation",
+          "kind": "gate",
+          "label": "evaluation"
+        },
+        {
+          "id": "gate:human_approval",
+          "kind": "gate",
+          "label": "human approval"
+        },
+        {
+          "id": "run:sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+          "kind": "run",
+          "label": "run sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682"
+        }
+      ],
+      "schema_version": "aigov.governance_graph.v1"
+    },
+    "lineage_integrity_status": "ok",
+    "parent_run_id": null,
+    "root_run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682",
+    "validation": {
+      "delegation_cycle_detected": false,
+      "errors": [],
+      "invalid_delegation_transitions": [],
+      "missing_parent_runs": [],
+      "orphaned_delegated_runs": [],
+      "root_run_id_consistent": true,
+      "warnings": []
+    }
+  },
+  "ok": true,
+  "policy_version": "v0.5_dev",
+  "run": {
+    "identifiers": {
+      "ai_system_id": "specflow:i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92",
+      "dataset_id": "specflow-plan:14ac04127bd5b8f2",
+      "model_version_id": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+      "primary_risk_id": "merge:T-1",
+      "risk_ids": [
+        "merge:T-1"
+      ]
+    },
+    "log_path": "/tmp/aigov-e2e-9wucTF/ledger/audit_log__specflow-study.jsonl",
+    "model_artifact_path": "git-commit:2e683f3d8aaf295134e385630b09312d3341c682",
+    "policy_version": "v0.5_dev",
+    "run_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682"
+  },
+  "schema_version": "aigov.audit_export.v1",
+  "tenant": {
+    "billing_tenant_id": "specflow-study",
+    "ledger_tenant_id": "specflow-study"
+  },
+  "timestamps": {
+    "first_event_ts_utc": "2026-12-28T04:40:00.565Z",
+    "human_approval_ts_utc": "2026-12-28T04:40:05.555Z",
+    "last_event_ts_utc": "2026-12-28T04:40:05.555Z",
+    "promotion_ts_utc": "2026-12-28T04:40:05.555Z"
+  },
+  "trace_verification_plan": {
+    "findings": [
+      {
+        "finding_id": "finding.001",
+        "requirement_id": "req.chain_continuous",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.002",
+        "requirement_id": "req.compliance_verdict_reconstructable",
+        "status": "FAIL"
+      },
+      {
+        "finding_id": "finding.003",
+        "requirement_id": "req.events_digest_continuous",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.004",
+        "requirement_id": "req.knowledge_coverage_complete",
+        "status": "WARN"
+      },
+      {
+        "finding_id": "finding.005",
+        "requirement_id": "req.missing_policy_artifact",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.006",
+        "requirement_id": "req.missing_policy_reference",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.007",
+        "requirement_id": "req.model_artifact_drift",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.008",
+        "requirement_id": "req.policy_version_drift",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.009",
+        "requirement_id": "req.replay_validation_failure",
+        "status": "FAIL"
+      },
+      {
+        "finding_id": "finding.010",
+        "requirement_id": "req.unresolved_lineage",
+        "status": "PASS"
+      },
+      {
+        "finding_id": "finding.011",
+        "requirement_id": "req.unsupported_schema_version",
+        "status": "PASS"
+      }
+    ],
+    "plan_digest": "sha256:be643bdeff0542701e4a2b9730d9b6a24ccb9b46eda90c7129f81b752374f145",
+    "requirements": [
+      {
+        "description": "hash chain continuity validated",
+        "requirement_id": "req.chain_continuous"
+      },
+      {
+        "description": "verdict or integrity could not be reconstructed from export",
+        "requirement_id": "req.compliance_verdict_reconstructable"
+      },
+      {
+        "description": "events_content_sha256 matches evidence_events",
+        "requirement_id": "req.events_digest_continuous"
+      },
+      {
+        "description": "governance projection reports missing evidence",
+        "requirement_id": "req.knowledge_coverage_complete"
+      },
+      {
+        "description": "policy artifact retrievable for replay rule set",
+        "requirement_id": "req.missing_policy_artifact"
+      },
+      {
+        "description": "policy_version reference present in export",
+        "requirement_id": "req.missing_policy_reference"
+      },
+      {
+        "description": "model artifact digest consistent across train and promote",
+        "requirement_id": "req.model_artifact_drift"
+      },
+      {
+        "description": "policy_version consistent across export carrier",
+        "requirement_id": "req.policy_version_drift"
+      },
+      {
+        "description": "replay validation reported errors",
+        "requirement_id": "req.replay_validation_failure"
+      },
+      {
+        "description": "delegation lineage resolved",
+        "requirement_id": "req.unresolved_lineage"
+      },
+      {
+        "description": "export schema_version is supported",
+        "requirement_id": "req.unsupported_schema_version"
+      }
+    ],
+    "schema_version": "aigov.standards.trace_verification_plan.v1",
+    "tenant_scope": "specflow-study",
+    "trace_id": "sf.i-fe7e91b8-9e64-4dee-80e3-35e6b54afe92.T-1.2e683f3d8aaf295134e385630b09312d3341c682"
+  }
+}
