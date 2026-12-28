@@ -70,6 +70,17 @@ async function buildWith(pushAddresses, { steps = 1, prepare = () => {} } = {}) 
   return { ...run, repo, fetchRepo };
 }
 
+async function workspaceBuild(pushAddresses) {
+  const dir = newPlace();
+  const { ws, repos } = makeWorkspace(dir, "ws", ["api", "app"], { stateDir: env.stateDir });
+  const fetchRepos = { api: path.join(dir, "api.git"), app: path.join(dir, "app.git") };
+  for (const alias of ["api", "app"]) addOrigin(repos[alias], fetchRepos[alias], pushAddresses[alias]);
+  const runtime = runtimeFor(claimsOf({ steps: 2 }));
+  for (const check of Object.values(runtime.checks)) check.service = "web-api";
+  const run = await createNewRulesBuild(tools, dir, { workspace: ws, plan_opts: { steps: 2, repos: ["api", "app"] }, runtime });
+  return { run, repos, fetchRepos };
+}
+
 async function mergeStep(run, step) {
   await D.call("route_wave", { run_id: run.run_id, candidates: [`T-${step}`] });
   const { lane, rec } = await D.iterate(run, `T-${step}`, `mkdir -p src && echo ok > src/f${step}.txt`);
@@ -92,6 +103,9 @@ function assertHeld(merged, name) {
 }
 const resolve = async (run, hold, resolution) =>
   D.call("resolve_remote_hold", { run_id: run.run_id, incident_id: hold.id, resolution, evidence: "the operator looked at the address" });
+
+const publishRun = (run, place) => git(place, "fetch", "-q", run.repo, `${read(run.state_file).integration_branch}:refs/heads/published`);
+const storedReadings = (run) => read(run.state_file).remote_observed;
 
 const addressWarnings = (run) => run.warnings.filter((warning) => warning.startsWith("remote not watched: "));
 async function reportOf(run) {
@@ -162,13 +176,7 @@ test("P-4.1 a fetch address that cannot work is not watched until the remote get
 });
 
 test("P-4.1 a workspace build keeps the addresses per repo", async () => {
-  const dir = newPlace();
-  const { ws, repos } = makeWorkspace(dir, "ws", ["api", "app"], { stateDir: env.stateDir });
-  addOrigin(repos.api, path.join(dir, "api.git"), ["no-push"]);
-  addOrigin(repos.app, path.join(dir, "app.git"), []);
-  const runtime = runtimeFor(claimsOf({ steps: 2 }));
-  for (const check of Object.values(runtime.checks)) check.service = "web-api";
-  const run = await createNewRulesBuild(tools, dir, { workspace: ws, plan_opts: { steps: 2, repos: ["api", "app"] }, runtime });
+  const { run, repos } = await workspaceBuild({ api: ["no-push"], app: [] });
   assert.deepEqual(addressWarnings(run), [`remote not watched: api: ${rowOf("push", "no-push")}`]);
   assertUnwatched(await mergeStep(run, 1));
   git(repos.app, "config", "--add", "remote.origin.pushurl", "no-push");
@@ -205,6 +213,67 @@ test("P-4.2 a git bundle that appears at the path holds the next merge", async (
   git(run.repo, "bundle", "create", "-q", path.join(run.repo, "no-push"), "main");
   const hold = assertHeld(await mergeStep(run, 2), pushName("no-push"));
   assert.notEqual(hold.after, null);
+});
+
+test("P-4.2 restoring the fetch address hides neither a push address that became readable nor one whose refs moved nor one that was added with a run commit", async () => {
+  const run = await buildWith(["no-push", "../mirror.git"], { steps: 2, prepare: (repo) => makeBare(path.join(repo, "../mirror.git")) });
+  fs.renameSync(run.fetchRepo, `${run.fetchRepo}.away`);
+  const hold = assertHeld(await mergeStep(run, 1), "origin");
+  const observed = storedReadings(run).null;
+
+  makeBare(path.join(run.repo, "no-push"));
+  publishRun(run, path.join(run.repo, "../mirror.git"));
+  makeBare(path.join(run.repo, "../added.git"));
+  publishRun(run, path.join(run.repo, "../added.git"));
+  git(run.repo, "config", "--add", "remote.origin.pushurl", "../added.git");
+  fs.renameSync(`${run.fetchRepo}.away`, run.fetchRepo);
+  const { incident } = await resolve(run, hold, "verification_restored");
+  assert.notEqual(incident.before, null);
+  assert.deepEqual(storedReadings(run).null, { ...observed, origin: incident.before });
+
+  const next = await mergeStep(run, 2);
+  assert.deepEqual(Object.fromEntries(next.remote_holds.map((held) => [held.remote, held.classification])), {
+    [pushName("../added.git")]: "possible_publication",
+    [pushName("../mirror.git")]: "possible_publication",
+    [pushName("no-push")]: UNREADABLE,
+  });
+  const moved = next.remote_holds.find((held) => held.remote === pushName("../mirror.git"));
+  assert.deepEqual(moved.before, observed[pushName("../mirror.git")]);
+});
+
+test("P-4.2 restoring the fetch address of one repo of a workspace hides no push address that became readable in any repo", async () => {
+  const { run, repos, fetchRepos } = await workspaceBuild({ api: ["no-push"], app: ["no-push"] });
+  fs.renameSync(fetchRepos.api, `${fetchRepos.api}.away`);
+  const hold = assertHeld(await mergeStep(run, 1), "origin");
+  assert.equal(hold.repo, "api");
+  const observed = storedReadings(run);
+
+  for (const repo of Object.values(repos)) makeBare(path.join(repo, "no-push"));
+  fs.renameSync(`${fetchRepos.api}.away`, fetchRepos.api);
+  await resolve(run, hold, "verification_restored");
+  assert.deepEqual(storedReadings(run), { ...observed, api: { ...observed.api, origin: hold.before } });
+
+  const next = await mergeStep(run, 2);
+  assert.deepEqual(next.remote_holds.map((held) => [held.repo, held.remote]), [["api", pushName("no-push")], ["app", pushName("no-push")]]);
+});
+
+test("P-4.3 a restored push address has no hold at the next merge, and repeating the answer accepts nothing newer", async () => {
+  const run = await buildWith(["late"], { steps: 3, prepare: (repo) => fs.symlinkSync("late", path.join(repo, "late")) });
+  const place = path.join(run.repo, "late");
+  const hold = assertHeld(await mergeStep(run, 1), pushName("late"));
+  fs.rmSync(place);
+  makeBare(place);
+  git(place, "fetch", "-q", run.repo, "main:main");
+  const { incident } = await resolve(run, hold, "verification_restored");
+  assert.deepEqual((await mergeStep(run, 2)).remote_holds, []);
+
+  const observed = storedReadings(run);
+  publishRun(run, place);
+  assert.deepEqual((await resolve(run, hold, "verification_restored")).incident, incident);
+  assert.deepEqual(storedReadings(run), observed);
+  const [moved, ...others] = (await mergeStep(run, 3)).remote_holds;
+  assert.deepEqual(others, []);
+  assert.deepEqual([moved?.remote, moved?.classification], [pushName("late"), "possible_publication"]);
 });
 
 test("P-4.3 every address that may work holds the first merge", async () => {

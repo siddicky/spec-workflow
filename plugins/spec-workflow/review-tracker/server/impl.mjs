@@ -3470,7 +3470,7 @@ export function registerImplTools(tools, H) {
       const incident = s.remote_incidents?.find((r) => r.id === params.incident_id);
       if (!incident) throw new ToolError("unknown incident_id");
       if (!["external_movement", "verification_restored", "acknowledged_publication"].includes(params.resolution)) throw new ToolError("invalid remote resolution");
-      if (params.resolution === "verification_restored") {
+      if (params.resolution === "verification_restored" && !incident.resolution) {
         migrateSnapshots(s);
         const raw = remoteRefs(repoPath(s, incident.repo));
         const isUnavailable = (name) => raw[name] == null && !isSkipped(s, incident.repo, name, raw[name]);
@@ -3478,7 +3478,8 @@ export function registerImplTools(tools, H) {
         // compared by sha256: the incident's before is a compact ref (or, from an older server, the text itself)
         if (incident.before != null && snapSha(raw[incident.remote]) !== snapSha(incident.before)) throw new ToolError("remote refs differ from pre-outage evidence; resolve external_movement or acknowledged_publication with evidence");
         const snapshot = snapRefs(s.tracker_file, raw);
-        s.remote_observed ??= {}; s.remote_observed[incident.repo] = snapshot;
+        s.remote_observed ??= {};
+        s.remote_observed[incident.repo] = { ...lastReadings(s, incident.repo), [incident.remote]: snapshot[incident.remote] };
         incident.restored_snapshot = snapshot;
       }
       if (incident.resolution && (incident.resolution.kind !== params.resolution || incident.resolution.evidence !== params.evidence)) throw new ToolError("incident resolution is immutable");
