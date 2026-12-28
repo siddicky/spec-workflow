@@ -4,6 +4,7 @@
 //!   census-extract pushes <outdir> <YYYY-MM>         keep pushes to branches that had a review, drop the rest
 //!   census-extract file <in.json.gz> <outprefix>     reduce one local file (planted tests)
 //!
+//! CENSUS_SOURCE picks another archive with the same file names (the OpenDigger mirror: https://gharchive.open-digger.net).
 //! Output is TSV under zstd. `r` files hold reviews, review comments and pull request events; `p` files hold pushes.
 //! A download that fails is written to <month>.missing with its reason. It is never counted as an empty hour.
 use flate2::read::MultiGzDecoder;
@@ -114,7 +115,7 @@ fn hour(dir: &str, h: &str) -> Result<[u64; 4], String> {
   let mut last = String::new();
   for attempt in 0..4 {
     if attempt > 0 { std::thread::sleep(std::time::Duration::from_secs(2 << attempt)); }
-    let mut ch = Command::new("curl").args(["-sSf", "-m", "600", &format!("https://data.gharchive.org/{h}.json.gz")]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    let mut ch = Command::new("curl").args(["-sSf", "-m", "1200", &format!("{}/{h}.json.gz", std::env::var("CENSUS_SOURCE").unwrap_or("https://data.gharchive.org".into()))]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
     let out = ch.stdout.take().unwrap();
     let res = { let (mut r, mut p) = (enc(&rp), enc(&pp)); reduce(out, &mut r, &mut p) };
     let mut err = String::new(); ch.stderr.take().unwrap().read_to_string(&mut err).ok();

@@ -39,4 +39,4 @@ Frozen 2026-12-28, before any full month was tabulated. Later changes are listed
 
 ## Changes
 
-None.
+- 2026-12-28, before any full month was tabulated from it: a second source, the OpenDigger mirror (`https://gharchive.open-digger.net`, same file names and shape, from 6 September 2026). For one hour in September 2026 it holds about fifteen times the pull request events GH Archive has. From September 2026 on, rates come from the mirror. Where the two overlap, the mirror is the reference that measures GH Archive's loss. Earlier years have GH Archive only and are reported as a sample of public activity.
