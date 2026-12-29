@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "entry": "KI-2",
+  "slug": "build-close-fixes",
+  "attempt": "20261229T021457Z-001",
+  "date": "2026-12-28",
+  "outcome": "blocked",
+  "reason": "property changed; not approved: the description; bounds changed; not approved: QuotesIgnored \"span_fence\" -> \"all\" (approve with --approve-property bfd8fd9d5154ba85ae7398a71d8f49db002911d892adb8b200d40242a493e4f0)",
+  "fix_slug": "build-close-fixes-ki-2",
+  "bound_by": "commit",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow-close-fixes-build",
+      "build_head": "f2e12a666387535520df29a34db5256f94356827",
+      "head": "f2e12a666387535520df29a34db5256f94356827",
+      "specs_changes": [
+        ".claude/specs/build-close-fixes.guards/KI-2/Coverage.json",
+        ".claude/specs/build-close-fixes.guards/KI-2/EarlierFlag.tla",
+        ".claude/specs/build-close-fixes.guards/KI-2/Normal.cfg",
+        ".claude/specs/build-close-fixes.guards/KI-2/Property.md",
+        ".claude/specs/build-close-fixes.guards/KI-2/Review.md"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Broken.cfg",
+      "sha256": "a0e2efbc26f8615d434ef11655db1e0ce7dc0db3012b5b01d37bc067e5fce32b"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "ebc472e7eb126088929d5ce90dabfd2293b0bed696b18d56ee177588da14609b"
+    },
+    {
+      "path": "EarlierFlag.tla",
+      "sha256": "7f774ce1addfe09d102f25bc07d1f06abd575d94e1b6a6f6288cce4b456af7c0"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "daaa85262b83d2303af71234ea3a6931d407a4fc80e650177f29dae5e84ea56d"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "7bee0246e4df3b7683ae2cfdcc306555b53ae67523802a7f72c7c3bce194ae4e"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "c20b5beb3855484c5a2665de9e44cd81c34ae92f7c5452411004fe9f837c06e3"
+    }
+  ],
+  "model_digest": "6521f5a2444a4c7308acaa4320ec45c846532cc29f92b16e436072ad834c5a22",
+  "configs": {
+    "Broken.cfg": "a0e2efbc26f8615d434ef11655db1e0ce7dc0db3012b5b01d37bc067e5fce32b",
+    "Normal.cfg": "daaa85262b83d2303af71234ea3a6931d407a4fc80e650177f29dae5e84ea56d"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "f2e12a666387535520df29a34db5256f94356827",
+        "head": "f2e12a666387535520df29a34db5256f94356827"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "attesterOwnRows",
+        "synced_sha256": "79fc50cebdba5535a10ca1edf72b82af7b442b03dcd391fd62a6d9a049f8eedf",
+        "head_sha256": "79fc50cebdba5535a10ca1edf72b82af7b442b03dcd391fd62a6d9a049f8eedf",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1909,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "EARLIER_OK_RE",
+        "synced_sha256": "6a30f15370ec1bc6cf6e7eccb836fdf2e58e186a5a7dbf4b549bd3cf0033fa82",
+        "head_sha256": "6a30f15370ec1bc6cf6e7eccb836fdf2e58e186a5a7dbf4b549bd3cf0033fa82",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1931,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "the parser rule that marks an OK line",
+        "synced_sha256": "c10c797babfd9eeff57c8274469b1fb8fb127f3e5035211332b357e97be9031b",
+        "head_sha256": "c10c797babfd9eeff57c8274469b1fb8fb127f3e5035211332b357e97be9031b",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1935,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "earlierOksInText",
+        "synced_sha256": "2d0c6ad73b2d19c984796b576eb9b52e1cddc5c1acb747eccaeca5900c65c93b",
+        "head_sha256": "2d0c6ad73b2d19c984796b576eb9b52e1cddc5c1acb747eccaeca5900c65c93b",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1950,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "readEarlierAnswers",
+        "synced_sha256": "f35c043c597c24e097b85c06ace5a7f37537bc18d3a3f90f4d765378d78230ad",
+        "head_sha256": "f35c043c597c24e097b85c06ace5a7f37537bc18d3a3f90f4d765378d78230ad",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 1968,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "reviewOfLastIteration",
+        "synced_sha256": "9fdcbb58b2fc11a955baa39cb1dd7e8b4cdbd46202216f9471b5b17a40ff785c",
+        "head_sha256": "9fdcbb58b2fc11a955baa39cb1dd7e8b4cdbd46202216f9471b5b17a40ff785c",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 3654,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "clearedByLaterReview",
+        "synced_sha256": "8d6fc92a85f106b3e8014cf8ac3170e835942f36111ad3181dafd9cafb810d3f",
+        "head_sha256": "8d6fc92a85f106b3e8014cf8ac3170e835942f36111ad3181dafd9cafb810d3f",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 3662,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "openTestFlags",
+        "synced_sha256": "4cdf0c107a8e2ba8507ec44e03ffe0c33074937da4c50407cddc4d1c96ff87bc",
+        "head_sha256": "4cdf0c107a8e2ba8507ec44e03ffe0c33074937da4c50407cddc4d1c96ff87bc",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 3671,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "earlierFlagsToAsk",
+        "synced_sha256": "78efade3597533c263c2e6c49cbf2d9500195e8200c4ee8945c5aee9f0179095",
+        "head_sha256": "78efade3597533c263c2e6c49cbf2d9500195e8200c4ee8945c5aee9f0179095",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9175,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest reads the answers",
+        "synced_sha256": "e9a6d52619b085ee4cdfa686d0a50aaccfc0b400e9fb919e521334a33894ca2c",
+        "head_sha256": "e9a6d52619b085ee4cdfa686d0a50aaccfc0b400e9fb919e521334a33894ca2c",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9518,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest stores the answers",
+        "synced_sha256": "217c4a949b3881f83391ae08a5178ee97b0f539e53e595ef78a9cb975a08e672",
+        "head_sha256": "217c4a949b3881f83391ae08a5178ee97b0f539e53e595ef78a9cb975a08e672",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9672,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "model_and_code": {
+    "state": "not compared",
+    "text": "model not compared with the code"
+  },
+  "mutation": {
+    "state": "not run",
+    "text": "not run"
+  },
+  "checker": {
+    "mode": null,
+    "jar_sha256": null,
+    "pinned": false,
+    "tla2tools": null,
+    "runtime": null
+  },
+  "property": {
+    "sha256": "7bee0246e4df3b7683ae2cfdcc306555b53ae67523802a7f72c7c3bce194ae4e",
+    "sentence": "An earlier test flag is never cleared unless a later review itself answered OK.",
+    "rules": [
+      {
+        "name": "NoClearWithoutOwnOk",
+        "definition": "NoClearWithoutOwnOk == Cleared => \\E l \\in Lanes : lane[l] = \"landed\" /\\ own[l] = \"OK\"",
+        "definition_sha256": "c98b77cc216578e89a7b7549c9d899a22a8e8f91fcb4b2de298a2a9f2b3d6b43",
+        "full_definition_sha256": "c20b5beb3855484c5a2665de9e44cd81c34ae92f7c5452411004fe9f837c06e3",
+        "full_definition_covers": "file"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoClearWithoutOwnOk: NoClearWithoutOwnOk == Cleared => \\E l \\in Lanes : lane[l] = \"landed\" /\\ own[l] = \"OK\""
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "MaxReviews = 2",
+    "QuotesIgnored = \"all\""
+  ],
+  "bounds_without_comments": true,
+  "negative_controls": [],
+  "witness": null,
+  "trace": null,
+  "runner": null,
+  "evidence_runs": []
+}
