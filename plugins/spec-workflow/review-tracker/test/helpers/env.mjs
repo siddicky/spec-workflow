@@ -48,6 +48,12 @@ export function setupTestEnv(prefix = "rt-test-") {
   return { root, home, stateDir, cleanup };
 }
 
+// On macOS /usr/bin/git is a wrapper that looks up the real git at every call.
+export function putRealGitFirstOnPath() {
+  const dir = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+  process.env.PATH = `${dir}${path.delimiter}${process.env.PATH}`;
+}
+
 export function cleanChildEnv(extra = {}) {
   const env = { ...process.env, ...extra };
   for (const k of ["NODE_TEST_CONTEXT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "TYPESAFE_API_KEY"]) {

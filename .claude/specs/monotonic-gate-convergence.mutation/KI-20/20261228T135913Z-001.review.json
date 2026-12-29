@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-28T13:59:19.404Z",
+  "go": "run R3 first",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "64644ec362ec49ca2457f86b77565cb13087698c56d8b0e01f54f3cb22441ffc",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE the always disjunct makes the changed comparison irrelevant to the real-code check, and Broken.cfg still detects an unanswered FIXED closure when reviewRule is FALSE.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE the always disjunct makes the changed connective irrelevant to the real-code check, and Broken.cfg still detects an unanswered FIXED closure when reviewRule is FALSE.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}

@@ -34,12 +34,12 @@ export function expandTemplate(template, vars) {
 //                         nobody answers a prompt: whatever --allowedTools does not name is denied and nothing waits for an answer
 //   --allowedTools        the tracker tools, file tools, Bash (lane commands, git), Skill and ToolSearch, and Agent (subagents, forced to Haiku 5.5)
 //   --model, --effort     from server/models.json stages.decider (overridable in settings.json)
-//   --disallowedTools     the questions and the publishing the skill forbids, and answering a plan hold (only the operator does)
+//   --disallowedTools     the questions and the publishing the skill forbids, and the rulings only the operator makes (a plan hold, a contract change, the hold policy, a test flag)
 //   --add-dir             the run's output dir and the plan's dir (the known-issues file is written beside the plan)
 //   --output-format stream-json --verbose
 //                         a log of everything the session did (print mode asks for --verbose with stream-json)
 export const ALLOWED_TOOLS = ["mcp__plugin_spec-workflow_review-tracker__*", "Read", "Grep", "Glob", "Bash", "Edit", "Write", "Skill", "ToolSearch", "Agent"];
-export const DENIED_TOOLS = ["AskUserQuestion", "Bash(git push *)", "Bash(gh pr *)", "Bash(gh repo *)", "Bash(git worktree remove *)", "mcp__plugin_spec-workflow_review-tracker__answer_plan_hold", "mcp__plugin_spec-workflow_review-tracker__approve_contract_change", "mcp__plugin_spec-workflow_review-tracker__set_hold_policy"];
+export const DENIED_TOOLS = ["AskUserQuestion", "Bash(git push *)", "Bash(gh pr *)", "Bash(gh repo *)", "Bash(git worktree remove *)", "mcp__plugin_spec-workflow_review-tracker__answer_plan_hold", "mcp__plugin_spec-workflow_review-tracker__approve_contract_change", "mcp__plugin_spec-workflow_review-tracker__set_hold_policy", "mcp__plugin_spec-workflow_review-tracker__accept_test_flags"];
 
 // The headless orchestrator defaults come from server/models.json (`stages.decider`, overridable in settings.json).
 const _decider = deciderConfig();
