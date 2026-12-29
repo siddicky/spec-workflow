@@ -19,9 +19,11 @@ const INTERPRETERS = new Set(["node", "python", "python3", "bash", "sh", "zsh", 
 const PYTHONS = new Set(["python", "python3"]);
 const PYTHON_OPTIONS = new Set(["-B", "-E", "-I", "-s", "-u"]);
 const LAUNCHERS = new Set(["npx", "bunx"]);
-const TASK_RUNNERS = new Set(["gradle", "./gradlew", "mvn", "./mvnw"]);
-const TEST_TASK_RE = /^(?!-)(?:\S*:)?test$/;
-const EXCLUDE_TASK_OPTIONS = new Set(["-x", "--exclude-task"]);
+// Programs whose own command line has to ask for tests: node by `--test` among the options before its script, because node
+// passes everything behind the script to it, and gradle and mvn by a task of that name.
+const NODE_TEST_RE = /^node(?: -(?!-? )\S+)* --test(?: |$)/;
+const TEST_TASK_RE = / (?:(?!-)\S*:)?test(?: |$)/;
+const OWN_TEST_RE = new Map([["node", NODE_TEST_RE], ...["gradle", "./gradlew", "mvn", "./mvnw"].map((program) => [program, TEST_TASK_RE])]);
 
 const repoRelative = (file) => file.replace(LINE_REF_RE, "").replace(/^\.\//, "");
 
@@ -106,18 +108,12 @@ function scriptOf(words) {
 
 const isRunnerProgram = (word) => TEST_PROGRAM_RE.test(word) && (!word.includes("/") || /(^|\/)\.?bin\/[^/]+$/.test(word));
 
-// node passes everything behind its script to the script, so `--test` is node's own only among its leading options.
-function nodeRunsTests(args) {
-  const at = args.indexOf("--test");
-  return at >= 0 && args.slice(0, at).every((arg) => arg.startsWith("-") && arg !== "-" && arg !== "--");
-}
-
 function startsRunner(words) {
   const shown = words.map((word) => (/\s/.test(word) ? "?" : word));
   const [first = "", second = ""] = shown;
-  if (first === "node") return nodeRunsTests(words.slice(1));
-  if (TASK_RUNNERS.has(first)) return words.some((word, i) => TEST_TASK_RE.test(word) && !EXCLUDE_TASK_OPTIONS.has(words[i - 1]));
-  return isRunnerProgram(LAUNCHERS.has(first) ? second : first) || TEST_SUBCOMMAND_RE.exec(shown.join(" "))?.index === 0;
+  const command = shown.join(" ");
+  if (OWN_TEST_RE.has(first)) return OWN_TEST_RE.get(first).test(command);
+  return isRunnerProgram(LAUNCHERS.has(first) ? second : first) || TEST_SUBCOMMAND_RE.exec(command)?.index === 0;
 }
 
 // The scripts that a check executed to run tests: the check counted a test, and its command starts a runner behind the script.

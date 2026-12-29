@@ -34,7 +34,7 @@ test("P-5.1 a script is helper code when a check that counted a test runs it and
     "python3 scripts/require_tests.py 'a|b (c) $d' -- cargo test",
     "SR_REPO=api python3 ./scripts/require_tests.py a_ -- cargo test # then; more",
   ]) assert.equal(accepts("scripts/require_tests.py", [row(cmd)]), true, cmd);
-  for (const cmd of ["bash scripts/t.sh npx vitest run", "./scripts/t.sh pytest -q", "sh scripts/t.sh node --test a.test.mjs", "bash scripts/t.sh ./node_modules/.bin/vitest", "bash scripts/t.sh venv/bin/pytest",
+  for (const cmd of ["bash scripts/t.sh npx vitest run", "./scripts/t.sh pytest -q", "sh scripts/t.sh node --test a.test.mjs", "sh scripts/t.sh node --no-warnings --test a.test.mjs", "bash scripts/t.sh ./node_modules/.bin/vitest", "bash scripts/t.sh venv/bin/pytest",
     "bash 'scripts/t.sh' npx vitest run", String.raw`bash scripts/t.sh "a\"b" -- npx vitest run`])
     assert.equal(accepts("scripts/t.sh", [row(cmd)]), true, cmd);
 });
