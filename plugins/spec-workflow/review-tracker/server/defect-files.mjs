@@ -121,31 +121,18 @@ export function helperScripts(rows) {
   return scripts;
 }
 
-const trimMarks = (word) => word.replace(/^[^\p{L}\p{N}._/~@-]+|[^\p{L}\p{N}_/]+$/gu, "");
-
-function pathWords(lines) {
-  const found = new Set();
-  for (const word of lines.flatMap((line) => line.split(/[\s`"'<>|=—–]+/))) {
-    for (const piece of [word, ...word.split(/[()[\]{},;*#]+|::?/)]) {
-      const bare = trimMarks(trimMarks(piece).replace(LINE_REF_RE, ""));
-      for (const form of [bare, bare.replace(/^_+|_+$/g, "")]) {
-        const name = form.replace(/^(?:\.\/)+/, "");
-        if (/[/.]/.test(form)) found.add(name);
-      }
-    }
-  }
-  return found;
-}
-
-// A path that holds a blank is never one word, so it is looked up in the text itself.
-const names = (lines, words, file) =>
+// Whether the text names the file: by its path or an end of it from a `/` on, with a `/` or a `.` in the name and no longer
+// path around it. The path is looked up as it is, because it may hold blanks, brackets and other marks.
+const names = (text, file) =>
   file.split("/").some((_, i, parts) => {
     const end = parts.slice(i).join("/");
-    return words.has(end) || (/\s/.test(end) && lines.some((line) => line.includes(end)));
+    if (!text.includes(end)) return false;
+    const literal = end.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}_/.]|[\\p{L}\\p{N}_]-)_*(?:\\./)${/[/.]/.test(end) ? "*" : "+"}${literal}(?!_*[\\p{L}\\p{N}/]|\\.[\\p{L}\\p{N}])`, "u").test(text);
   });
 
 function trackedFiles(repo, commit) {
-  const listed = spawnSync("git", ["-C", repo, "ls-tree", "-r", "-z", "--full-tree", commit], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const listed = spawnSync("git", ["-C", repo, "ls-tree", "-r", "-z", "--full-tree", commit], { encoding: "utf8", maxBuffer: Infinity });
   if (listed.status !== 0) return null;
   return new Map(listed.stdout.split("\0").filter(Boolean).map((entry) => {
     const tab = entry.indexOf("\t");
@@ -174,9 +161,8 @@ export function judgeDefectFiles({ scan, repo, commit, worktree, testGlobs = [],
   const product = files.find(isProduct);
   if (product !== undefined)
     return rejected(`\`${product}\` is product code${productFiles === null ? " (the plan file cannot be read or has changed, so no script counts as helper code)" : ""}.`);
-  const lines = String(scan).split(LINE_BREAK_RE).filter((line) => JUDGED_LINE_RE.test(line)).map((line) => line.replaceAll(`${worktree}/`, " ./"));
-  const words = pathWords(lines);
-  const unlisted = [...tracked.keys()].find((file) => !files.includes(file) && isProduct(file) && names(lines, words, file));
+  const judged = String(scan).split(LINE_BREAK_RE).filter((line) => JUDGED_LINE_RE.test(line)).join("\n").replaceAll(`${worktree}/`, " ./").replace(/(?<=^|[\s`"'([<…])(?:\.\.\.)?\//gmu, " ./");
+  const unlisted = [...tracked.keys()].find((file) => !files.includes(file) && isProduct(file) && names(judged, file));
   if (unlisted !== undefined) return rejected(`the PLAN or ATTEST line names \`${unlisted}\`, which is product code and not listed.`);
   return { files, accepted: true, why: null };
 }

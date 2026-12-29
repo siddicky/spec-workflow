@@ -14,6 +14,7 @@ T = setupTestEnv("rt-product-list-");
 const FILES = [
   "scripts/require_tests.py", "scripts/t.sh", "scripts/t.mjs", "scripts/x.py", "src/cli.js", "src/cli.py", "src/server.py", "src/setup.js",
   "rust/Cargo.toml", "src/value.mjs", "test/value.test.mjs", "tests/data.json", "app/[id]/page.tsx", "pkg/__init__.py", "src/my page.mjs", "Makefile",
+  "app/[id].tsx", "src/+page.svelte", "src/it's=x.mjs",
 ];
 const repo = initGitRepo(path.join(T.root, "repo"), Object.fromEntries(FILES.map((file) => [file, "x\n"])));
 fs.symlinkSync("value.test.mjs", path.join(repo.dir, "test/link.test.mjs"));
@@ -125,6 +126,8 @@ test("P-3.2 a product file the PLAN or ATTEST line names, in any spelling, must 
     "src/value.mjs", "src/value.mjs:3", "`src/value.mjs:3-9,12`", "(value.mjs)", "value.mjs.", `${repo.dir}/src/value.mjs`, "./src/value.mjs",
     "[x](src/value.mjs#L3)", "src/value.mjs:3,test/value.test.mjs", "_src/value.mjs_", "app/[id]/page.tsx", "pkg/__init__.py", "src/value.mjs::four",
     "`src/my page.mjs:3`", "my page.mjs", `${repo.dir}/Makefile`,
+    "[id].tsx", "+page.svelte", "src/it's=x.mjs", "value.mjs_", "./Makefile", "-src/value.mjs", "@src/value.mjs", "src/value.mjs-3",
+    "/value.mjs", "…/value.mjs", "(.../value.mjs:3)",
   ]) {
     for (const line of [`ATTEST T-1: FIXED — see ${named}`, `PLAN: DEVIATES — ${named} differs`, `- **PLAN:** DEVIATES ${named}`])
       assert.match(judge(`${list}\n${line}`).why ?? "accepted", /PLAN or ATTEST line names/, line);
@@ -135,7 +138,7 @@ test("P-3.2 a product file the PLAN or ATTEST line names, in any spelling, must 
       assert.equal(judge(`${list}\n${line}`, { worktree }).accepted, false, line);
   }
   assert.equal(judge(`${list}\nATTEST T-1: FIXED — ran ${worktree}/test/value.test.mjs`, { worktree }).accepted, true);
-  assert.equal(judge(`${list}\nATTEST T-1: FIXED — ran test/value.test.mjs; lue.mjs, /other/src/value.mjs`).accepted, true);
+  assert.equal(judge(`${list}\nATTEST T-1: FIXED — ran test/value.test.mjs; lue.mjs, /other/src/value.mjs, src/value.mjs.map, value.mjsx, my-value.mjs, src/value.mjs/x`).accepted, true);
   assert.equal(judge(`${list}\nATTEST T-1: FIXED — the Makefile is unchanged`).accepted, true);
   assert.equal(judge(`${list}\nsrc/value.mjs is fine\nATTEST T-1: FIXED — ok`).accepted, true);
   assert.equal(judge(`${listOf("test/value.test.mjs", "scripts/t.sh")}\nPLAN: DEVIATES scripts/t.sh`, { rows: [row("bash scripts/t.sh pytest")] }).accepted, true);

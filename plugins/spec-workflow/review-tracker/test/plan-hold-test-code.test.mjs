@@ -175,6 +175,8 @@ test("P-1.1 with iterations left a deviation with only a test file is accepted b
       assert.deepEqual(closing(), followed, label);
       assert.deepEqual(rec.plan_hold_answer.hold.defect_files, { files: [TEST_FILE], accepted: true, why: null }, label);
       assert.equal(rec.plan_hold_answer.decision_ref, `hold_policy ${policy}, rule 5 (only test or helper code left)`);
+      assert.equal(rec.plan_hold_answer.hold.severity ?? null, policy === "auto_policy" && verdict === "FIXED" ? "FAILS-CLOSED" : null, label);
+      assert.match(taskOf(build).accepted_deviations.at(-1).reason, /^Only test or helper code is left \(test\/value\.test\.mjs\)/, label);
     }
   }
 });
@@ -295,7 +297,7 @@ test("P-7.2 the DEFECT-FILES line, however it is written, does not make an auto_
 
 const afterAnEarlierFinding = (state) => {
   state.monotonic_gate = true;
-  state.lanes[0].history.push({ attest: "PARTIAL", by: "codex", ts: "2026-12-01T00:00:00.000Z", snapshot: "e".repeat(40), reviewed_iter: 7, summary: "the second value was 5" });
+  state.lanes[0].history.push({ attest: "PARTIAL", head_sha: "e".repeat(40), result_path: path.join(T.root, "of-another-head.json"), by: "codex", ts: "2026-12-01T00:00:00.000Z", snapshot: "e".repeat(40), reviewed_iter: 7, summary: "the second value was 5" });
 };
 const PRIOR = "PRIOR L-1#7: FIXED — it is 6 now";
 
