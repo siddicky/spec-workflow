@@ -2,7 +2,7 @@ import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { setupTestEnv } from "./helpers/env.mjs";
+import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import {
   makeRepo,
   claimsOf,
@@ -13,7 +13,11 @@ import {
   write,
 } from "./helpers/realign.mjs";
 
+const origNodeTestContext = process.env.NODE_TEST_CONTEXT;
 const env = setupTestEnv("rt-e2e-single-");
+// Node reads NODE_TEST_CONTEXT when registering the first hook or test; keep the runner's value.
+if (origNodeTestContext !== undefined) process.env.NODE_TEST_CONTEXT = origNodeTestContext;
+putRealGitFirstOnPath();
 after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");

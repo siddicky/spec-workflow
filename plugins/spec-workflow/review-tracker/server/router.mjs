@@ -18,8 +18,8 @@ import { jevAvailability } from "./jev.mjs";
 import { EFFORT_ORDER, effortRank, inferVendorForModel, modelFamilyEffortError, normalizeModelFamily, providerEffortError, resolveModelForEffort } from "./model-config.mjs";
 import { effortError } from "./prompts.mjs";
 import {
-  ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEGACY_MENU_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, REVIEW_VENDORS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
-  STAKES_CLIP, STATE_SCHEMAS, STEP_CLIP, TIERS, VENDORS, errorPath, policyFor, policyVersionFor, show, validate,
+  ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEGACY_MENU_SCHEMA, LEGACY_VENDORS, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, REVIEW_VENDORS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
+  STAKES_CLIP, STATE_SCHEMAS, STEP_CLIP, TIERS, errorPath, policyFor, policyVersionFor, show, validate,
 } from "./router-schema.mjs";
 
 export { MODES, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2, TIERS, policyFor, policyVersionFor };
@@ -147,7 +147,7 @@ export function validateMenu(menu, opts = {}) {
 export function isLegacyMenu(menu) {
   if (!isObj(menu)) return false;
   if (Object.hasOwn(menu, "executor_vendor")) return true;
-  return VENDORS.some((v) => Array.isArray(menu[v]) && menu[v].some((e) => isObj(e) && Object.hasOwn(e, "model")));
+  return LEGACY_VENDORS.some((v) => Array.isArray(menu[v]) && menu[v].some((e) => isObj(e) && Object.hasOwn(e, "model")));
 }
 
 export function migrateLegacyMenu(menu) {
@@ -183,7 +183,7 @@ export function validateLegacyMenu(menu, opts = {}) {
     const map = m.executor_vendor;
     const reach = new Set([...TIERS.map((t) => (map[t] === "run" ? executor : map[t])).filter(Boolean), ...vendors.filter(Boolean)]);
     const out = {};
-    for (const v of VENDORS) {
+    for (const v of LEGACY_VENDORS) {
       const list = m[v];
       if (list === null) continue;
       const byTier = {};
@@ -476,7 +476,7 @@ function legacyPickVendor({ point, tier, facts, menu, fixed }) {
   if (guardKind(point) !== "executor") return { vendor: fixed.vendor, reason: "the lane's vendor" };
   if (facts.locked_vendor) return { vendor: facts.locked_vendor, reason: "locked to the task at its first executor assignment" };
   const mapped = menu?.executor_vendor?.[tier];
-  if (VENDORS.includes(mapped)) return { vendor: mapped, reason: `executor_vendor ${tier} -> ${mapped}` };
+  if (LEGACY_VENDORS.includes(mapped)) return { vendor: mapped, reason: `executor_vendor ${tier} -> ${mapped}` };
   return { vendor: fixed.vendor, reason: "the run's executor (executor_vendor says run)" };
 }
 

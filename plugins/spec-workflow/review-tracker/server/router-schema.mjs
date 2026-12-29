@@ -18,7 +18,9 @@
 
 export const TIERS = Object.freeze(["quick", "standard", "high"]);
 export const MODES = Object.freeze(["off", "shadow", "live"]);
-export const VENDORS = Object.freeze(["claude", "codex", "agy"]);
+export const LEGACY_VENDORS = Object.freeze(["claude", "codex", "agy"]);
+export const VISUAL_VENDORS = Object.freeze(["claude", "codex", "agy"]);
+export const VENDORS = Object.freeze(["claude", "codex", "agy", "muse"]);
 export const REVIEW_VENDORS = Object.freeze(["claude", "codex", "muse", "grok", "agy"]);
 export const POINTS = Object.freeze(["executor", "attester", "gate", "plan_review"]);
 export const REVIEW_POINTS = Object.freeze(["gate", "plan_review"]);
@@ -269,7 +271,7 @@ export const FACTS_SCHEMA = Object.freeze({
 export const FIXED_SCHEMA = Object.freeze({
   name: "fixed",
   fields: {
-    vendor: { type: "enum", values: VENDORS, valuesReview: REVIEW_VENDORS, required: true, nullable: false, doc: "the lane CLI; claude or codex on build points, any review lane CLI on review points" },
+    vendor: { type: "enum", values: VENDORS, valuesReview: REVIEW_VENDORS, required: true, nullable: false, doc: "the lane CLI; claude, codex, agy or muse on build points, any review lane CLI on review points" },
     model: { type: "string", pattern: MODEL_ID_RE, describe: "a valid model id", required: true, nullable: true, doc: "null: the companion default" },
     effort: { type: "string", nonEmpty: true, required: true, nullable: REVIEW_POINTS, doc: "an effort the CLI accepts; null: the companion default (review points only)" },
     tier: { type: "null", required: true, nullable: true, doc: "always null: the fixed settings are not a tier" },
