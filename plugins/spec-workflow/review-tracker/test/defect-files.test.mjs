@@ -101,7 +101,7 @@ test("P-7.2 every line with no letter before DEFECT-FILES is left out of the wor
 
 test("P-4.1 a listed path that is not a regular file of the reviewed commit rejects the list", () => {
   assert.equal(accepts("test/value.test.mjs", []), true);
-  for (const file of ["test/missing.test.mjs", "test", "test/link.test.mjs", "./test/value.test.mjs"]) {
+  for (const file of ["test/missing.test.mjs", "test", "test/link.test.mjs"]) {
     const verdict = judge(listOf(file));
     assert.equal(verdict.accepted, false, file);
     assert.match(verdict.why, /not a regular file tracked/, file);

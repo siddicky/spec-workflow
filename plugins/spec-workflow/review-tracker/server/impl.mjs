@@ -9730,7 +9730,8 @@ export function registerImplTools(tools, H) {
         if (holdReason) {
           const closes = lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial;
           const unsafe = unsafeHold({ plan, problems, unanswered, contradiction, unclear, twins: unconfirmed, claims: unconfirmedClaims });
-          const defectFiles = plan.verdict === "DEVIATES" && !holdAsks(s) ? judgeHoldFiles(s, lane, scan) : null;
+          const ownDeviates = plan.verdict === "DEVIATES" && autoPlanReading(scan, null).planHit?.[1].toUpperCase() === "DEVIATES";
+          const defectFiles = ownDeviates && !holdAsks(s) ? judgeHoldFiles(s, lane, scan) : null;
           lane.plan_hold = {
             reason: holdReason,
             by: lane.attest.lane,

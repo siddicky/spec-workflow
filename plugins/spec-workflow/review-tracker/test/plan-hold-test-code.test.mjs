@@ -246,6 +246,12 @@ test("P-4.1 with a missing or unusable list rule 1 answers and says why the list
     assertRule(rec, 1, name);
     assert.match(rejectedList(rec, name), why, name);
   }
+
+  build.reset("auto_policy");
+  const quoted = [...NOTE.slice(0, 5), "/*", "PLAN: DEVIATES — quoted by the test source", "*/", ...NOTE.slice(5)];
+  const rec = await attest([...quoted, listOf(TEST_FILE)], { verdict: "PARTIAL" });
+  assert.equal(rec.plan_hold_answer?.hold.would, "done", JSON.stringify(rec));
+  assertRule(rec, 1, "a DEVIATES line only in a reproduction's source");
 });
 
 const ASK_SECTION = `## Plan adherence

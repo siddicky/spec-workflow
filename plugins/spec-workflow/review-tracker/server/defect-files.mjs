@@ -19,6 +19,11 @@ const INTERPRETERS = new Set(["node", "python", "python3", "bash", "sh", "zsh", 
 const PYTHONS = new Set(["python", "python3"]);
 const PYTHON_OPTIONS = new Set(["-B", "-E", "-I", "-s", "-u"]);
 const LAUNCHERS = new Set(["npx", "bunx"]);
+const TASK_RUNNERS = new Set(["gradle", "./gradlew", "mvn", "./mvnw"]);
+const TEST_TASK_RE = /^(?!-)(?:\S*:)?test$/;
+const EXCLUDE_TASK_OPTIONS = new Set(["-x", "--exclude-task"]);
+
+const repoRelative = (file) => file.replace(LINE_REF_RE, "").replace(/^\.\//, "");
 
 export const withoutDefectLines = (text) => String(text).split(LINE_BREAK_RE).filter((line) => !DEFECT_LINE_RE.test(line)).join("\n");
 
@@ -30,7 +35,7 @@ export function readDefectFiles(scan) {
   if (mentions.length > 1) return unusable("more than one line of the review mentions DEFECT-FILES.");
   const list = mentions[0].trimEnd().match(BARE_LIST_RE);
   if (!list) return unusable("the line that mentions DEFECT-FILES is not a bare `DEFECT-FILES:` followed by backticked paths separated by commas.");
-  const files = [...new Set([...list[1].matchAll(/`([^`]*)`/g)].map(([, file]) => file.replace(LINE_REF_RE, "")))];
+  const files = [...new Set([...list[1].matchAll(/`([^`]*)`/g)].map(([, file]) => repoRelative(file)))];
   const outside = files.find((file) => !file || path.posix.isAbsolute(file) || file.split("/").includes(".."));
   return outside === undefined ? { files, why: null } : unusable(`\`${outside}\` is not a path relative to the repo root.`, files);
 }
@@ -41,7 +46,7 @@ export function productFilePaths(stepText) {
   let listing = false;
   for (const line of String(stepText).split(LINE_BREAK_RE)) {
     listing = PRODUCT_LABEL_RE.test(line) || (listing && SPANS_ONLY_RE.test(line));
-    if (listing) for (const [, file] of line.matchAll(/`([^`]+)`/g)) files.push(file.trim().replace(LINE_REF_RE, "").replace(/^\.\//, ""));
+    if (listing) for (const [, file] of line.matchAll(/`([^`]+)`/g)) files.push(repoRelative(file.trim()));
   }
   return files;
 }
@@ -101,9 +106,17 @@ function scriptOf(words) {
 
 const isRunnerProgram = (word) => TEST_PROGRAM_RE.test(word) && (!word.includes("/") || /(^|\/)\.?bin\/[^/]+$/.test(word));
 
+// node passes everything behind its script to the script, so `--test` is node's own only among its leading options.
+function nodeRunsTests(args) {
+  const at = args.indexOf("--test");
+  return at >= 0 && args.slice(0, at).every((arg) => arg.startsWith("-") && arg !== "-" && arg !== "--");
+}
+
 function startsRunner(words) {
   const shown = words.map((word) => (/\s/.test(word) ? "?" : word));
   const [first = "", second = ""] = shown;
+  if (first === "node") return nodeRunsTests(words.slice(1));
+  if (TASK_RUNNERS.has(first)) return words.some((word, i) => TEST_TASK_RE.test(word) && !EXCLUDE_TASK_OPTIONS.has(words[i - 1]));
   return isRunnerProgram(LAUNCHERS.has(first) ? second : first) || TEST_SUBCOMMAND_RE.exec(shown.join(" "))?.index === 0;
 }
 
@@ -121,14 +134,15 @@ export function helperScripts(rows) {
   return scripts;
 }
 
-// Whether the text names the file: by its path or an end of it from a `/` on, with a `/` or a `.` in the name and no longer
-// path around it. The path is looked up as it is, because it may hold blanks, brackets and other marks.
+// Whether the text names the file: by its path or an end of it from a `/` on, whatever marks stand around it, unless path
+// characters join a letter or digit to it. An end without a `/` or a `.` counts only behind a `/`.
 const names = (text, file) =>
   file.split("/").some((_, i, parts) => {
     const end = parts.slice(i).join("/");
     if (!text.includes(end)) return false;
     const literal = end.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-    return new RegExp(`(?<![\\p{L}\\p{N}_/.]|[\\p{L}\\p{N}_]-)_*(?:\\./)${/[/.]/.test(end) ? "*" : "+"}${literal}(?!_*[\\p{L}\\p{N}/]|\\.[\\p{L}\\p{N}])`, "u").test(text);
+    const behindSlash = /[/.]/.test(end) ? "" : "(?<=/)";
+    return new RegExp(`(?<![\\p{L}\\p{N}][._/-]*)${behindSlash}${literal}(?:-\\d+)*(?![._/-]*[\\p{L}\\p{N}])`, "u").test(text);
   });
 
 function trackedFiles(repo, commit) {
@@ -161,7 +175,7 @@ export function judgeDefectFiles({ scan, repo, commit, worktree, testGlobs = [],
   const product = files.find(isProduct);
   if (product !== undefined)
     return rejected(`\`${product}\` is product code${productFiles === null ? " (the plan file cannot be read or has changed, so no script counts as helper code)" : ""}.`);
-  const judged = String(scan).split(LINE_BREAK_RE).filter((line) => JUDGED_LINE_RE.test(line)).join("\n").replaceAll(`${worktree}/`, " ./").replace(/(?<=^|[\s`"'([<…])(?:\.\.\.)?\//gmu, " ./");
+  const judged = String(scan).split(LINE_BREAK_RE).filter((line) => JUDGED_LINE_RE.test(line)).join("\n").replaceAll(`${worktree}/`, " ./");
   const unlisted = [...tracked.keys()].find((file) => !files.includes(file) && isProduct(file) && names(judged, file));
   if (unlisted !== undefined) return rejected(`the PLAN or ATTEST line names \`${unlisted}\`, which is product code and not listed.`);
   return { files, accepted: true, why: null };
