@@ -167,7 +167,7 @@ export function judgeDefectFiles({ scan, repo, commit, worktree, testGlobs = [],
   const isTest = testPathMatcher(testGlobs);
   const helpers = productFiles === null ? new Set() : helperScripts(rows);
   const plannedProduct = (file) => (productFiles ?? []).some((entry) => file === entry || file.startsWith(entry.replace(/\/*$/, "/")));
-  const isProduct = (file) => !isTest(file) && (!helpers.has(file) || plannedProduct(file));
+  const isProduct = (file) => (productFiles ?? []).includes(file) || (!isTest(file) && (!helpers.has(file) || plannedProduct(file)));
   const product = files.find(isProduct);
   if (product !== undefined)
     return rejected(`\`${product}\` is product code${productFiles === null ? " (the plan file cannot be read or has changed, so no script counts as helper code)" : ""}.`);
