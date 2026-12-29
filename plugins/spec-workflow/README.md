@@ -17,7 +17,7 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
-## 0.51.0 - a plan hold closes when only test or helper code is left (review-tracker 1.50.0)
+## 0.49.0 - a plan hold closes when only test or helper code is left (review-tracker 1.48.0)
 
 - **Rule 5.** Under `--hold-policy always_back` and `auto_policy`, a plan deviation is now accepted on any iteration, the last included, when the review would otherwise close the task, every file that holds the deviation or a remaining defect is test or helper code, and nothing that the tracker measured speaks against the close. The task closes and a known issue is filed. The reviewer names the files on a new `DEFECT-FILES:` line. A missing or unclear list, or a product file, is answered as before. A helper is a script that a check runs its tests through.
 - **`Product files:`.** A plan step can name scripts and folders that are the product, so they never count as helpers. A plan needs the line when the repo's own product is a program that runs tests and a check runs tests through it. See [plan format](../../docs/plan-format.md).
@@ -133,7 +133,7 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 ## 0.40.0 — a plan deviation no longer has to stop a build (review-tracker 1.40.0)
 
 - **`ask_timeout`.** `--hold-policy ask_timeout` asks you about a plan deviation and sends the task back to the plan when you do not answer in 15 seconds (`ask_timeout:<seconds>` for 5 to 3600). The question is printed as text instead of a form, because a form waits until someone answers it. The answer is recorded as the policy's, never as your words.
-- **`always_back`.** `--hold-policy always_back` never asks: every deviation goes back to the plan, and a task that still deviates on its last iteration is returned and filed as a known issue. Unlike `auto_policy`, it never accepted a deviation; since 0.51.0, rule 5 accepts one when only test or helper code is left (see 0.51.0 above).
+- **`always_back`.** `--hold-policy always_back` never asks: every deviation goes back to the plan, and a task that still deviates on its last iteration is returned and filed as a known issue. Unlike `auto_policy`, it never accepted a deviation; since 0.49.0, rule 5 accepts one when only test or helper code is left (see 0.49.0 above).
 - **Settings.** `/spec-settings` saves either for new builds (`set hold-policy ask_timeout:30`); `set_hold_policy` changes a running build. The default stays `ask`. An older plugin copy refuses a settings file that holds the new values, so update every copy first.
 - **Unattended builds.** The dispatcher waits the same time and goes on instead of pausing.
 - **Not covered.** Other questions a build asks (a check replacement, a split, a contract change) still wait for you.
