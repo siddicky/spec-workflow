@@ -388,16 +388,17 @@ test("P-5.1 in a workspace build the checks and the Product files lines of the l
 test("P-9.1 rule 5 is not used while something the tracker measured speaks against the close", async () => {
   const review = [DEVIATES, listOf(TEST_FILE)];
   const doubted = {
-    "a WRONG twin": { lines: [OK("P-1.1"), "TWIN P-1.2: WRONG — it breaks the import", ...review] },
-    "a claim not confirmed": { lines: ["CLAIM 1: DIFFERENT — a negative input tells them apart", ...review], change: withClaim },
+    "a WRONG twin": { lines: [OK("P-1.1"), "TWIN P-1.2: WRONG — it breaks the import", ...review], written: 1 },
+    "a claim not confirmed": { lines: ["CLAIM 1: DIFFERENT — a negative input tells them apart", ...review], change: withClaim, written: 1 },
     "a FLAG answered PROBLEM": { lines: ["FLAG J-1: PROBLEM — the test no longer runs", ...review], assigned: flagged },
-    "a test from another task that was not run": { lines: review, change: borrowedTest },
+    "a test from another task that was not run": { lines: review, change: borrowedTest, written: 1 },
   };
-  for (const [name, { lines, change, assigned }] of Object.entries(doubted)) {
+  for (const [name, { lines, change, assigned, written = 0 }] of Object.entries(doubted)) {
     build.reset("always_back", { change });
     const rec = await attest(lines, { assigned });
     assertRule(rec, 1, name);
     acceptedList(rec, name);
+    assert.equal(rec.plan_hold_answer.hold.unsafe?.length ?? 0, written, name);
   }
 
   build.reset("always_back");

@@ -28,7 +28,7 @@ export function readDefectFiles(scan) {
   const mentions = String(scan).split(LINE_BREAK_RE).filter((line) => MENTION_RE.test(line));
   if (!mentions.length) return unusable("the review has no DEFECT-FILES line.");
   if (mentions.length > 1) return unusable("more than one line of the review mentions DEFECT-FILES.");
-  const list = mentions[0].trim().match(BARE_LIST_RE);
+  const list = mentions[0].trimEnd().match(BARE_LIST_RE);
   if (!list) return unusable("the line that mentions DEFECT-FILES is not a bare `DEFECT-FILES:` followed by backticked paths separated by commas.");
   const files = [...new Set([...list[1].matchAll(/`([^`]*)`/g)].map(([, file]) => file.replace(LINE_REF_RE, "")))];
   const outside = files.find((file) => !file || path.posix.isAbsolute(file) || file.split("/").includes(".."));
@@ -130,15 +130,19 @@ function pathWords(lines) {
       const bare = trimMarks(trimMarks(piece).replace(LINE_REF_RE, ""));
       for (const form of [bare, bare.replace(/^_+|_+$/g, "")]) {
         const name = form.replace(/^(?:\.\/)+/, "");
-        if (/[/.]/.test(name)) found.add(name);
+        if (/[/.]/.test(form)) found.add(name);
       }
     }
   }
   return found;
 }
 
-const names = (words, file, worktree) =>
-  words.has(file) || words.has(`${worktree}/${file}`) || file.split("/").some((_, i, parts) => i > 0 && words.has(parts.slice(i).join("/")));
+// A path that holds a blank is never one word, so it is looked up in the text itself.
+const names = (lines, words, file) =>
+  file.split("/").some((_, i, parts) => {
+    const end = parts.slice(i).join("/");
+    return words.has(end) || (/\s/.test(end) && lines.some((line) => line.includes(end)));
+  });
 
 function trackedFiles(repo, commit) {
   const listed = spawnSync("git", ["-C", repo, "ls-tree", "-r", "-z", "--full-tree", commit], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
@@ -170,8 +174,9 @@ export function judgeDefectFiles({ scan, repo, commit, worktree, testGlobs = [],
   const product = files.find(isProduct);
   if (product !== undefined)
     return rejected(`\`${product}\` is product code${productFiles === null ? " (the plan file cannot be read or has changed, so no script counts as helper code)" : ""}.`);
-  const words = pathWords(String(scan).split(LINE_BREAK_RE).filter((line) => JUDGED_LINE_RE.test(line)));
-  const unlisted = [...tracked.keys()].find((file) => !files.includes(file) && isProduct(file) && names(words, file, worktree));
+  const lines = String(scan).split(LINE_BREAK_RE).filter((line) => JUDGED_LINE_RE.test(line)).map((line) => line.replaceAll(`${worktree}/`, " ./"));
+  const words = pathWords(lines);
+  const unlisted = [...tracked.keys()].find((file) => !files.includes(file) && isProduct(file) && names(lines, words, file));
   if (unlisted !== undefined) return rejected(`the PLAN or ATTEST line names \`${unlisted}\`, which is product code and not listed.`);
   return { files, accepted: true, why: null };
 }
