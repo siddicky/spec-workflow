@@ -13,8 +13,8 @@ import {
   write,
 } from "./helpers/realign.mjs";
 
+after(() => env.cleanup());
 const env = setupTestEnv("rt-e2e-adh-");
-after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
