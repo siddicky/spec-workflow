@@ -33,7 +33,7 @@ const HOLD_POLICY_TEXT = {
   ask: () => "the operator answers each plan hold",
   ask_timeout: (sec) => `the operator has ${sec} s to answer a plan hold, then it goes back to the plan`,
   auto_policy: () => "a new build answers a plan hold by rule, never stops for it",
-  always_back: () => "a new build never asks: rule 5 accepts a deviation when only test or helper code is left, the task would close without it and nothing measured speaks against that; any other goes back to the plan, and on the last iteration returns the task",
+  always_back: () => "a new build never asks: rule 5 accepts a deviation when the task would close without the deviation, the reviewer's DEFECT-FILES line is a usable file list, every file on it is test or helper code, and nothing the tracker measured speaks against the close; any other goes back to the plan, and on the last iteration returns the task",
 };
 const RUN_ARG_KEYS = ["auto", "routing", "routing_menu", "routing_ceiling"];
 const STAGES = ["flow", "environment", "plan", "build"];
@@ -55,7 +55,7 @@ const USAGE = `usage: node spec-settings.mjs <command>
   set ralph-visual <provider>[:<model>]        set RALPH browser/visual verification provider and model
   set ralph-gate <lane>:<role>=<model>[,...]   set RALPH wave-gate lanes (at least two)
   set stage-models <file.json|->               replace stage_models JSON object whole
-  set hold-policy <ask|ask_timeout[:<seconds>]|auto_policy|always_back>  who answers a spec-ralph plan hold on a new build (ask: the operator; ask_timeout: back to the plan after 15 s, or <seconds>, with no answer; auto_policy: by rule; always_back: never asks, back to the plan unless rule 5 accepts: only test or helper code left, the task would otherwise close, nothing measured against it)
+  set hold-policy <ask|ask_timeout[:<seconds>]|auto_policy|always_back>  who answers a spec-ralph plan hold on a new build (ask: the operator; ask_timeout: back to the plan after 15 s, or <seconds>, with no answer; auto_policy: by rule; always_back: never asks, back to the plan unless rule 5 accepts: the task would close without the deviation, the reviewer's DEFECT-FILES line is a usable file list, every file on it is test or helper code, and nothing the tracker measured speaks against the close)
   unset <auto|routing|routing-ceiling|routing-menu|stage-models|hold-policy>  remove one saved setting
   migrate                                      migrate legacy routing_menu / executor_vendor in settings.json to effort-only
   key set <file|->                             save the TypeSafe API key from a file or from stdin (never printed)

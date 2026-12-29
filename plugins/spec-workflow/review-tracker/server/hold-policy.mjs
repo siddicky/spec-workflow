@@ -1,10 +1,10 @@
 // Who answers a lane held by a PLAN: DEVIATES line. Shared by the tracker, the dispatcher and spec-settings.
 //   ask          the operator answers, however long it takes
 //   ask_timeout  the operator is asked; back_to_plan is taken when no answer comes within hold_timeout_sec
-//   auto_policy  the tracker answers at once: accept when only test or helper code is left (rule 5), else back to the plan
-//                while iterations are left, then accept or return by rule
-//   always_back  the tracker answers at once: accept by rule 5 as above, else back to the plan while iterations are left,
-//                then return
+//   auto_policy  the tracker answers at once: rule 5, else back to the plan while iterations are left, then accept or return
+//   always_back  the tracker answers at once: rule 5, else back to the plan while iterations are left, then return
+//   rule 5       accept: the task would close without the deviation, the DEFECT-FILES line is a usable file list, every
+//                file on it is test or helper code, and nothing the tracker measured speaks against the close
 export const HOLD_POLICIES = ["ask", "ask_timeout", "auto_policy", "always_back"];
 export const HOLD_TIMEOUT_DEFAULT_SEC = 15;
 export const HOLD_TIMEOUT_MIN_SEC = 5;
