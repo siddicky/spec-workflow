@@ -188,7 +188,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-tla-lists.test.mjs` | TLA+: which condition of a list can be dropped when an item runs over several lines |
 | `mutation-tla-idle.test.mjs` | TLA+: a definition that only leaves every variable unchanged gets no change, however it is written |
 | `mutation-select.test.mjs` | `mutation-select.mjs`: only the step's own production lines, one change of each kind first, the limits of 20 changes and 10 minutes |
-| `cycle-health.test.mjs` | `cycle-health.mjs`: the evidence of a cycle, the rows that `check` refuses, the task that `prune` makes; a `skeleton_stage: "health"` run from start to close |
+| `cycle-health.test.mjs` | `cycle-health.mjs`: the evidence of a cycle, the rows that `check` refuses, the reviewers' tests that go by the rule, the task that `prune` makes; a `skeleton_stage: "health"` run from start to close |
 | `mutation-verdicts.test.mjs` | `mutation-run.mjs`: when a change is caught, survived, timed out, did not load or is unproven, and the time limits |
 | `mutation-isolation.test.mjs` | The lane's worktree, branch, checks and twins stay as they were, whatever ends a run on changed code |
 | `mutation-qa-folder.test.mjs` | Every run of a check on changed code gets an empty QA folder of its own |
@@ -262,7 +262,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `relayed-failure-summaries.test.mjs` | The same for more wrappers: Stern, `logger`, Nx, Lerna, Turborepo, Bun |
 | `nix-build-log-failure-counts.test.mjs` | Runner failures inside the JSON records of a Nix build log are seen |
 | `relayed-nix-runner-summary.test.mjs` | The same when a wrapper's prefix stands before the runner's line |
-| `structured-receipt-credit.test.mjs` | A check written as `{runner, files}` is credited by a receipt of the command that the tracker generates for it, and by no other |
+| `structured-receipt-credit.test.mjs` | A check written as `{runner, files}` is credited by a receipt of the command that the tracker generates for it, and by no other; claims that name one command share its run and get a receipt each |
 | `accepted-test-flags.test.mjs` | `accept_test_flags`: only the named flags are settled, the refusals, `open_flags` of an accepted task, the report, the clauses afterwards |
 | `earlier-test-flags.test.mjs` | `EARLIER` lines: which later review is asked about an open flag, which answers count, and when an OK clears the flag |
 | `unusable-push-address.test.mjs` | Which addresses are not watched, when they give a hold again, and every other unreadable address |

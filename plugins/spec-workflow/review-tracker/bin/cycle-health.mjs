@@ -5,8 +5,9 @@
 //   node bin/cycle-health.mjs check <evidence.json> <answer file>
 //     compares the auditor's rows with the tests that may not go; exit 1 when a row breaks a rule or a test has no row
 //     It also names the tests that the auditor keeps without naming what asks for them.
-//   node bin/cycle-health.mjs prune <evidence.json> <answer file> --decision-ref <where> --reason <words> [--only TST-1,TST-4] [--also TST-7]
+//   node bin/cycle-health.mjs prune <evidence.json> [<answer file>] --decision-ref <where> --reason <words> [--only TST-1,TST-4] [--also TST-7]
 //     prints the tracker calls that remove or merge the tests the operator approved; it calls nothing itself.
+//     The reviewers' tests that the evidence marks GOES are in the list without an auditor's row, so this also works without an answer.
 //     --also removes tests that the auditor would keep: the operator's own choice, under the same rules
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -134,7 +135,7 @@ export function collect(run, { wave: asked, all = false, processes = processesOf
   const landed = run.lanes.filter((lane) => lane.merged === true && lane.wave <= last.n);
 
   const reviewers = run.tasks.flatMap((task) => (task.repros ?? []).filter(({ file }) => file).map((r) => ({
-    task: task.id, repo: task.repo ?? null, id: r.id, file: r.file, status: r.status, behaviour: r.behaviour, cites: r.cites ?? null })));
+    task: task.id, repo: task.repo ?? null, id: r.id, file: r.file, status: r.status, behaviour: r.behaviour, cites: r.cites ?? null, merge_passed: r.merge?.passed === true })));
   const checks = [...run.acs.filter(({ check }) => check?.cmd).map(({ ac, check }) => ({ id: ac, cmd: check.cmd })), ...run.merge_checks.map(({ ac, cmd }) => ({ id: ac, cmd }))];
   const idsIn = (title) => [...new Set(title.match(/(?<![\w.-])(?:P-\d+\.\d+|AC-\d+)(?![\w-]|\.\d)/g) ?? [])];
 
@@ -165,7 +166,8 @@ export function collect(run, { wave: asked, all = false, processes = processesOf
       const text = orNull(() => git(repo.dir, ["show", `${repo.to}:${change.file}`])) ?? "";
       const named = [...known.entries()].filter(([, test]) => test.repo === repo && test.file === change.file)
         .filter(([, { title }]) => change.status === "A" || !before.includes(title.split(" > ").at(-1)));
-      const reviewer = reviewers.find((r) => r.file === change.file && r.repo === repo.alias) ?? null;
+      const ofFile = reviewers.filter((r) => r.file === change.file && r.repo === repo.alias);
+      const reviewer = ofFile.find(isLive) ?? ofFile[0] ?? null;
       const usedBy = checks.filter(({ cmd }) => cmd.includes(change.file)).map(({ id }) => id);
       const row = { repo: repo.alias, file: change.file, new_file: change.status === "A", reviewer, used_by: usedBy, temporary_name: LOOKS_TEMPORARY.test(change.file) };
       if (!named.length) {
@@ -179,6 +181,20 @@ export function collect(run, { wave: asked, all = false, processes = processesOf
       }
     }
   }
+  // A reviewer's test shows that one fix works. It stays only for a pin that no other test covers.
+  const isReviewers = (repo, file) => reviewers.some((r) => r.repo === repo && r.file === file);
+  const isOrdinary = (key) => { const [alias, file] = key.split("\u0000"); return file !== "?" && !isReviewers(alias || null, file); };
+  const isCovered = (pin) => [...known].some(([key, { title }]) => isOrdinary(key) && idsIn(title).includes(pin))
+    || catches.some(({ kind, label, by }) => kind === "wrong answer" && label.endsWith(` ${pin}`) && by.some((key) => isOrdinary(key) && known.has(key)));
+  const reasonToStay = ({ repo, file, reviewer, used_by: usedBy }) => {
+    if (isLive(reviewer) && !reviewer.merge_passed) return "its fix has not landed";
+    if (usedBy.length) return `the check of ${usedBy.join(", ")} runs it`;
+    const open = idsIn(reviewer.cites ?? "").filter((id) => id.startsWith("P-") && !isCovered(id));
+    if (open.length) return `no other test covers ${open.join(", ")}`;
+    const alone = catches.find(({ by }) => by.length && !by.some(isOrdinary) && by.some((key) => key.startsWith(`${repo ?? ""}\u0000${file}\u0000`)));
+    return alone ? `no other test catches ${alone.kind} ${alone.label}` : null;
+  };
+  for (const test of tests) if (test.reviewer) test.reviewer = { ...test.reviewer, stays: reasonToStay(test) };
   tests.forEach((test, i) => { test.id = `TST-${i + 1}`; });
   const idOf = new Map(tests.filter(({ key }) => key).map(({ key, id }) => [key, id]));
   const groups = catches.map(({ by, ...rest }) => ({ ...rest, by: by.map((key) => idOf.get(key) ?? "an earlier test") })).filter(({ by }) => by.some((id) => id.startsWith("TST-")));
@@ -227,17 +243,29 @@ export function collect(run, { wave: asked, all = false, processes = processesOf
 
 // ---------- what may happen to a test ----------
 
-/** "keep": the test stays as it is. "merge": it may be merged into another test, never removed. Null: the auditor decides. */
-export function holdOf({ plan_ids, only_catch, title }) {
+const isLive = ({ status }) => ["proposed", "verified"].includes(status);
+
+/**
+ * "keep": the test stays as it is. "merge": it may be merged into another test, never removed. "remove": a reviewer's test that
+ * nothing needs any more. Null: the auditor decides.
+ */
+export function holdOf({ plan_ids, only_catch, title, reviewer }) {
+  if (reviewer) return reviewer.stays === null ? { only: "remove", why: "its fix has landed, and other tests cover the pins it names" } : { only: "keep", why: reviewer.stays };
   if (title !== null && plan_ids.length) return { only: "keep", why: `named after ${plan_ids.join(", ")}` };
   if (only_catch.length) return { only: "merge", why: `the only test that catches ${only_catch.join("; ")}` };
   return null;
 }
-const isLiveReviewerTest = ({ reviewer }) => ["proposed", "verified"].includes(reviewer?.status);
+const isLiveReviewerTest = ({ reviewer }) => reviewer !== null && isLive(reviewer);
+const LABEL_OF_HOLD = { keep: "STAYS", merge: "MERGE OR KEEP", remove: "GOES" };
+/** The rows of the auditor and, in place of theirs, one for each reviewer's test that goes by the rule. Without an answer every other test stays. */
+export function rowsWithRule(e, said = e.tests.map(({ id }) => ({ id, verdict: "keep", into: null, reason: "" }))) {
+  const ruled = e.tests.flatMap((test) => { const hold = holdOf(test); return hold?.only === "remove" ? [{ id: test.id, verdict: "remove", into: null, reason: hold.why }] : []; });
+  return [...said.filter(({ id }) => !ruled.some((row) => row.id === id)), ...ruled];
+}
 const noteOf = (test) => {
   const hold = holdOf(test);
   return [
-    ...(hold ? [hold.only === "keep" ? `STAYS: ${hold.why}` : `MERGE OR KEEP: ${hold.why}`] : []),
+    ...(hold ? [`${LABEL_OF_HOLD[hold.only]}: ${hold.why}`] : []),
     ...(test.reviewer ? [`reviewer's test ${test.reviewer.task}/${test.reviewer.id} (${test.reviewer.status}): ${test.reviewer.behaviour}`] : []),
     ...(test.title === null ? [`whole file, ${test.lines} lines added, no report names its tests${test.plan_ids.length ? `; it mentions ${test.plan_ids.join(", ")}` : ""}`] : []),
     ...(test.temporary_name ? ["named like a temporary file"] : []),
@@ -246,6 +274,7 @@ const noteOf = (test) => {
 
 export function renderEvidence(e) {
   const table = (head, rows) => (rows.length ? [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((row) => `| ${row.map(cell).join(" | ")} |`)] : ["none"]);
+  const landed = e.tests.filter((test) => holdOf(test)?.only === "remove").map(({ id }) => id);
   const flags = [
     ...(e.lines.tests > e.lines.code ? [`Tests outgrow the code: ${e.lines.tests} test lines against ${e.lines.code} code lines changed.`] : []),
     ...e.lanes.filter(({ lines }) => lines.tests > lines.code).map(({ id, task, lines }) => `${id} (${task}): ${lines.tests} test lines against ${lines.code} code lines.`),
@@ -256,6 +285,7 @@ export function renderEvidence(e) {
     ])),
     ...e.processes.filter(({ ppid }) => ppid === 1).map(({ pid, age }) => `Process ${pid} lost its parent and has run for ${age}.`),
     ...e.leftovers.map((name) => `The folder worktrees/${name} belongs to no lane at work.`),
+    ...(landed.length ? [`Reviewers' tests to delete, their fixes have landed: ${landed.join(", ")}.`] : []),
     ...e.temporary_names.map((file) => `${file} was committed and is named like a temporary file.`),
     ...e.lanes.filter(({ outside }) => outside.length).map(({ id, task, outside }) => `${id} (${task}) changed files its step does not name: ${outside.slice(0, 12).join(", ")}${outside.length > 12 ? ` and ${outside.length - 12} more` : ""}.`),
   ];
@@ -302,15 +332,11 @@ export function answerProblems(e, rows) {
   for (const test of e.tests) {
     const row = rowOf.get(test.id);
     const hold = holdOf(test);
-    if (!row) { if (hold?.only !== "keep") problems.push(`${test.id} has no row`); continue; }
+    if (!row) { if (!hold || hold.only === "merge") problems.push(`${test.id} has no row`); continue; }
     if (hold?.only === "keep" && row.verdict !== "keep") problems.push(`${test.id} has to stay: ${hold.why}`);
     if (hold?.only === "merge" && row.verdict === "remove") problems.push(`${test.id} may only be merged or kept: ${hold.why}`);
     if (row.verdict === "merge" && (row.into === test.id || !stays(row.into))) problems.push(`${test.id} is merged into ${row.into}, which does not stay`);
     if (row.verdict === "merge" && testOf.has(row.into) && isLiveReviewerTest(testOf.get(row.into))) problems.push(`${test.id} is merged into ${row.into}, a reviewer's test, whose text may not change`);
-    if (row.verdict === "remove" && isLiveReviewerTest(test)) {
-      const cover = /covered by `?(TST-\d+)/i.exec(row.reason)?.[1].toUpperCase();
-      if (!cover || !stays(cover) || cover === test.id) problems.push(`${test.id} is a reviewer's test: its row has to say "covered by TST-n", a test that stays`);
-    }
   }
   for (const { kind, label, by } of e.groups) if (by.length > 1 && by.every(goes)) problems.push(`${kind} ${label} would be caught by no test: ${by.join(", ")} all go`);
   const leaves = ({ id, file }) => goes(id) || (rowOf.get(id)?.verdict === "merge" && testOf.get(rowOf.get(id).into)?.file !== file);
@@ -340,8 +366,8 @@ export function approvedRows(rows, { only = null, also = [] } = {}) {
 export function pruneCalls(e, rows, { decisionRef, reason }) {
   const testOf = new Map(e.tests.map((test) => [test.id, test]));
   const approved = rows.filter(({ verdict }) => verdict !== "keep");
-  const retire = approved.filter(({ id }) => isLiveReviewerTest(testOf.get(id)))
-    .map(({ id }) => testOf.get(id).reviewer).map(({ task, id }) => ({ task_id: task, repro_id: id, reason, decision_ref: decisionRef }));
+  const retire = [...new Map(approved.map(({ id }) => testOf.get(id)).filter(isLiveReviewerTest).map(({ reviewer }) => [`${reviewer.task}/${reviewer.id}`, reviewer])).values()]
+    .map(({ task, id }) => ({ task_id: task, repro_id: id, reason, decision_ref: decisionRef }));
   const titleIn = (id, file) => { const test = testOf.get(id); return `${test.title === null ? "the whole file" : `"${oneLine(test.title)}"`}${test.file === file ? "" : ` in \`${test.file}\``}`; };
   const INTRO = "The operator approved this list. Remove or merge exactly these tests and change no production code. Add no test, also where this prompt asks for one: the checks of the build cover the result. A merged test keeps every assertion of the test that goes. Delete a test file that is empty afterwards.";
   const candidates = [];
@@ -377,7 +403,7 @@ export function pruneCalls(e, rows, { decisionRef, reason }) {
 function main([command, first, second, ...more]) {
   const args = [first, second, ...more];
   const option = (name) => { const at = args.indexOf(`--${name}`); return at < 0 ? undefined : args[at + 1]; };
-  const usage = () => { throw new Error("usage: cycle-health.mjs collect <tracker.json> --out <dir> [--wave <n> | --all] | check <evidence.json> <answer> | prune <evidence.json> <answer> --decision-ref <where> --reason <words> [--only TST-1,...] [--also TST-7,...]"); };
+  const usage = () => { throw new Error("usage: cycle-health.mjs collect <tracker.json> --out <dir> [--wave <n> | --all] | check <evidence.json> <answer> | prune <evidence.json> [<answer>] --decision-ref <where> --reason <words> [--only TST-1,...] [--also TST-7,...]"); };
   if (command === "collect") {
     const out = option("out");
     if (!first || !out) usage();
@@ -391,9 +417,10 @@ function main([command, first, second, ...more]) {
     console.log(`${path.join(out, "evidence.md")}: ${e.scope}, ${e.tests.length} rows of tests, ${e.lines.tests} test lines and ${e.lines.code} code lines`);
     return 0;
   }
-  if (!["check", "prune"].includes(command) || !first || !second) usage();
+  const hasAnswer = Boolean(second) && !second.startsWith("--");
+  if (!["check", "prune"].includes(command) || !first || (command === "check" && !hasAnswer)) usage();
   const e = JSON.parse(fs.readFileSync(first, "utf8"));
-  const said = readAnswer(fs.readFileSync(second, "utf8"));
+  const said = rowsWithRule(e, hasAnswer ? readAnswer(fs.readFileSync(second, "utf8")) : undefined);
   const rows = command === "prune" ? approvedRows(said, { only: option("only")?.split(","), also: option("also")?.split(",") }) : said;
   const problems = answerProblems(e, rows);
   if (command === "check" || problems.length) {
