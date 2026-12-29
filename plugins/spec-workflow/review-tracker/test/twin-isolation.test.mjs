@@ -80,8 +80,12 @@ async function runUntouched(lane, edits, options = {}) {
 }
 
 test("P-5.1 the lane is untouched when every twin is rejected", async () => {
-  const rows = await runUntouched(makeLane(), { "P-1": WRONG, "P-2": [{ ...WRONG[0], after: "=> 41214;" }] });
+  const steps = [];
+  const rows = await runUntouched(makeLane(), { "P-1": WRONG, "P-2": [{ ...WRONG[0], after: "=> 41214;" }] }, { onStep: (step) => steps.push(step) });
   for (const row of rows) assertRow(row, "rejected");
+  assert.equal(steps.filter((step) => step === "control").length, 1, "both twins share the first run of their check");
+  assert.equal(rows[0].control_log, rows[1].control_log);
+  assert.notEqual(rows[0].confirm_log, rows[1].confirm_log);
 });
 
 test("P-5.1 the lane is untouched when a check is killed by its time limit", async () => {

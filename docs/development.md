@@ -150,7 +150,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `plan-review-wrong-answers.test.mjs` | The plan review's question about every pin's wrong answer, and which prompts do not have it |
 | `cheat-list.test.mjs` | Each command of the list finds a planted case; the list in the attester's and the gate prompts |
 | `twin-refusals.test.mjs` | `runTwins` and `lane-iter`: `refused` and `unchecked` twins, `twinRunner`, `readJUnit` |
-| `twin-isolation.test.mjs` | The lane's worktree, branch and receipts stay as they were, whatever ends a twin run |
+| `twin-isolation.test.mjs` | The lane's worktree, branch and receipts stay as they were, whatever ends a twin run; twins of one check share its first run |
 | `twin-iteration.test.mjs` | A build asks for twins and judges them: prompts, outcomes, reruns, iterations without a commit |
 | `twin-compat.test.mjs` | Builds without wrong answers, builds open before the update, plans whose pins all say `no twin` |
 | `twin-attest.test.mjs` | The attester's twins section, `TWIN` lines, and every route that must not close a task |
