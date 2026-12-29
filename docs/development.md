@@ -266,6 +266,8 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `unusable-push-address.test.mjs` | Which addresses are not watched, when they give a hold again, and every other unreadable address |
 | `remote-restoration-last-reading.test.mjs` | The hold of the fetch address is not resolved as restored while a push address that was read last is gone |
 | `remote-restoration-newly-readable.test.mjs` | Resolving the hold of the fetch address does not hide a push address that became readable |
+| `defect-files.test.mjs` | `defect-files.mjs`: which scripts of a check are helper code, the `DEFECT-FILES:` line, the lines left out of the word count, the files of the reviewed commit, product files that the PLAN or ATTEST line names |
+| `plan-hold-test-code.test.mjs` | Rule 5 of a plan hold on a build: when it closes the task, when rules 1 to 4 answer, the reviewer's prompt, the known-issue entry |
 
 For the Orca companion plugin:
 
