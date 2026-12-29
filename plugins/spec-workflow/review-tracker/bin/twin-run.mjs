@@ -397,7 +397,7 @@ export function whyNotPassed(check, run, { cwd, headSha, testGlobs }) {
 
 /**
  * Runs each twin against its criterion's check in `<worktree>-twin` and removes that worktree again. The first run without a wrong
- * answer is made once per check, once it passed; the run after each wrong answer is made for every twin.
+ * answer that passes is shared by the twins of its check; the run that confirms a rejected wrong answer is each twin's own.
  * @param {object} o
  * @param {string} o.repo the main checkout, which holds the secret files
  * @param {string} o.worktree the lane's worktree (never written)
