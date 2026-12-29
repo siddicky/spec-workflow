@@ -87,7 +87,8 @@ const LEGACY_NOTE = "legacy rules (test harness)";
 const SERVER_ROOT = process.env.SPEC_RALPH_SERVER_ROOT ? path.resolve(process.env.SPEC_RALPH_SERVER_ROOT) : path.join(HERE, "..");
 
 const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, max_lanes: 3, executor: "claude", attester: "codex" };
-const EXECUTORS = ["claude", "codex", "agy"]; // companions that support --full-access
+const EXECUTORS = ["claude", "codex", "agy", "muse"]; // companions that support --full-access
+const VISUAL_PROVIDERS = ["claude", "codex", "agy"];
 const ATTESTERS = ["claude", "codex", "grok", "muse", "agy"];
 const OUTCOMES = ["complete", "wave_cap", "aborted"];
 const LANE_ACTIVE = new Set(["running", "checking", "attesting", "interrupted"]);
@@ -2641,6 +2642,29 @@ function laneMcpConfig(servers, vars) {
     };
   }
   return { mcpServers: out };
+}
+
+const isMuseVendor = (vendor) => String(vendor ?? "").split("-")[0] === "muse";
+
+function museQaMcpError(qaServers, explicitServers) {
+  const names = Object.keys(qaServers ?? {});
+  if (!names.length) return null;
+  if (!Array.isArray(explicitServers)) {
+    return `muse executor does not support QA MCP servers, and this older run's qa_mcp_servers (${names.join(", ")}) lacks provenance to distinguish explicit entries from the built-in default; start a new run with a fresh configuration`;
+  }
+  const explicit = names.filter((name) => explicitServers.includes(name));
+  if (explicit.length) {
+    return `muse executor does not support explicit qa_mcp_servers (${explicit.join(", ")}); remove them or use another executor`;
+  }
+  return null;
+}
+
+function laneQaServers(s, lane) {
+  const all = s.qa_mcp_servers ?? {};
+  if (!isMuseVendor(lane?.executor)) return all;
+  if (!Array.isArray(s.qa_mcp_servers_explicit)) return {};
+  const explicit = new Set(s.qa_mcp_servers_explicit);
+  return Object.fromEntries(Object.entries(all).filter(([name]) => explicit.has(name)));
 }
 
 // ---------- process records (pidfile: "<pid> <pgid> <lstart>") ----------
@@ -5872,6 +5896,7 @@ export function registerImplTools(tools, H) {
     cycle: 0,
     lane_seq: 0,
     qa_mcp_servers: cfg.qaServers,
+    qa_mcp_servers_explicit: cfg.qaExplicitServers,
     gate_lanes: cfg.gateLanes,
     waves: [],
     lanes: [],
@@ -6262,8 +6287,10 @@ export function registerImplTools(tools, H) {
       }
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
+      if (H.laneBase(attester) === H.laneBase(executor))
+        throw new ToolError(`attester ${attester} is the same vendor as executor ${executor} — a different vendor must attest`);
       const visualProvider = params.visual_provider ?? roles.ralph.visual?.provider ?? "codex";
-      if (!EXECUTORS.includes(visualProvider)) throw new ToolError(`visual_provider must be one of ${EXECUTORS.join("|")}`);
+      if (!VISUAL_PROVIDERS.includes(visualProvider)) throw new ToolError(`visual_provider must be one of ${VISUAL_PROVIDERS.join("|")}`);
       const visualModel = modelParam(params.visual_model, "visual_model")
         ?? (params.visual_provider && params.visual_provider !== roles.ralph.visual?.provider
           ? (roles.ralph.providers?.[visualProvider] ?? null)
@@ -6304,13 +6331,21 @@ export function registerImplTools(tools, H) {
         throw new ToolError(err.message);
       }
       const qaServers = { ...DEFAULT_QA_SERVERS };
+      const qaExplicitServers = [];
       if (params.qa_mcp_servers !== undefined) {
         if (!params.qa_mcp_servers || typeof params.qa_mcp_servers !== "object" || Array.isArray(params.qa_mcp_servers)) throw new ToolError("qa_mcp_servers must be an object");
         for (const [name, def] of Object.entries(params.qa_mcp_servers)) {
           if (def === null) delete qaServers[name];
           else if (!def || typeof def.command !== "string" || !def.command) throw new ToolError(`qa_mcp_servers.${name} needs a command string`);
-          else qaServers[name] = def;
+          else {
+            qaServers[name] = def;
+            qaExplicitServers.push(name);
+          }
         }
+      }
+      if (isMuseVendor(executor)) {
+        const qaErr = museQaMcpError(qaServers, qaExplicitServers);
+        if (qaErr) throw new ToolError(qaErr);
       }
 
       let planText;
@@ -6341,6 +6376,7 @@ export function registerImplTools(tools, H) {
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
       cfg.setupCmdsGiven = params.setup_cmds !== undefined;
+      cfg.qaExplicitServers = qaExplicitServers;
       if (wsIn) {
         if (params.repro_service !== undefined) throw new ToolError("repro_service is available only on single-repo builds");
         return createWorkspaceRun(params, wsIn, cfg);
@@ -6535,6 +6571,7 @@ export function registerImplTools(tools, H) {
           setup_cmds: setupCmds,
           ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
           qa_mcp_servers: qaServers,
+          qa_mcp_servers_explicit: qaExplicitServers,
           gate_lanes: gateLanes,
           warnings,
           tasks: contractInit.tasks,
@@ -7221,7 +7258,7 @@ export function registerImplTools(tools, H) {
     const out = [];
     const setup = repoOf(s, laneRepo(s, lane)).setup_cmds ?? [];
     out.push(setup.length ? `- The harness ran dependency setup in this worktree: ${setup.map((c) => `\`${c}\``).join(", ")} (see the setup log if something is missing; install more yourself as needed).${lane.conflict_branch ? " While the worktree holds conflict markers the setup waits until after you finish; the harness says so below when it did." : ""}` : "- No dependency setup was configured; install whatever the task needs yourself.");
-    const servers = Object.keys(s.qa_mcp_servers ?? {});
+    const servers = Object.keys(laneQaServers(s, lane));
     if (servers.length) out.push(`- MCP servers for this lane: ${servers.join(", ")} (tools named mcp__<server>__*; load them with ToolSearch if they are deferred). Playwright runs headless with a private browser profile, so concurrent lanes do not interfere.`);
     out.push("- Use the LSP tool and the project's own type-checker, linter and test runner before you stop; fix what they report.");
     out.push(`- Dev servers: bind to port ${lane.port} (\$SPEC_RALPH_PORT / \$PORT). Other lanes run at the same time on other ports; never hard-code one.`);
@@ -8472,6 +8509,10 @@ export function registerImplTools(tools, H) {
       }
       const exe = H.resolveCompanion(lane.executor);
       if (!exe && !process.env.SPEC_RALPH_EXECUTOR_CMD) throw new ToolError(`no ${lane.executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
+      if (isMuseVendor(lane.executor)) {
+        const qaErr = museQaMcpError(s.qa_mcp_servers, s.qa_mcp_servers_explicit);
+        if (qaErr) throw new ToolError(qaErr);
+      }
 
       // the run number: the lane's iterations so far plus one (an interrupted dispatch is re-dispatched under its own number)
       const k = lane.status === "interrupted" && lane.current_iter > lane.iterations ? lane.current_iter : lane.iterations + 1;
@@ -8567,10 +8608,11 @@ export function registerImplTools(tools, H) {
       const laneSecrets = secretFilesOf(s, lr);
       const secretsFile = laneSecrets.length ? path.join(laneDir, "secret-files.json") : null;
       if (secretsFile) fs.writeFileSync(secretsFile, JSON.stringify({ files: laneSecrets }, null, 2) + "\n");
-      const qaServers = s.qa_mcp_servers ?? {};
+      const qaServers = laneQaServers(s, lane);
       const mcpFile = path.join(laneDir, "qa-mcp.json");
       const useMcp = Object.keys(qaServers).length > 0;
       if (useMcp) fs.writeFileSync(mcpFile, JSON.stringify(laneMcpConfig(qaServers, { QA_DIR: lane.qa_dir, PORT: String(lane.port) }), null, 2) + "\n");
+      else fs.rmSync(mcpFile, { force: true });
 
       lane.current_iter = k;
       lane.out_dir = outDir;
@@ -8793,12 +8835,13 @@ export function registerImplTools(tools, H) {
       // re-test an earlier iteration's commit (harbor T-1 iteration 4, AC-14 T-9 iteration 2). The exit code alone is no
       // signal: the agy executor exits 1 on iterations that committed and were attested FIXED. A lane whose whole diff is
       // empty keeps the empty-diff rules below; a conflict lane may legitimately commit nothing.
+      const museOutcomeFailure = museExecutorOutcomeFailure(r, preLane);
       const executorFailure = executorRunFailure(pre, r, preLane);
       // a merge conflict left unresolved, or a setup that failed on the resolved tree: no check ran, the iteration fails
       const conflictFailure = isPlainObj(r.conflict) && typeof r.conflict.failure === "string" && r.conflict.failure ? r.conflict : null;
       // host reproduction rows that do not judge this iteration: blocked (could not start on this machine), or any host
       // run of a run whose reproductions are judged in the container (a result from an older lane-iter)
-      const allPassed = hostAllPassed(pre, r);
+      const allPassed = hostAllPassed(pre, r) && !museOutcomeFailure;
       const owedTwins = TW.owedTwins(pre, preTask);
       const ownChecksPassed = allPassed && !conflictFailure && r.checks.every((c) => checkOk(c) || hostReproSkipped(pre, c));
       const judgedTwins = ownChecksPassed ? TW.judgeTwins({ owed: owedTwins, rows: r.twins, headSha: r.head_sha, dir: twinsDir(pre, preLane) }) : [];
@@ -8956,7 +8999,9 @@ export function registerImplTools(tools, H) {
       // useful, so the lane iterates again (the next prompt says so); twice in a row it goes back to routing
       const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
       // the whole-lane empty diff keeps the empty-diff rules, so no commit fails only a lane that has a diff
-      if (executorFailure && !emptyDiff)
+      if (museOutcomeFailure)
+        failing.push({ ac: "executor", cmd: "executor", exit: museOutcomeFailure.exit, reason: museOutcomeFailure.reason });
+      else if (executorFailure && !emptyDiff)
         failing.push({ ac: "executor", cmd: "executor", exit: Number.isInteger(r.executor_exit) ? r.executor_exit : null, reason: executorFailure.reason });
       // a reproduction whose host run could not start is not a failed check (no test ran); it returns the task below
       const reproBlocked = r.checks.filter((c) => c.repro && c.blocked).map((c) => ({ id: c.repro, reason: c.blocked }));
@@ -9031,8 +9076,9 @@ export function registerImplTools(tools, H) {
         lane_id: lane.id,
         task_id: task.id,
         iterations: lane.iterations,
+        executor_exit: r.executor_exit,
         executor_timed_out: r.executor_timed_out === true,
-        all_passed: failing.length === 0,
+        all_passed: allPassed && failing.length === 0,
         ...(runtimeEvidence ? { runtime_evidence: runtimeEvidence } : {}),
         failing,
         head_sha: r.head_sha,
@@ -9076,6 +9122,35 @@ export function registerImplTools(tools, H) {
   const counterexampleDrops = (r) => (Array.isArray(r.counterexample_failures) ? r.counterexample_failures : [])
     .filter((f) => isPlainObj(f) && f.exit === "counterexample-dropped" && typeof f.path === "string")
     .map((f) => ({ exit: f.exit, path: counterexamplePath(f.path), reason: f.reason }));
+
+  const museExecutorOutcomeFailure = (r, lane) => {
+    if (H.laneBase(lane.executor) !== "muse") return null;
+    if (!Number.isInteger(r.executor_exit)) {
+      return {
+        exit: null,
+        reason: `muse executor outcome missing or invalid executor_exit (${r.executor_exit === undefined ? "missing" : JSON.stringify(r.executor_exit)})`,
+      };
+    }
+    if (typeof r.executor_timed_out !== "boolean") {
+      return {
+        exit: r.executor_exit,
+        reason: `muse executor outcome missing or invalid executor_timed_out (${r.executor_timed_out === undefined ? "missing" : JSON.stringify(r.executor_timed_out)})`,
+      };
+    }
+    if (r.executor_timed_out) {
+      return {
+        exit: r.executor_exit,
+        reason: `muse executor timed out (exit ${r.executor_exit})`,
+      };
+    }
+    if (r.executor_exit !== 0) {
+      return {
+        exit: r.executor_exit,
+        reason: `muse executor exited nonzero (exit ${r.executor_exit})`,
+      };
+    }
+    return null;
+  };
 
   // -> {reason} when the iteration made no new commit (committed false and head_sha == base_sha: an executor that commits
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without
@@ -11668,7 +11743,7 @@ export function registerImplTools(tools, H) {
   function routingSchema() {
     return {
       auto: { type: "boolean", description: "audit flag: true when invoked under /spec-flow --auto (echoed in summary, impl_status and report.md; never bypasses unprovable, preflight_bypass_reason, operator_decision or resolve_task)" },
-      visual_provider: { type: "string", enum: EXECUTORS, description: "provider for browser and visual verification tasks (default from server/models.json stages.build.visual.provider). Cannot change on resume" },
+      visual_provider: { type: "string", enum: VISUAL_PROVIDERS, description: "provider for browser and visual verification tasks (default from server/models.json stages.build.visual.provider). Cannot change on resume" },
       visual_model: { type: "string", description: "model for browser and visual verification tasks (default from server/models.json stages.build.visual.model). Cannot change on resume" },
       attester_model: { type: "string", description: "companion --model for the attester (default: the companion's own). Sent as --model on every attestation of the run" },
       routing: { type: "string", enum: ROUTER.MODES, description: "effort-only routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed effort while keeping configured provider and model family fixed). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
@@ -11708,7 +11783,7 @@ export function registerImplTools(tools, H) {
     return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null, policy_version: ROUTER.policyVersionFor({ mode: resolved.mode, requested }) };
   };
   const routingMenu = (given, vendors, executor, ceiling, modelBindings = []) => {
-    const reqVendors = [...new Set([executor, ...vendors].filter((x) => ["claude", "codex", "agy"].includes(x)))];
+    const reqVendors = [...new Set([executor, ...vendors].filter((x) => EXECUTORS.includes(x)))];
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
       effortError,
       ceiling,
@@ -12308,7 +12383,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_run_executor = {
     description:
-      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. repin_lanes: true instead moves every lane with nothing in flight ('interrupted', which reset_lane leaves a running lane in, or 'checking') to the run's executor in place, also with unchanged settings; lane.executor_repins keeps what it ran on before. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes, repinned_lanes?}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
+      "Change an open run's executor (and optionally its attester) for lanes created after this call, when the vendor the run was created with can no longer run (a quota, an outage) or the operator wants another. Works on a paused run (it hands out no work). A lane that already exists keeps its executor and the settings it was created with (lane.executor_pinned: model, effort, advisor, effort ceiling), so its history stays true; to move a task off an old lane, reset_lane it (a 'checking' or 'attesting' lane is retired as 'returned' with its branch kept) or let it reach the cap, and the task's next lane, from assign_lane_iteration or route_wave, continues from that branch on the new executor. repin_lanes: true instead moves every lane with nothing in flight ('interrupted', which reset_lane leaves a running lane in, or 'checking') to the run's executor in place, also with unchanged settings; lane.executor_repins keeps what it ran on before. Omitted settings are derived for the new vendor as create_impl_run derives them (executor_model: the operator's preset for that vendor, else the companion default; executor_effort: the build effort for that vendor; executor_advisor_model: claude's advisor for claude, else none), never carried over from another vendor; on the same executor they are kept. Refused, with nothing written: executor not one of claude|codex|agy|muse, no companion for the executor or the attester, an attester of the same vendor as the new executor (pass attester), an effort the vendor does not take, a model id that is not one, and a saved routing menu with no tier list for the new vendor or one that the new settings break (the run keeps its menu, ceiling and policy; live routing and routing.cap_executor_effort then apply to the new executor). The same settings again change nothing (changed: false). Each change is kept in executor_changes [{at, by, reason, from, to, pinned_lanes, repinned_lanes?}] (impl_status, with the current settings in executor_settings; create_impl_run's summary; report.md) and the event log; impl_status.lanes[].executor and the report's Executors section show each lane's real executor. A resume of the run (create_impl_run) keeps the switched settings. The visual provider and the gate roster do not change.",
     schema: {
       type: "object",
       required: ["run_id", "executor", "reason"],
@@ -12385,6 +12460,13 @@ export function registerImplTools(tools, H) {
         }
       }
       const from = executorSettingsOf(s);
+      const REPINNABLE = new Set(["interrupted", "checking"]);
+      const plannedTarget = (l) => (l.reference_oracle ? { executor: attester, executor_model: attesterModel ?? null } : { executor });
+      const willRepinMuse = params.repin_lanes === true && s.lanes.some((l) => !l.visual && REPINNABLE.has(l.status) && isMuseVendor(plannedTarget(l).executor));
+      if (isMuseVendor(executor) || willRepinMuse) {
+        const qaErr = museQaMcpError(s.qa_mcp_servers, s.qa_mcp_servers_explicit);
+        if (qaErr) throw new ToolError(qaErr);
+      }
       const laneTarget = (l) => (l.reference_oracle ? { executor: s.attester, executor_model: s.attester_model ?? null } : { executor });
       const activeOld = (lanes) => lanes.filter((l) => LANE_ACTIVE.has(l.status) && l.executor !== laneTarget(l).executor && !l.visual)
         .map((l) => ({ lane_id: l.id, task_id: l.task_id, status: l.status, executor: l.executor }));
@@ -12392,7 +12474,6 @@ export function registerImplTools(tools, H) {
       // that is on another executor, or pinned to older settings, moves to the run's executor; a reference lane moves to
       // the run's attester and its model instead. What it ran on is kept in lane.executor_repins, so its earlier
       // iterations stay attributed to the executor that ran them.
-      const REPINNABLE = new Set(["interrupted", "checking"]);
       const repin = (at) => {
         if (params.repin_lanes !== true) return [];
         const moved = [];

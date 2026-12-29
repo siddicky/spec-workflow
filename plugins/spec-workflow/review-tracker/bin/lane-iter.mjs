@@ -1374,6 +1374,12 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
     const mcp = mcpConfig ? ["--mcp-config", mcpConfig] : [];
     return [executor, "task", "--full-access", ...tuning, ...mcp, "--timeout-sec", String(timeoutSec), prompt];
   }
+  if (lane === "muse") {
+    if (mcpConfig) throw new InfraError("muse executor does not support --qa-mcp-config; remove explicit qa_mcp_servers or use another executor");
+    if (advisorModel) throw new InfraError("muse executor does not support --executor-advisor-model; remove executor_advisor_model or use claude");
+    return [executor, "task", "--full-access", "--fresh", ...tuning, "--timeout-sec", String(timeoutSec), prompt];
+  }
+  if (lane !== "codex") throw new InfraError(`--executor-lane must be claude, codex, agy or muse (got ${lane})`);
   // codex: -c values are TOML, and JSON string/array literals are valid TOML values. Its shell tools
   // get a filtered env, so the no-push hook is pinned there explicitly.
   const set = (key, value) => ["-c", `${key}=${JSON.stringify(value)}`];
@@ -1628,7 +1634,11 @@ async function laneIter(flags, outDir, partial) {
   if (!/^[1-9]\d*$/.test(flags.iter)) throw new InfraError("--iter needs a positive integer");
   const iter = (partial.iter = Number(flags.iter));
   const lane = flags["executor-lane"];
-  if (!override && lane !== "claude" && lane !== "codex" && lane !== "agy") throw new InfraError("--executor-lane must be claude, codex or agy");
+  if (!override && lane !== "claude" && lane !== "codex" && lane !== "agy" && lane !== "muse") throw new InfraError("--executor-lane must be claude, codex, agy or muse");
+  if (!override && lane === "muse") {
+    if (flags["qa-mcp-config"]) throw new InfraError("muse executor does not support --qa-mcp-config; remove explicit qa_mcp_servers or use another executor");
+    if (flags["executor-advisor-model"]) throw new InfraError("muse executor does not support --executor-advisor-model; remove executor_advisor_model or use claude");
+  }
   if (flags.port !== undefined && !/^\d+$/.test(flags.port)) throw new InfraError("--port needs a port number");
   const checkTimeout = seconds(flags, "check-timeout-sec", 600);
   const execTimeout = seconds(flags, "executor-timeout-sec", 1800);
@@ -1882,13 +1892,15 @@ async function laneIter(flags, outDir, partial) {
   await stopRecorded(childPidfile);
   await haltIfStopping();
 
+  const executorTimedOut = run.timed_out || run.exit === 124;
+  const museExecutorFailed = lane === "muse" && (!Number.isInteger(run.exit) || run.exit !== 0 || executorTimedOut);
   const diffBase = flags["diff-base"] || base_sha;
   const executorFields = {
     iter,
     executor_started_at: executorStartedAt,
     executor_finished_at: executorFinishedAt,
     executor_exit: run.exit,
-    executor_timed_out: run.timed_out || run.exit === 124,
+    executor_timed_out: executorTimedOut,
   };
   if (conflict) {
     // checked before commitWork: its `git add -A` and commit would conclude the merge with the markers in it
@@ -1948,13 +1960,13 @@ async function laneIter(flags, outDir, partial) {
   const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
   // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
   // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
-  const all_passed = results.filter((row) => !(row.repro && row.blocked)).every(checkPassed) && !counterexampleFailures.length;
+  const all_passed = results.filter((row) => !(row.repro && row.blocked)).every(checkPassed) && !counterexampleFailures.length && !museExecutorFailed;
   return {
     iter,
     executor_started_at: executorStartedAt,
     executor_finished_at: executorFinishedAt,
     executor_exit: run.exit,
-    executor_timed_out: run.timed_out || run.exit === 124,
+    executor_timed_out: executorTimedOut,
     committed,
     base_sha,
     head_sha,
