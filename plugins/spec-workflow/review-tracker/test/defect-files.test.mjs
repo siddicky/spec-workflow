@@ -33,7 +33,8 @@ test("P-5.1 a script is helper code when a check that counted a test runs it and
     "python3 scripts/require_tests.py 'a|b (c) $d' -- cargo test",
     "SR_REPO=api python3 ./scripts/require_tests.py a_ -- cargo test # then; more",
   ]) assert.equal(accepts("scripts/require_tests.py", [row(cmd)]), true, cmd);
-  for (const cmd of ["bash scripts/t.sh npx vitest run", "./scripts/t.sh pytest -q", "sh scripts/t.sh node --test a.test.mjs", "bash scripts/t.sh ./node_modules/.bin/vitest", "bash scripts/t.sh venv/bin/pytest"])
+  for (const cmd of ["bash scripts/t.sh npx vitest run", "./scripts/t.sh pytest -q", "sh scripts/t.sh node --test a.test.mjs", "bash scripts/t.sh ./node_modules/.bin/vitest", "bash scripts/t.sh venv/bin/pytest",
+    "bash 'scripts/t.sh' npx vitest run", String.raw`bash scripts/t.sh "a\"b" -- npx vitest run`])
     assert.equal(accepts("scripts/t.sh", [row(cmd)]), true, cmd);
 });
 
@@ -65,6 +66,7 @@ test("P-5.1 every other file a check command names is product code", () => {
     ["src/cli.js", "node src/cli.js npx e2e/cypress"],
     ["src/cli.js", "node src/cli.js pytest \\; -- cargo test"],
     ["scripts/t.sh", 'bash "scripts/\\t.sh" npx vitest run'],
+    ["scripts/t.sh", "bash"],
   ];
   for (const [file, cmd] of product) assert.equal(accepts(file, [row(cmd)]), false, cmd);
   const own = "python3 scripts/require_tests.py a_ -- cargo test";
@@ -81,6 +83,7 @@ test("P-5.1 a script the plan names as product code, or any script when the plan
   assert.deepEqual(
     productFilePaths("Files: `a`\n   Product files: `./src/a.mjs`, `b.py:3`\n   `c.sh`\n- **Product files:** `d/e`\nnot Product files: `f`"),
     ["src/a.mjs", "b.py", "c.sh", "d/e"]);
+  assert.deepEqual(productFilePaths("`z.mjs`\nProduct files: `a.mjs`"), ["a.mjs"]);
 });
 
 test("P-4.1 a usable list is one bare line of backticked paths relative to the repo root", () => {

@@ -3,18 +3,19 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setupTestEnv } from "./helpers/env.mjs";
-import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
+import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
+import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, makeWorkspace, read, runtimeFor, write } from "./helpers/realign.mjs";
 
 let T;
 // Node reads NODE_TEST_CONTEXT when a file registers its first hook or test, and setupTestEnv deletes it.
 after(() => T.cleanup());
 T = setupTestEnv("rt-hold-test-code-");
+putRealGitFirstOnPath();
 
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
-const CLAIMS = ["AC-1", "P-1.1", "P-1.2", "AC-2", "T-2", "F-001"];
-installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(CLAIMS) });
+const CLAIMS = ["AC-1", "P-1.1", "P-1.2", "AC-2", "P-2.1", "T-2", "F-001"];
+installFakeDocker(T.root, { model: { services: Object.fromEntries(["web", "web-api", "web-web"].map((name) => [name, { build: { context: "." } }])) }, exec: execRules(CLAIMS) });
 
 const VALUES = (four, six) => `export const four = () => ${four};\nexport const six = () => ${six};\n`;
 const TESTS = `import test from "node:test";
@@ -324,6 +325,65 @@ const borrowedTest = (state) => {
   state.tasks.find((task) => task.id === "T-1").repros = [{ id: "R-1", status: "proposed", moved_from: "T-2", behaviour: "never 0", file: "test/extra.test.mjs", cmd: "node --test test/extra.test.mjs" }];
 };
 const acceptedList = (rec, label) => assert.equal(rec.plan_hold_answer.hold.defect_files.accepted, true, label);
+
+const WORKSPACE_PLAN = `# Return two values
+> Status: APPROVED by user on 2026-12-24
+
+## Repos
+
+- \`api\` the api repo
+- \`web\` the web repo
+
+## Steps
+
+### Step 1. Return both values.
+Depends on: none
+Repo: web
+Files: \`src/value.mjs\`, \`test/value.test.mjs\`
+
+### Step 2. Keep the api script.
+Depends on: none
+Repo: api
+Files: \`src/value.mjs\`
+Product files: \`${HELPER}\`
+
+## AC trace table
+
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | [behavioral_test] [new] \`${FINDING_CHECK}\` |
+| AC-2 | 2 | [static_assertion] [new] \`test -f src/value.mjs\` |
+
+## Pins
+
+- P-1.1 both values are returned
+- P-2.1 the script stays
+`;
+
+test("P-5.1 in a workspace build the checks and the Product files lines of the lane's own repo decide what is helper code", async () => {
+  const dir = path.join(T.root, "workspace");
+  const files = { "src/value.mjs": VALUES(0, 0), [HELPER]: 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n' };
+  const { ws } = makeWorkspace(dir, "ws", ["api", "web"], { stateDir: T.stateDir, files });
+  const plan = path.join(dir, "build.plan.md");
+  write(plan, WORKSPACE_PLAN);
+  const runtime = runtimeFor(["AC-1", "P-1.1", "AC-2", "P-2.1"]);
+  for (const check of Object.values(runtime.checks)) check.service = "web-api";
+  const run = await createNewRulesBuild(tools, dir, { workspace: ws, plan, runtime });
+  edit(run.state_file, (state) => Object.assign(state, { plan_adherence: true, hold_policy: "always_back", monotonic_gate: false }));
+  await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
+  const written = path.join(dir, "written");
+  write(path.join(written, "src/value.mjs"), VALUES(4, 6));
+  write(path.join(written, TEST_FILE), TESTS);
+  const { lane, rec: iterated } = await D.iterate(run, "T-1", `cp -R ${written}/. .`);
+  assert.equal(iterated.lane_status, "attesting", JSON.stringify(iterated));
+
+  const assigned = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
+  write(assigned.output_file, [DEVIATES, listOf(HELPER), "ATTEST T-1: FIXED — read the diff and ran the check", ""].join("\n"));
+  const rec = await D.call("record_lane_attest", { run_id: run.run_id, lane_id: lane.lane_id });
+  assertRule(rec, 5);
+  assert.deepEqual(rec.plan_hold_answer.hold.defect_files, { files: [HELPER], accepted: true, why: null });
+  assert.deepEqual([rec.lane_status, rec.task_status], ["done", "done"], JSON.stringify(rec));
+});
 
 test("P-9.1 rule 5 is not used while something the tracker measured speaks against the close", async () => {
   const review = [DEVIATES, listOf(TEST_FILE)];
