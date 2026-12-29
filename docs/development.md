@@ -35,6 +35,7 @@ plugins/spec-workflow/
       wave-merge.mjs                  merge a wave and run its checks
       check-delta.mjs                 failure signatures, baseline delta
       ready-time.mjs                  read-only ready-time summary of a tracker file
+      cycle-health.mjs                read-only evidence for the health audit of a wave, and the prune calls
       dispatch.mjs                    the unattended dispatcher
       decider.mjs                     its decider command, prompt and session runner
     companions/                       one script per lane CLI: claude, codex, grok, muse
@@ -187,6 +188,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-tla-lists.test.mjs` | TLA+: which condition of a list can be dropped when an item runs over several lines |
 | `mutation-tla-idle.test.mjs` | TLA+: a definition that only leaves every variable unchanged gets no change, however it is written |
 | `mutation-select.test.mjs` | `mutation-select.mjs`: only the step's own production lines, one change of each kind first, the limits of 20 changes and 10 minutes |
+| `cycle-health.test.mjs` | `cycle-health.mjs`: the evidence of a cycle, the rows that `check` refuses, the task that `prune` makes; a `skeleton_stage: "health"` run from start to close |
 | `mutation-verdicts.test.mjs` | `mutation-run.mjs`: when a change is caught, survived, timed out, did not load or is unproven, and the time limits |
 | `mutation-isolation.test.mjs` | The lane's worktree, branch, checks and twins stay as they were, whatever ends a run on changed code |
 | `mutation-qa-folder.test.mjs` | Every run of a check on changed code gets an empty QA folder of its own |

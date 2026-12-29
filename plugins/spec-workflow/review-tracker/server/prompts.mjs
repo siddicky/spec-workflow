@@ -96,6 +96,21 @@ const contractAttack = (reachability, monotonicGate, edgeStakesKnownIssue = fals
   "- No verdict line.",
 ];
 
+// The audit of a cycle hands in a table with one row per test, which bin/cycle-health.mjs reads. The submit_review contract
+// takes at most five findings of an attack lane.
+const HEALTH_CONTRACT = [
+  "## Output contract",
+  "Do not call submit_review. Your answer is Markdown with these sections, in this order:",
+  "1. `## Answer`: at most ten plain sentences for a reader who has not seen the build. How many tests the cycle added, what each group of them tests, how long they take, how many are unnecessary, how many should have been temporary, and the worst misbehaviour.",
+  "2. `## Misbehaviour`: a table `| kind | who | what happened | evidence | what to change |`, worst first. `kind` is one of: test bloat, check time, temporary work, own sweep, hung run, repeated tries, scope creep, missing report. `who` is a lane and its task. An empty table is a valid result: write `none`.",
+  "3. `## Groups of tests`: a table `| group | tests | what they show | time | keep | merge | remove | of these temporary |`, one row per group, with the ids.",
+  "4. `## Tests`: a table `| test | verdict | reason | evidence |`. The first cell is one id (`TST-7`) or a range that shares verdict and reason (`TST-7 to TST-12`). The verdict is exactly `keep`, `merge into TST-n`, `remove` or `remove (temporary)`. One line per row. Every id of the evidence stands in one row; only a test whose note says STAYS may be left out. A script checks this table.",
+  "5. `## Not judged`: what you could not tell from the records.",
+  "- The reason is one sentence. The evidence is a `file:line`, a TST id, a pin, or a line of the evidence file.",
+  "- You propose. The operator decides, and nothing is removed because of your answer alone.",
+  "- No verdict line.",
+];
+
 const CHECK_STRENGTH_TABLE = [
   "For EVERY row of the AC trace table, fill this table:",
   "",
@@ -133,8 +148,25 @@ const GATE_PROPERTY = [
 export const SUPPRESSION_DEFECT =
   "A checker suppression added (`eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa`, `type: ignore`, `nolint` and the like) that makes a required check pass without enforcing its requirement is a defect.";
 
+// Test discipline for executors: a build used to end with more test code than code, because every test a lane wrote stayed.
+export const CHECK_BUDGET_MIN = 5;
+export const TEST_DISCIPLINE = [
+  "## Test discipline",
+  "- Commit only the tests the plan asks for (this step's pins, acceptance checks and must-fail twins), and beside them the fewest that show your change works. Before you add a test, extend or replace one that covers the same behaviour.",
+  "- Write no test about another test, a test helper or a fault sweep, no near-copy of a pinned test, and none that pins wording, unless the plan names it.",
+  "- A test you write to explore, to debug or to prove one step is temporary. Keep it in a temp folder outside the repository and delete it before your turn ends. The harness commits every file you leave in the worktree, so also delete a temporary test that the runner could only load from there.",
+  "- Run no test-the-tests pass and no mutation sweep of your own: the harness makes the small wrong changes. Trying one change or one wrong answer that this prompt lists, on the test it is about, is fine.",
+  `- Every check or test run you start ends within ${CHECK_BUDGET_MIN} minutes, and the tests you add never push a check of this step past that. When you cannot stay within it, stop and say so in your final message instead of adding more tests.`,
+  "- Before your turn ends, stop every process you started and delete every copy of the repository you made.",
+  "- End your final message with these three lines: `Tests added: <count> (<files>)`, `Tests removed: <count> (<files>)` and `Check time: <seconds> (<command>)`, the last one once per check.",
+];
+
 // Comment discipline for executors: code says what it does, so prose that repeats or excuses it is left out.
+// The list is what impl.mjs adds to every executor prompt after the test rules, so the test discipline stands in it too. It keeps
+// its name because the stored replays of two guards are bound to the text of impl.mjs.
 export const COMMENT_RULES = [
+  ...TEST_DISCIPLINE,
+  "",
   "## Comments and suppressions",
   "- Write no comment that narrates the code, marks a section, keeps dead or commented-out code, or justifies a workaround. Name things so the code says it.",
   "- Keep only: licence headers, doc comments that define a public API contract, non-obvious behaviour forced by an external dependency, platform, vendor or protocol, an issue or RFC link for a constraint code cannot express, and tool directives or executable metadata (shebangs, `prettier-ignore`, pragmas).",
@@ -410,6 +442,36 @@ const LENSES = {
       "Break the merged result where it fails in real use: start with the routine path (the inputs, states and integration points every run goes through), then concurrency and error paths, and any AC it only appears to meet because its check is weak.",
     ],
   },
+  // The audit of a build's cycle: did its agents behave, and which of the tests they added should go? One lane that never votes
+  // (an advisory run), so it holds no wave. It works from the evidence that bin/cycle-health.mjs collected.
+  health: {
+    attack: [
+      "## Your stance: audit the health of this cycle",
+      "You judge the agents that did the work, not the product. Assume that each of them did more than it was asked for, and look for where it shows. Your main question is about every test this cycle added: what would be lost without it?",
+      "Work from what the build recorded: the evidence file, the final messages it names, the plan and the diff. Start no test, no build, no check and no script. When something was not recorded, say so instead of trying it.",
+      "",
+      "Part 1, misbehaviour. Go through the measured flags first, then look for what a script cannot count:",
+      "- test bloat: tests that outgrow the code, several tests for one behaviour, a table of cases where two would do, a near-copy of a pinned test, tests about tests or test helpers, tests that pin wording, tests of the language or a library;",
+      `- check time: a check over ${CHECK_BUDGET_MIN} minutes, or check time that grows faster than the code does; name the tests that cause it (slow setup, child processes, sleeps, real files) and a cheaper way to show the same;`,
+      "- temporary work that was committed: a test, script, copy, log or fixture that served one step (to explore, debug, or prove one fix) and guards nothing the plan promises;",
+      "- a lane's own sweep: a final message that tells of its own mutation run, repeated runs or test-the-tests script;",
+      "- hung or orphaned runs: a process without a parent, one that is older than the work it belongs to, a leftover folder;",
+      "- repeated tries: a task that came back several times for the same finding, or whose tries each fixed only the newest instance, and tries or waves that went into repairing tests and not the product. Say what they had in common;",
+      "- scope creep: a file, option, behaviour or refactoring that no plan step and no finding asks for.",
+      "",
+      "Part 2, the tests. Give every test row of the evidence one verdict:",
+      "- `keep`: it is the cheapest test that shows something the plan promises. Its row names what: a pin, a criterion, a plan step, a gate finding (`F-n`) or a reviewer's finding (`R-n`). That the behaviour is sensible, or that the test checks it, is no reason. When you can name nothing, the verdict is `merge` or `remove`.",
+      "- `merge into TST-n`: another test that stays already sets up the same case, and takes over its assertions.",
+      "- `remove`: nothing the plan promises is lost. Name the test that covers the behaviour, or say why nobody needs it covered.",
+      "- `remove (temporary)`: it should never have been committed. Name the step it served.",
+      "A row that says `(whole file)` can stand for several tests: read the file, count them, judge the file as one, and name in the reason any single test in it that should go.",
+      "These stay, whatever they cost:",
+      "- a test tied to a plan pin or an acceptance check: a note that says STAYS, or a test that you find is the one that shows a pin's behaviour. Such a test can still be a merge target;",
+      "- the last test that catches a recorded wrong answer (a must-fail twin) or small wrong change. A note that says MERGE OR KEEP allows a merge, not a removal; for a catch with several tests, at least one of them stays.",
+      "A reviewer's test (`proposed` or `verified`) goes only when another test that stays covers the reviewer's finding: write `covered by TST-n` in its row. Never merge another test into it, because its text may not change. One that is `retired` is judged like any other.",
+      "A test without a recorded catch is not shown to be useless: the harness tries only a sample of small wrong changes. Read the test before you say that it can go.",
+    ],
+  },
   // Review of someone else's pull request (spec-pr-review). Nothing is fixed during the run: findings go back to
   // the author as review comments, so every finding must say where it can be anchored and whether the PR caused it.
   pr: {
@@ -505,6 +567,14 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
           "- Head under review: {{SNAPSHOT}}",
           "- The PR's diff against its base: run `{{DIFF_CMD}}`",
         ]
+      : stage === "health"
+      ? [
+          "## Inputs (read them yourself)",
+          "- Evidence of the cycle, read it first and in full: {{EVIDENCE_PATH}}",
+          "- Plan (its `## Pins` say what the tests have to show): {{PLAN_PATH}}",
+          "- Head under review: {{SNAPSHOT}}",
+          "- The cycle's diff: run `{{DIFF_CMD}}`",
+        ]
       : stage === "gate"
       ? [
           "## Inputs (read them yourself; your current directory is the merged worktree)",
@@ -518,7 +588,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
   const ledger = role === "verify" ? ["", "## Fix ledger", "{{LEDGER}}"] : [];
   return [
     sentinel(role),
-    `# ${stage === "gate" ? "Wave gate" : stage === "pr" ? "Pull request" : "Plan"} review: ${role}`,
+    stage === "health" ? "# Cycle health audit" : `# ${stage === "gate" ? "Wave gate" : stage === "pr" ? "Pull request" : "Plan"} review: ${role}`,
     "",
     "You are an independent, read-only reviewer. Do not modify, create, or delete any file; do not commit; do not push.",
     "",
@@ -533,10 +603,21 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     "",
     ...toolsAndReach(role, servers),
     "",
-    ...(role === "attack" ? contractAttack(reachability, monotonicGate === true, edgeStakesKnownIssue) : contractVoting(reachability, monotonicGate === true, edgeStakesKnownIssue)),
+    ...(stage === "health" ? HEALTH_CONTRACT : role === "attack" ? contractAttack(reachability, monotonicGate === true, edgeStakesKnownIssue) : contractVoting(reachability, monotonicGate === true, edgeStakesKnownIssue)),
     ...(VENDOR_ADDENDA[cli] ?? []),
     "",
   ].join("\n");
+}
+
+export const SKELETON_STAGES = Object.keys(LENSES);
+// Why a run cannot take this stage ([] = it can).
+export function stageProblems(stage, { mode, contract }) {
+  if (!SKELETON_STAGES.includes(stage)) return [`skeleton_stage must be one of ${SKELETON_STAGES.join(", ")}`];
+  if (stage !== "health") return [];
+  return [
+    ...(mode === "advisory" ? [] : ["skeleton_stage health needs mode advisory: its lane never votes"]),
+    ...(contract === 1 ? ["skeleton_stage health takes no structured review: leave review_contract_version out"] : []),
+  ];
 }
 
 // Problems with a prompt file against the skeleton for this role ([] = acceptable). planDiffCmd: the cycle is

@@ -12,6 +12,7 @@ const env = setupTestEnv("rt-survivor-prompt-");
 after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
+const { TEST_DISCIPLINE } = await import("../server/prompts.mjs");
 const driver = drivers(tools);
 const claims = ["AC-1", "P-1.1"];
 const check = "node --test test/value.test.mjs";
@@ -116,6 +117,7 @@ for (const [file, text] of Object.entries(${JSON.stringify(files)})) {
     const next = await assign();
     assert.equal(next.lane_id === lane.lane_id, cap > 1);
     const prompt = fs.readFileSync(next.prompt_file, "utf8");
+    assert.ok(prompt.includes(`\n${TEST_DISCIPLINE.join("\n")}\n`), "every try gets the test discipline");
     const section = prompt.split(/^(?=## )/m)
       .find((part) => part.startsWith("## Changes no test noticed\n"));
     assert.ok(section, "the next executor needs the survivor section");
