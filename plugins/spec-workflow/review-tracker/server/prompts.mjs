@@ -69,6 +69,14 @@ const TEST_HARDENING = [
   "- A test that can pass having run none, or whose result is credited to a revision other than the one it ran against, is a gate defect, not test hardening. A defect in what the shipped production code does is rated as usual, not as test hardening.",
   "- This overrides the check-strength table and any other rule in this prompt that rates a weak check MAJOR: when the check's test already passes, is not vacuous and the production behaviour it covers is correct, the finding is test hardening.",
 ];
+// The gate of a wave: such a finding used to open a task and with it another wave.
+const TEST_AND_WORDING_FINDINGS = [
+  "## Findings about tests and wording",
+  "- A finding about a test (missing, weak, slow, a duplicate, a mirror of the code, one that only restates the change) or about wording (a document, a comment, a message whose meaning is right) is MINOR with coverage: true. It ships as a known issue and opens no new work.",
+  "- Rate these as usual: a gate defect; a test, assertion, fixture, check script or suppression that was changed so that a check now passes falsely; a pin under REQUIRED COVERAGE without a test on the merged head; a check that is the only evidence for an acceptance criterion and would pass without the criterion's routine behaviour; wording that leads a user or caller to a wrong result; a finding with scope_kind: stakes.",
+  "- A defect in what the product does is never a finding about tests. Report the defect itself, also when a weak test led you to it.",
+  "- This overrides every other rule in this prompt that rates a finding about a test or about wording MAJOR.",
+];
 const structuredReview = (reachability, monotonicGate = false) => [
   ...STRUCTURED_REVIEW.slice(0, 3),
   ...(reachability ? REACHABILITY : []),
@@ -104,7 +112,7 @@ const HEALTH_CONTRACT = [
   "1. `## Answer`: at most ten plain sentences for a reader who has not seen the build. How many tests the cycle added, what each group of them tests, how long they take, how many are unnecessary, how many should have been temporary, and the worst misbehaviour.",
   "2. `## Misbehaviour`: a table `| kind | who | what happened | evidence | what to change |`, worst first. `kind` is one of: test bloat, check time, temporary work, own sweep, hung run, repeated tries, scope creep, missing report. `who` is a lane and its task. An empty table is a valid result: write `none`.",
   "3. `## Groups of tests`: a table `| group | tests | what they show | time | keep | merge | remove | of these temporary |`, one row per group, with the ids.",
-  "4. `## Tests`: a table `| test | verdict | reason | evidence |`. The first cell is one id (`TST-7`) or a range that shares verdict and reason (`TST-7 to TST-12`). The verdict is exactly `keep`, `merge into TST-n`, `remove` or `remove (temporary)`. One line per row. Every id of the evidence stands in one row; only a test whose note says STAYS may be left out. A script checks this table.",
+  "4. `## Tests`: a table `| test | verdict | reason | evidence |`. The first cell is one id (`TST-7`) or a range that shares verdict and reason (`TST-7 to TST-12`). The verdict is exactly `keep`, `merge into TST-n`, `remove` or `remove (temporary)`. One line per row. Every id of the evidence stands in one row; only a test whose note says STAYS or GOES may be left out. A script checks this table.",
   "5. `## Not judged`: what you could not tell from the records.",
   "- The reason is one sentence. The evidence is a `file:line`, a TST id, a pin, or a line of the evidence file.",
   "- You propose. The operator decides, and nothing is removed because of your answer alone.",
@@ -155,6 +163,7 @@ export const TEST_DISCIPLINE = [
   "- Commit only the tests the plan asks for (this step's pins, acceptance checks and must-fail twins), and beside them the fewest that show your change works. Before you add a test, extend or replace one that covers the same behaviour.",
   "- Write no test about another test, a test helper or a fault sweep, no near-copy of a pinned test, and none that pins wording, unless the plan names it.",
   "- A test you write to explore, to debug or to prove one step is temporary. Keep it in a temp folder outside the repository and delete it before your turn ends. The harness commits every file you leave in the worktree, so also delete a temporary test that the runner could only load from there.",
+  "- When this prompt says that the task has no automated check, add a test only if your change alters what the product does for a user or a caller. A refactoring, a rename, removed dead code, tooling, config, docs or text needs none: write `No test: <reason>` in your final message instead, which is the reason that the prompt asks for.",
   "- Run no test-the-tests pass and no mutation sweep of your own: the harness makes the small wrong changes. Trying one change or one wrong answer that this prompt lists, on the test it is about, is fine.",
   `- Every check or test run you start ends within ${CHECK_BUDGET_MIN} minutes, and the tests you add never push a check of this step past that. When you cannot stay within it, stop and say so in your final message instead of adding more tests.`,
   "- Before your turn ends, stop every process you started and delete every copy of the repository you made.",
@@ -468,7 +477,7 @@ const LENSES = {
       "These stay, whatever they cost:",
       "- a test tied to a plan pin or an acceptance check: a note that says STAYS, or a test that you find is the one that shows a pin's behaviour. Such a test can still be a merge target;",
       "- the last test that catches a recorded wrong answer (a must-fail twin) or small wrong change. A note that says MERGE OR KEEP allows a merge, not a removal; for a catch with several tests, at least one of them stays.",
-      "A reviewer's test (`proposed` or `verified`) goes only when another test that stays covers the reviewer's finding: write `covered by TST-n` in its row. Never merge another test into it, because its text may not change. One that is `retired` is judged like any other.",
+      "A rule decides about reviewers' tests, not you: one goes once its fix has landed, unless it covers a pin that no other test covers. Its note says STAYS or GOES. Leave out the row of one that GOES, and merge no other test into a reviewer's test, because its text may not change.",
       "A test without a recorded catch is not shown to be useless: the harness tries only a sample of small wrong changes. Read the test before you say that it can go.",
     ],
   },
@@ -529,7 +538,7 @@ const VENDOR_ADDENDA = {
 // with the command filled in.
 // workspace: a gate over a workspace run (several repos): the lane starts in the merged workspace, where each repo's
 // merged worktree sits at its path relative to the workspace, and {{DIFF_CMD}} is one git diff per repo.
-// monotonicGate: a monotonic_gate run; every contract carries the test_hardening rule.
+// monotonicGate: a monotonic_gate run; every contract carries the test_hardening rule, and a gate skeleton the rule for findings about tests and wording.
 // fixOnly: a fix-only (scope-locked) gate cycle; only the gate verify skeleton changes, to the fix-only body and scope.
 // planAdherence: a gate run of a plan_adherence build; an EDGE stakes finding is recorded MINOR as a known issue.
 // cheatList: a gate run of a cheat_list build; the skeleton then has the shared list's heading and its {{CHEAT_LIST}} placeholder.
@@ -596,6 +605,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     ...ledger,
     "",
     ...body,
+    ...(stage === "gate" && monotonicGate ? ["", ...TEST_AND_WORDING_FINDINGS] : []),
     ...knownCheats,
     ...scope,
     ...(stage === "pr" ? ["", ...PR_REVIEW_RULES] : []),

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { TRACKER_ROOT, initGitRepo, setupTestEnv } from "./helpers/env.mjs";
-import { answerProblems, approvedRows, collect, keptWithoutAPromise, pruneCalls, readAnswer, renderEvidence } from "../bin/cycle-health.mjs";
+import { answerProblems, approvedRows, collect, holdOf, keptWithoutAPromise, pruneCalls, readAnswer, renderEvidence, rowsWithRule } from "../bin/cycle-health.mjs";
 
 const env = setupTestEnv("rt-cycle-health-");
 after(env.cleanup);
@@ -42,27 +42,26 @@ function build() {
   return { kind: "implement", run_id: "i-1", layout: 2, run8: "abc", repo, base_sha: base, integration_head: head, plan_path: "plan.md", test_paths: [],
     acs: [{ ac: "AC-1", check: { cmd }, pins: [{ id: "P-1.1" }] }], merge_checks: [],
     waves: [{ n: 1, base_sha: base, merge: { result_path: path.join(iter, "none.json") } }],
-    tasks: [{ id: "T-1", title: "Sum", files_line: ["src/sum.ts", "test/sum.test.ts"], names_text: "", repros: [{ id: "R-1", file: "test/late-reply.test.ts", status: "verified", behaviour: "a late reply" }] }],
+    tasks: [{ id: "T-1", title: "Sum", files_line: ["src/sum.ts", "test/sum.test.ts"], names_text: "", repros: [{ id: "R-1", file: "test/late-reply.test.ts", status: "verified", behaviour: "a late reply", cites: 'P-1.1 — "adds"', merge: { passed: true } }] }],
     lanes: [{ id: "L-1", task_id: "T-1", wave: 1, merged: true, status: "done", last_head_sha: head, history: [{ iter: 1, head_sha: head, result_path: path.join(iter, "result.json") }, { attest: "FIXED" }] }] };
 }
 
 test("the evidence names what a cycle did, the rules hold back tests that something rests on, and the approved rest becomes one task", () => {
-  const e = collect(build(), { processes: [{ pid: 7, ppid: 1, age: "06:00:00", command: "node ... x" }] });
+  const run = build();
+  const e = collect(run, { processes: [{ pid: 7, ppid: 1, age: "06:00:00", command: "node ... x" }] });
   const text = renderEvidence(e);
-  for (const flag of ["6 test lines against 2 code lines", "src/extra.ts", 'no "Tests added:" line', "Process 7 lost its parent"]) assert.ok(text.includes(flag), `${flag}\n${text}`);
+  for (const flag of ["6 test lines against 2 code lines", "src/extra.ts", 'no "Tests added:" line', "Process 7 lost its parent", "Reviewers' tests to delete"]) assert.ok(text.includes(flag), `${flag}\n${text}`);
   const idOf = Object.fromEntries(e.tests.map(({ id, title }) => [title ?? "file", id]));
   assert.equal(e.tests.length, 6);
   const rows = (verdicts) => readAnswer(Object.entries(verdicts).map(([title, [verdict, reason = "r"]]) => `| ${idOf[title]} | ${verdict} | ${reason} | e |`).join("\n"));
-  const others = { "adds zero": ["keep"], "adds again": ["keep"], rounds: ["keep"], prints: ["keep"], file: ["keep"] };
+  const others = { "adds zero": ["keep"], "adds again": ["keep"], rounds: ["keep"], prints: ["keep"] };
   assert.deepEqual(answerProblems(e, rows(others)), [], "a test named after a pin needs no row");
-  assert.deepEqual(keptWithoutAPromise(e, rows({ ...others, "adds zero": ["keep", "plan step 1"] })), ["adds again", "prints", "file"].map((title) => idOf[title]), "the only catch of a change needs no other reason");
+  assert.deepEqual(keptWithoutAPromise(e, rows({ ...others, "adds zero": ["keep", "plan step 1"] })), ["adds again", "prints"].map((title) => idOf[title]), "the only catch of a change needs no other reason");
 
   for (const [verdicts, problem] of [
     [{ "P-1.1 adds": ["remove"] }, /has to stay: named after P-1\.1/],
     [{ rounds: ["remove"] }, /may only be merged or kept: the only test that catches/],
     [{ "adds zero": ["remove"], "adds again": ["remove"] }, /would be caught by no test/],
-    [{ file: ["remove"] }, /is a reviewer's test/],
-    [{ file: ["remove", `covered by ${idOf.prints}`], prints: ["remove"] }, /is a reviewer's test/],
     [{ rounds: [`merge into ${idOf.prints}`], prints: ["remove"] }, /which does not stay/],
     [{ prints: [`merge into ${idOf.file}`] }, /a reviewer's test, whose text may not change/],
   ]) assert.match(answerProblems(e, rows({ ...others, ...verdicts })).join("\n"), problem);
@@ -70,7 +69,16 @@ test("the evidence names what a cycle did, the rules hold back tests that someth
   const oneWrong = rows({ ...others, rounds: ["remove"], prints: ["remove"] });
   assert.deepEqual(answerProblems(e, approvedRows(oneWrong, { only: [idOf.prints] })), [], "a wrong row that the operator did not approve holds nothing up");
   assert.match(answerProblems(e, approvedRows(oneWrong, { only: [idOf.prints], also: [idOf.rounds] })).join(), /may only be merged or kept/, "the rules hold for the operator's own choice too");
-  const approved = rows({ ...others, rounds: [`merge into ${idOf["P-1.1 adds"]}`], prints: ["remove (temporary)"], file: ["remove", `covered by ${idOf["adds zero"]}`] });
+
+  const [repro] = run.tasks[0].repros;
+  const fileOf = (change) => { Object.assign(repro, change); return collect(run, { processes: [] }).tests.find(({ title }) => title === null); };
+  for (const [change, why] of [[{ merge: { passed: false } }, /has not landed/], [{ merge: { passed: true }, cites: "P-9.9" }, /no other test covers P-9\.9/]]) {
+    assert.equal(holdOf(fileOf(change)).only, "keep");
+    assert.match(holdOf(fileOf(change)).why, why);
+  }
+  assert.deepEqual(rowsWithRule(e).filter(({ verdict }) => verdict === "remove").map(({ id }) => id), [idOf.file], "without an audit the landed reviewer's test alone goes");
+
+  const approved = rowsWithRule(e, rows({ ...others, rounds: [`merge into ${idOf["P-1.1 adds"]}`], prints: ["remove (temporary)"] }));
   assert.deepEqual(answerProblems(e, approved), []);
   const { retire, candidates, receipt_commands } = pruneCalls(e, approved, { decisionRef: "chat", reason: "yes" });
   assert.deepEqual(retire, [{ task_id: "T-1", repro_id: "R-1", reason: "yes", decision_ref: "chat" }]);
