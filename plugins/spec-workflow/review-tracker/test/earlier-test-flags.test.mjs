@@ -407,6 +407,7 @@ const READINGS = [
 
   { lines: [OK, "", VERDICT], said: RESTORED },
   { lines: ["The test holds again <code>", OK, "</code> in both cases.", "", VERDICT], said: RESTORED },
+  { lines: ['The test holds <i title="`">', OK, '</i> in <i title="`">both</i> cases.', "", VERDICT], said: RESTORED },
   { lines: [`EARLIER ${FLAG}: OK — see [the test](a.mjs)`, "", VERDICT], said: { answer: "OK", words: "see [the test](a.mjs)" } },
   { lines: [...TWELVE_LINES, OK, "", VERDICT], said: RESTORED },
   { lines: [...TWELVE_LINES, "", "My answer:", OK, "", VERDICT], said: RESTORED },
