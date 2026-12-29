@@ -135,6 +135,13 @@ Numbered top-level items. Each step becomes one build task.
 | `Files: ...` | Backticked paths the step creates or edits (bullet lines of paths below it count too). Two tasks that declare the same file never run in the same wave. |
 | `Repo: <alias>` | Multi-repo plans only: the one repo this step changes. See [Multi-repo builds](multi-repo.md). |
 
+`Product files:` is optional. A plan needs it when the repo's own product is a program that runs tests and a check runs tests through it. Under `hold_policy` `always_back` and `auto_policy` the build accepts a plan deviation that leaves only test or helper code (rule 5 under "Hold policy" in the [tracker README](../plugins/spec-workflow/review-tracker/README.md)), and it takes a script that a check runs its tests through for a helper unless the plan names it here.
+
+- Start a line inside a step with `Product files:`, followed by backticked paths relative to the repo root. Lines of only backticked paths below it count too. In a multi-repo plan the paths belong to the step's `Repo:`.
+- A file named by its own path is product code even under a test glob. Write it as git lists it, without an inner `./` or a doubled `/`.
+- A folder entry covers only files that are not tests.
+- As with other backticked paths in a step, a file named here also counts as one the step declares, so two tasks that declare it never run in the same wave.
+
 A plan with no `Depends on` line at all, or a step that declares no file, is allowed with a warning: routing falls back to plan order and cannot keep overlapping steps apart.
 
 ### Splitting a large step
