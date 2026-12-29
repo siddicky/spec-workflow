@@ -17,6 +17,16 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.49.0 - fewer tests, and a look at every cycle (review-tracker 1.48.0)
+
+- **Test discipline for every lane.** Builds ended with more test code than code, because every test that a lane wrote stayed. The executor's prompt now says: commit only the tests the plan asks for and the fewest more that show the change works; write no test about another test and none that pins wording; keep a test that served one step outside the repo and delete it; run no mutation sweep of your own; no check or test run over 5 minutes; and end with how many tests were added and removed and how long the checks took.
+- **A health audit after every wave.** One read-only lane looks at how the agents behaved: tests that outgrow the code, slow checks, temporary work that was committed, a lane's own sweep, hung runs, repeated tries, work outside the plan. It gives every added test a verdict: keep, merge into another test, or remove, with a reason and the evidence. It works from what the build recorded and runs no test. It never holds a wave.
+- **The numbers come from a script.** `cycle-health.mjs collect` reads the tracker file, receipts, logs and git: test lines against code lines, check times and their growth, which tests caught which wrong change, files outside the step, leftover folders and processes. It is free.
+- **Some tests never go.** A test named after a plan pin or an acceptance criterion, the last test that catches a must-fail twin or a small wrong change, and a reviewer's test that no other test covers. `cycle-health.mjs check` refuses such a row. It also lists the tests that the auditor keeps without naming what in the plan or a finding asks for them.
+- **Pruning is one small task.** You approve the list once per wave. `cycle-health.mjs prune` turns it into the calls for the tracker, and the task runs in the next wave beside the other work.
+- **What it costs.** One paid lane per wave that landed something. `--health off` on `/spec-ralph` leaves it out.
+- **Open builds.** The prompt section and the audit also work for builds that were open before the update.
+
 ## 0.48.1 - a finished build can close as complete (review-tracker 1.47.1)
 
 - **A structured check's receipt counts.** A check written as `{runner, files}` has no command of its own, so its verified merge receipt was never credited and its clause stayed `pending`. The receipt is now compared with the command that the tracker generates for the check.

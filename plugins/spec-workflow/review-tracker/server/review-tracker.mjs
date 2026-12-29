@@ -95,7 +95,7 @@ import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs"; import { staticReceipt } from "../bin/check-delta.mjs";
 import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs";
-import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
+import { reviewSkeleton, skeletonProblems, SKELETON_STAGES, stageProblems, effortError } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
 import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.47.1";
+const SERVER_VERSION = "1.48.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1701,7 +1701,7 @@ tools.create_run = {
           "a CLOSED review run whose ledger seeds this one (a restarted plan review): its findings are copied with ids, severities, dispositions, attestations and notes, marked carried_from; new ids continue after them. Carried findings never count as new in a cycle (no confirmation hold, not in the convergence count), but an open one (unadjudicated, or ADOPTED and not attested FIXED) holds the gate as before. Proposal ownership without a proposal (an unfinished propose task) is not carried. Returns ledger_text for the verify lanes; jev_find_duplicates pairs new findings with carried ones",
       },
       min_server_version: { type: "string", description: 'refuse (creating nothing) when this tracker server is older, e.g. "1.10.0": a reinstalled plugin is live only in a new session' },
-      skeleton_stage: { type: "string", enum: ["ralplan", "gate", "pr"], description: "which prompt skeletons lanes get (default ralplan; pr: review of a pull request, 1.18.0)" },
+      skeleton_stage: { type: "string", enum: SKELETON_STAGES, description: "which prompt skeletons lanes get (default ralplan; pr: review of a pull request, 1.18.0; health: the audit of a build's cycle, 1.48.0, only with mode advisory: its lane hands in a table and no structured review)" },
       require_skeleton: { type: "boolean", description: "refuse review prompt files that lack the lane's skeleton sentinel or keep an unfilled {{PLACEHOLDER}}" },
       behaviors: {
         type: "object",
@@ -1762,7 +1762,7 @@ tools.create_run = {
     const cycleCap = params.cycle_cap === undefined ? 3 : requireInt(params.cycle_cap, "cycle_cap", { min: 1 });
     if (!Array.isArray(params.lanes) || params.lanes.length === 0) throw new ToolError("lanes must be a non-empty array");
     const skeletonStage = params.skeleton_stage ?? "ralplan";
-    if (!["ralplan", "gate", "pr"].includes(skeletonStage)) throw new ToolError("skeleton_stage must be ralplan, gate or pr");
+    stageProblems(skeletonStage, { mode, contract: params.review_contract_version }).forEach((problem) => { throw new ToolError(problem); });
     if (params.require_skeleton !== undefined && typeof params.require_skeleton !== "boolean") throw new ToolError("require_skeleton must be a boolean");
 
     const lanes = {};
@@ -1988,7 +1988,7 @@ tools.create_run = {
         status: "open",
         server_version: SERVER_VERSION,
         tracker_format: TRACKER_FORMAT,
-        review_contract_version: params.review_contract_version ?? 1,
+        review_contract_version: params.review_contract_version ?? (skeletonStage === "health" ? 0 : 1),
         ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
         ...(runtime && !runtimeSkipped ? { runtime, runtime_baseline: runtimeBaseline } : {}),
         ...(runtimeSkipped ? { runtime_skipped: runtimeSkipped } : {}),
