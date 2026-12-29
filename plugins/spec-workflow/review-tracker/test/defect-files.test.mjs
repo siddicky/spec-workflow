@@ -81,6 +81,8 @@ test("P-5.1 a script the plan names as product code, or any script when the plan
     assert.equal(accepts("scripts/require_tests.py", rows, { productFiles }), false, JSON.stringify(productFiles));
   assert.equal(accepts("scripts/require_tests.py", rows, { productFiles: ["src/cli.js"] }), true);
   assert.equal(accepts("test/value.test.mjs", rows, { productFiles: null }), true);
+  assert.equal(accepts("scripts/require_tests.py", rows, { productFiles: ["scripts/require_tests.py"], testGlobs: ["scripts/**"] }), false);
+  assert.equal(accepts("test/value.test.mjs", rows, { productFiles: ["test"] }), true);
   assert.deepEqual(
     productFilePaths("Files: `a`\n   Product files: `./src/a.mjs`, `b.py:3`\n   `c.sh`\n- **Product files:** `d/e`\nnot Product files: `f`"),
     ["src/a.mjs", "b.py", "c.sh", "d/e"]);
