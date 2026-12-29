@@ -1930,22 +1930,46 @@ const attesterOwnLines = (text) => attesterOwnRows(text).map(({ line }) => line)
 const EARLIER_LINE_RE = /^[\W\d_]*EARLIER[\W_]+(T-\d+\/L-\d+\/J-\d+)(?![\w/-])/i;
 const EARLIER_OK_RE = /^EARLIER T-\d+\/L-\d+\/J-\d+: OK(?:\s*[—–]|\s+-+)\s+(\S.*)$/;
 const EARLIER_PROBLEM_RE = /\bPROBLEM\b[\W_]*(.*?)[\s*_`]*$/i;
-const LINE_MARK_RE = /\uE001(\d+)\uE001/g;
-// The indexes of the EARLIER OK lines that start inside a code span opened on a line before them. markdown-it gives a code span
-// no position, so each such line carries its index through the parse. Pure.
-function earlierOksInCodeSpans(text) {
-  const marked = text.split(/\r\n|\r|\n/).map((line, i) => (EARLIER_OK_RE.test(line.trim()) ? line.replace("EARLIER", `\uE001${i}\uE001EARLIER`) : line));
-  const spans = markdownOf(marked).tokens.flatMap(({ children }) => children ?? []).filter(({ type }) => type === "code_inline");
-  return new Set(spans.flatMap(({ content }) => [...content.matchAll(LINE_MARK_RE)].map(([, at]) => Number(at))));
+const EARLIER_OK_START = "earlier_ok_start";
+const MD_EARLIER_OKS = new MarkdownIt({ html: true });
+MD_EARLIER_OKS.inline.ruler.before("text", EARLIER_OK_START, (state, silent) => {
+  if (silent) return false;
+  const { src, pos } = state;
+  let start = pos;
+  while (start > 0 && src[start - 1] !== "\n" && !src[start - 1].trim()) start--;
+  if (start > 0 && src[start - 1] !== "\n") return false;
+  const end = src.indexOf("\n", pos);
+  if (!EARLIER_OK_RE.test(src.slice(start, end < 0 ? src.length : end).trim())) return false;
+  state.push(EARLIER_OK_START, "", 0).meta = { linesBefore: src.slice(0, start).split("\n").length - 1 };
+  return false;
+});
+// The indexes of the EARLIER OK lines that start in normal text: among the direct children of an inline token, outside every
+// link. Whatever else holds such a line (a code span, an image description, a link text, a title, a definition) only quotes it.
+// The text is parsed unchanged, and the parser itself says where such a line starts: any mark in the text could part a reference
+// from its definition or push a label over the parser's limit, and the quote would then read as normal text. Pure.
+function earlierOksInText(text) {
+  const oks = new Set();
+  let row = null; // as in markdownOf: a table cell's inline token has no map and lies on its row's line
+  for (const { type, map, children } of MD_EARLIER_OKS.parse(text.split(/\r\n|\r|\n/).join("\n"), {})) {
+    if (type === "tr_open") row = map;
+    if (type !== "inline") continue;
+    let openLinks = 0;
+    for (const child of children) {
+      if (child.type === "link_open") openLinks++;
+      if (child.type === "link_close") openLinks--;
+      if (child.type === EARLIER_OK_START && openLinks === 0) oks.add((map ?? row)[0] + child.meta.linesBefore);
+    }
+  }
+  return oks;
 }
 // The answer to each earlier test flag that was asked, by its full name. An OK counts only as a whole line in the form the
-// prompt shows, before the line `verdictAt` that decides the verdict, outside a code span, and with no other line about that
-// flag; a PROBLEM counts in any form and place. Pure.
+// prompt shows, before the line `verdictAt` that decides the verdict, starting in normal text, and with no other line about that
+// flag; a quoted OK is no answer and spoils none. A PROBLEM counts in any form and place. Pure.
 function readEarlierAnswers({ text, verdictAt, asked }) {
-  const inCodeSpan = earlierOksInCodeSpans(text);
+  const inText = earlierOksInText(text);
   const lines = attesterOwnRows(text)
     .map(({ line, at }) => ({ line: line.trim(), at }))
-    .filter(({ line, at }) => !EARLIER_OK_RE.test(line) || (at < verdictAt && !inCodeSpan.has(at)))
+    .filter(({ line, at }) => !EARLIER_OK_RE.test(line) || (at < verdictAt && inText.has(at)))
     .map(({ line }) => line);
   return asked.map((flag) => {
     const said = lines.filter((line) => EARLIER_LINE_RE.exec(line)?.[1].toUpperCase() === flag.name);
@@ -9441,7 +9465,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false. The `EARLIER <task>/<lane>/<flag>: OK|PROBLEM` lines are read only for the flags the prompt asked about and kept in the history row (earlier_flags, answer null when there is none); they change no verdict and are never asked for again. An OK counts only before the ATTEST line that decides the verdict and outside code, and clears that flag once this lane has landed in a merge, unless its branch landed only through a conflict lane.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false. The `EARLIER <task>/<lane>/<flag>: OK|PROBLEM` lines are read only for the flags the prompt asked about and kept in the history row (earlier_flags, answer null when there is none); they change no verdict and are never asked for again. An OK counts only before the ATTEST line that decides the verdict and outside code, images, links and titles, and clears that flag once this lane has landed in a merge, unless its branch landed only through a conflict lane.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
