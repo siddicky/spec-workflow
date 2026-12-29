@@ -17,6 +17,12 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.50.1 - the unchanged code runs once per check (review-tracker 1.49.1)
+
+- **Must-fail twins share their first run.** For every twin the harness ran the check three times: on the unchanged code, with the wrong answer, and on the unchanged code again. The first of these is now made once per check, and every twin of that check is compared with it. In one build, 24 tries made 131 such runs where 24 would have been enough. The other two runs are still made for every twin, so a wrong answer counts as rejected only when the failed test passes again right after it.
+- **What changes in the output.** Several rows can name the same `control_log`, and the reviewer's prompt says so. A first run that does not pass is not shared: the next twin makes its own.
+- **Open builds.** This also holds for builds that were open before the update.
+
 ## 0.50.0 - less that asks for one more test (review-tracker 1.49.0)
 
 - **A reviewer's test goes once its fix has landed.** It used to stay in the repo and run at every later merge. Now it stays only when it covers a pin that no other test covers, when a check of the build runs it, or when it is the only test that catches a recorded wrong change. `cycle-health.mjs collect` marks each one `GOES` or `STAYS` by that rule, without a model. The ones that go are in the list that you approve once per wave. `prune` also works without an audit, so this holds with `--health off`.

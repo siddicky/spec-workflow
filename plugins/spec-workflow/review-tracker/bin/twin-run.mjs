@@ -396,7 +396,8 @@ export function whyNotPassed(check, run, { cwd, headSha, testGlobs }) {
 }
 
 /**
- * Runs each twin against its criterion's check in `<worktree>-twin` and removes that worktree again.
+ * Runs each twin against its criterion's check in `<worktree>-twin` and removes that worktree again. The first run without a wrong
+ * answer is made once per check, once it passed; the run after each wrong answer is made for every twin.
  * @param {object} o
  * @param {string} o.repo the main checkout, which holds the secret files
  * @param {string} o.worktree the lane's worktree (never written)
@@ -441,6 +442,7 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
 
   const qaDir = path.join(runDir, "qa");
   const env = { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir };
+  const passedControls = new Map(); // check -> its run on the unchanged code, which every twin of the check is compared with
   const runTwin = async (tree, twin, row) => {
     const check = checks.find((c) => c.cmd === twin.cmd && c.ac === twin.ac) ?? checks.find((c) => c.cmd === twin.cmd)
       ?? { ac: twin.ac, cmd: twin.cmd, check_kind: "behavioral_test" };
@@ -452,11 +454,17 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
     };
     const problemOf = (run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
-    await tree.ready();
-    onStep("control");
-    const control = await runTheCheck("control", "control_log");
-    const controlProblem = problemOf(control);
-    if (controlProblem) throw new Unchecked(`the check does not pass without the wrong answer: control run: ${controlProblem}`);
+    const controlKey = JSON.stringify(check);
+    if (!passedControls.has(controlKey)) {
+      await tree.ready();
+      onStep("control");
+      const run = await runTheCheck("control", "control_log");
+      const controlProblem = problemOf(run);
+      if (controlProblem) throw new Unchecked(`the check does not pass without the wrong answer: control run: ${controlProblem}`);
+      passedControls.set(controlKey, { control: run, log: row.control_log });
+    }
+    const { control, log } = passedControls.get(controlKey);
+    row.control_log = log;
 
     await tree.ready();
     onStep("apply");
