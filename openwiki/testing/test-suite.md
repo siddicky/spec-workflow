@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Maintainer Test Suite
-description: Route tracker changes to focused regressions, end-to-end fixtures, and release checks. Distinguish offline coverage from live validation and build runtime evidence.
+title: Tracker Test Suite
+description: Choose focused regressions, end-to-end fixtures, and release checks for tracker proof and orchestration changes. Distinguish offline coverage from live validation and build runtime evidence.
 tags: [testing, review-tracker, runtime-evidence, orca]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
@@ -23,6 +23,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs
   - id: openwiki-source-2bd168582eef22316ad984fb
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs
+  - id: openwiki-source-3f85778d8785ca169d711edc
+    resource: repo://plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs
   - id: openwiki-source-f98e87fcd53172231f4f988d
     resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs
   - id: openwiki-source-991416edd6ae75db0a75d0ea
@@ -33,6 +35,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs
   - id: openwiki-source-28be34796d2fd9a095b72d36
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-verdict.test.mjs
+  - id: openwiki-source-bbe821fa652c790cde0e6813
+    resource: repo://plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs
   - id: openwiki-source-792cfdc621546173c3780ed0
     resource: repo://plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs
   - id: openwiki-source-e08c4e0ab178189ce06000b3
@@ -41,10 +45,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs
   - id: openwiki-source-3f8694856b08db2a6cc0ae11
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+  - id: openwiki-source-c31adb2927d246b40e3f66c9
+    resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
-# Maintainer Test Suite
+# Tracker Test Suite
 
 Start with the invariant that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -72,13 +78,13 @@ The [wrapper](../../plugins/spec-workflow/review-tracker/test/run-all.sh) accept
 | Container failures, plan holds, or worktree governance | Use the build-loop fixture for [container failure](../../plugins/spec-workflow/review-tracker/test/build-loop-container-fail-e2e.test.mjs) (green host checks cannot mask a failed container check), [plan adherence](../../plugins/spec-workflow/review-tracker/test/build-loop-plan-adherence-e2e.test.mjs) (hold and manual resolution), or [governance](../../plugins/spec-workflow/review-tracker/test/build-loop-governance-e2e.test.mjs) (shared-file conflicts and lane reset). |
 | Test execution credit or lane test restrictions | [Check delta](../../plugins/spec-workflow/review-tracker/test/check-delta.test.mjs) for zero-test and failure output; [test-selection hook](../../plugins/spec-workflow/review-tracker/test/no-test-run-hook.test.mjs) for command restrictions. |
 
-For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs). It prepares a recipe and requires `ready: true` before creation, even with empty environment rows. For a creation refusal, call `create_impl_run` directly so the helper does not stop at preflight. Use the build-loop fixtures for end-to-end coverage; the old `realign-e2e.test.mjs` walkthrough is not in the current suite.
+For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs). `makeRepo` installs and approves a recipe by default; `createNewRulesBuild` runs fake-Docker preflight and requires `ready: true` before creation, even with empty environment rows. For a creation refusal, call `create_impl_run` directly so the helper does not stop at preflight. Use the build-loop fixtures for end-to-end coverage; the old `realign-e2e.test.mjs` walkthrough is not in the current suite.
 
 ## Distinguish protocol, release, and instruction checks
 
 [Schema and protocol](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles schemas and spawns the server directly for `initialize`, tool discovery, and `list_runs`. Its release assertion compares the Claude manifest and marketplace versions; the stdio test checks that `server_version` is nonempty, not that it equals source `SERVER_VERSION`. Do not count this as a PR-stage version-equality check or an installed-plugin check.
 
-The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs) checks version agreement across plugin manifests, marketplace metadata, the direct `list_runs` result, and release notes. It also checks current plan-citation wording in the skill, tracker README, and tool description; it does not replace the old `skill-text.test.mjs` mutation coverage.
+The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs) checks version agreement across plugin manifests, marketplace metadata, the direct `list_runs` result, and release notes. The release check also compares the server package manifest and both lockfile version fields with the direct `list_runs` result. The same suite checks plan-line verdict wording in the skill, tracker README, and `attest` tool description; those targeted assertions do not replace the old `skill-text.test.mjs` mutation coverage.
 
 ## Follow the regression invariant
 
@@ -97,6 +103,14 @@ Use [flagged checks across repos](../../plugins/spec-workflow/review-tracker/tes
 In a workspace build, a hold follows the check after `on_base` or `superseded_by`, including chained handovers and checks delivered at merge. If the handed-over check and the receiving task's check use the same command, both criteria can be held. A waived check no longer holds its criterion, but an identical check that still runs can hold its own.
 
 The same fixture checks that repository aliases resolve to their configured folders, and that a workspace hold can still block `complete` after `on_base`. Do not generalize the handover rule to single-repo builds: the single-repo regression expects the hold to clear when the task is resolved `on_base`.
+
+Use [earlier test flags](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs) for acknowledgments in later lane reviews. A blockquoted or fenced `EARLIER …: OK` does not clear the flag. The fixture checks that an `OK` names the exact flag, appears in normal text before the verdict, and releases held clauses only after the repair lands. A `PROBLEM` outweighs an `OK` in the review.
+
+### Receipt credit and remote recovery
+
+Use [structured receipt credit](../../plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs) when changing how merge checks satisfy clauses. The `php-assert` and `vitest` fixtures credit a verified receipt at the merged head using synthesized arguments. A different file list, pin, service, expected line, or environment digest leaves the clause pending. For a check with explicit `argv`, the receipt must match that command; a check without a command gets no credit. See [Build Evidence](../workflows/build-evidence.md).
+
+Use [remote restoration](../../plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs) when changing `resolve_remote_hold`. The fixture acknowledges a newly readable push endpoint, then makes it unreadable again. Restoring the fetch endpoint alone must still refuse `verification_restored` rather than discard the last readable push snapshot. See [Recovery](../operations/recovery.md).
 
 ### Property guards and replay
 

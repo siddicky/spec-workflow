@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:a87c3b989199ec29814c6888fc70842423aeb6f17d02e49a7753e641f0e1a4f0",
+  "pageVersion": "sha256:4a7852b75893e47d6c0669c96ec99dcb849ab0a32dd16cc1fc74ed542d2bf5cf",
   "claims": [
     {
       "id": "claim_6e7dd13deea5421d9e9012986886eb29",
@@ -185,7 +185,7 @@
       "statement": "The tracker rejects new build plans with marked property pins, a Property files section, or selected build check commands naming tlc-check.sh, directing property checks to spec-guard. It does not inspect prose or the bodies of project commands.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5300-L5373",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5432-L5505",
           "version": "repo-lines-v1:sha256:db1d3891441873dc31557cd888b9686821a7d6f9c474f0a08a9eae35e9974355:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2M2M1ZjgyOTk0ODFiZWU5ZTgxMjU0ZjE0ZGQ1OGVmNjNmMTBjYjA3NWQxODM3MDA1ZmU2NDNlYmI1MmE1YjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwMWViY2I5YmI4MDJjNTIxOGVkZjMyOGVjMTc1MTRlYjMyZDU0ZWRlOWJmNTY5MTkwZDFjNTQ5NzczZmE0ZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhMGZjMWJjNjJhNjc4OGI2MDc1YzU5M2UyZmU3N2VjNjdlM2FjZDAxZTU2ZjM1NmZkZTAyZTg2OTc1NzY2ZmUifQ"
         }
       ]
@@ -294,15 +294,19 @@
     },
     {
       "id": "claim_20a8a49a6a0246fe85c08ec1efd5b586",
-      "statement": "KI-20 retains its original failure and later pass at 2bd152ab4c94, 133 agreeing model/code runs, and complete mutation evidence. Counterexample replay was not run, distinct from the separate local reproduction.",
+      "statement": "KI-20 retains its original failure and records a later bounded pass at e65b2721732e. The guard index reports 133 agreeing model/code runs at 831aefeb1cdc and complete mutation evidence separately. The recorder did not run a counterexample replay; the historical local reproduction is a separate investigation.",
       "evidence": [
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence-ki-20.trace.md#L4-L20",
           "version": "repo-lines-v1:sha256:8b977b4a40c6a770d384dc1472436cb233760befbccbaa9f2c9ccc1025d29f66:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkMDBmMTJjODU4NWI5ZjdkMTBlMjNmZTMzYTY2MWM5M2MxYjQ0MGY3ZWJkYmMwYjI4NDljZGM3MDhiYTg2ZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzNmM2MmNhN2NhNzEyZTMyYmY1NzY1MTgwMDNjZWZlOTUxYjU3ODFlZjNjMTU5YjY3NGE3M2Y0OGQ2YWJhZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFhY2FlNDM5MDAzNTUyOWNkN2EzMjQ4M2IxN2I1NGEyMmY1NWQ5YzBhNzBjNmFlZTkwNTUzZjU0MzIyMmJlZmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1MzgyOGE1OGE1N2RmMzdkMTZlYTQ1MzEwMWVmMTBjMTkzNWRiNTc4YThkZGRjZWY3YTYxZWVhOTQ0NjlhMWQifQ"
         },
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L5-L44",
-          "version": "repo-lines-v1:sha256:afd8dbc10cc051f757ef923ab42c6b7f63f895f803b970b14590d96fb1c84a37:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkZmMzMWU3M2UyNjA3ZjE0ZmE1ZDY5YmVhZDZkNjMzYmU1NmI2MjNlNmNjYTgwZDU1OWE5ZGMyNDFkZDlkZTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkOTg0YWI2NWNhZTkxY2YwYTM5ZmU2YTBkOTMwOTMyOGEwMjQwMDcyYjk3NDQ2YTExNzQ5YjcyMTg4MjdiZGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0NjAzYTg5YjQxM2Q2NmQ4OTc0ZjkxMGJhMmJlOWFhZWQ3MzhjYzY3MTY0MmNiNTMzMTQ4NDA0MzFkMGZlNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1OWY2YjM1MDRjZDdkMDQxYWFjNGE4MDZiZGFlNmIwMDNjMWJlOWRlYjc1YTcwMmEyZjU0YWU0ODIzNTEyMDQifQ"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L14-L25",
+          "version": "repo-lines-v1:sha256:d5e19665cfef8aeaa685ac8519b12ff75cf6d7cc76f03202d56f07ec263e93b2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4YjBkNmJkOTRiZTM3MDkzOGIyYjVkMjg3NTg0MDAwODY1MDVmNDFjMWI5NmI4ZGYyOWRmNmIyZTVlYjAyMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJlODE5MzAwNTc0ODJmYzk2MjQ0YzQ5NTc2MjdkYWZkYjcyNWZjMDg3NWJjMTU2ZmM4NmE2MTk2NzM0MzBmZGUifQ"
+        },
+        {
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L40-L44",
+          "version": "repo-lines-v1:sha256:3cfd38581eefed059894b9cc3fd65507dc989c029e4c04acf30a58c59f1f282c:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMWY2OGI0MmNmZjJlNDhhZjMzNGRkZjVhODZjZjUxNzkxZjA3Zjk4NDNmODQ4YzkwYWRjYTg1NjlkMjhlZTBjOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOWQ5ODRhYjY1Y2FlOTFjZjBhMzlmZTZhMGQ5MzA5MzI4YTAyNDAwNzJiOTc0NDZhMTE3NDliNzIxODgyN2JkYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExZDcwNGYzMWE4MDkxNDMyNjQ1ODIyMjUyZTIxZDMxNWRlMTYzNjJiNGEyYjI5MGEyOGJmYjMxZmJiN2RiMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmQyODU2M2NjODIyNDM3YzhjNDg4NDc1YTRiZGM5ZGUzNjcyOWVlYTY3ODdhZmY4N2Y2ZGUwMDE1ODkyOTBkOSJ9"
         }
       ]
     },
@@ -549,10 +553,46 @@
           "version": "repo-lines-v1:sha256:b99e932fb0d0a88bc79b50e8d5805f0acfeb35fe92579dc5eda165e4c6f52eb0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlNWY1NDFmMmU4MDEwYmNjYWUyODBiZWJmM2UxNTUyY2Q1YzQzYTNiMTdhYTQ3ZmUzNGE4YjM4Mzc4MmMwZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMzNjBlMGJiODU2Y2E1MDFjOGQ4MTYzY2JmYWVhOGRhZTQ3NzQ4MTMwY2M0NjdjMDYyMmQ0NGJhMzMyOWRhZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmYTM3MzBlNDJhMDNhZDRlOGQyNTc5YjA0ZjcyYWMwY2I1MWUyNzBiMGY5MDU5ZmI2ZjM4ZjNlYWMzZjQ4ZWQifQ"
         }
       ]
+    },
+    {
+      "id": "claim_553b2405ea0942e8aa4f91eed78f212c",
+      "statement": "Monotonic gate convergence KI-20 is marked guarded, not closed; its two-iteration model checks unanswered test-integrity flags, not the issue's superseded-reproduction and long-command cases.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L5-L14",
+          "version": "repo-lines-v1:sha256:de087fcdbd7a8a68ba97a312f6fde87447983d222022736663e183fd1f2cb74b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkZmMzMWU3M2UyNjA3ZjE0ZmE1ZDY5YmVhZDZkNjMzYmU1NmI2MjNlNmNjYTgwZDU1OWE5ZGMyNDFkZDlkZTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0NjAzYTg5YjQxM2Q2NmQ4OTc0ZjkxMGJhMmJlOWFhZWQ3MzhjYzY3MTY0MmNiNTMzMTQ4NDA0MzFkMGZlNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFiZGNmNTY0ZWU0MDk3YjE3ZWM5MWQ1MGM0YjYwZThiNjZkNzM1MmU1MTVhMWMxMDVkOWE3MWRiYzAzZjEyYjYifQ"
+        },
+        {
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.known-issues.md#L28-L28",
+          "version": "repo-lines-v1:sha256:9502abb33677a20241d817ad38c2bae43251961505106b5ff773dbe86f7a6960:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTUwMmFiYjMzNjc3YTIwMjQxZDgxN2FkMzhjMmJhZTQzMjUxOTYxNTA1MTA2YjVmZjc3M2RiZTg2ZjdhNjk2MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTUwMmFiYjMzNjc3YTIwMjQxZDgxN2FkMzhjMmJhZTQzMjUxOTYxNTA1MTA2YjVmZjc3M2RiZTg2ZjdhNjk2MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ2ZGNlOTBjZTU3MmMzMGMwNTRkZmIzNDk2N2YwYTVhMmQ4Y2Q4MGQwYTIxMWJiYWJkZGU2OWFiY2ZjODE1NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjg4OGQ5NTUyYTJhODJhZDg1MDlhYjYyOGI3YmQzOGMwYWUwYjk3ZmI3NjliNDVlMDc1MTFlZTVmNWZjYjQxMCJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L9-L16",
+          "version": "repo-lines-v1:sha256:1b6dbf0dd125c088303b97118f5063280d302ae307e94b7b1495c863b8a080e8:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjVjNTQzYzhkYmE2MDg5ZGZiMTVlYWVhOWFlYzFhYzEzNDA3YzgxMTA3MDAyYmI3NGMxMWZjYTg3YWJlYmQ2NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGJkMGNjOWE1OWYwNGFmYTdhZDhhOGRjMWY5NTFmNjJiYTRjZTE2YzU4NTA5M2Q5ZTViNjg3N2U3YjgzZjNjMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjc2NGNmNjY2YjEyZDMxMzQ1NDEyNWQ3MWMwNWFjMDUzMTIzNjUzMmFiM2I5NDIxNTY3NGYzYmQzZGI1YTdmOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_88f7acbe38484cf0ab2cc0c4b80b93c4",
+      "statement": "Build close fixes KI-2 is marked guarded after a bounded pass checking that an earlier test flag cannot clear unless a later review itself answered OK. Its declared coverage is current, but no model/code comparison, counterexample replay, or mutation run establishes anything further about the quoted-answer parser defect.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/build-close-fixes.guards.md#L33-L45",
+          "version": "repo-lines-v1:sha256:3639fb4d3cd504fc9276cc92435c4e94e15006c593e2b6bc4921b670802378f0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MWJlYWE1NDc3OTY2MDVhNmJmZGJhODFlZTRkZmYwNWQ5MGE5ODk1YWYwNjE1ODIyOWY2NTQ2NGEzZTRkMTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2NDNkZjUyZGEwYzY2MDU0MDYzMmVmYWZmN2E5NjEwNDE4NGIyZTNhZGQ4MTc1MjA3NmVhOGJjMDNlMWEzOTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiOTNiZDBiZmM1ODlhNjBlMGFjNDNjODM3NmE4MDQ2MTQ3N2EyZDlhZjdmOTNlMDEzYWZmMWE2ODIyMjE1YzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0ODExNDczOTM2N2E1YjMxOTFhZGY2MjVmOGZiMzljNmM4M2JiZGM1ZGE5N2E1Yzk2MDc4ZGQ2ODY4YjI5OWQifQ"
+        },
+        {
+          "resource": "repo://.claude/specs/build-close-fixes.guards.md#L5-L21",
+          "version": "repo-lines-v1:sha256:72e55e8314fe90a4dcfe0b38cf4e60a4bb8161a0bcfef0151f6c8a397a81fbaf:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2ZjIzMjA3NGQwN2NjYWIyMDEyMTZhNTU1M2NjYTIwMDc4NzA2NjlhMGIyMGUyZTY5OGViZGQ2Yzk3NmE5NjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ3N2E2ZmFhOTAwM2Q5N2FmODA1YjNmODcxNDk5NTY2ZDc3ZWM5NDNlNmNjNTcwYWFmNGRlOTRiMjJlZDAzMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJjYWU5NTMwYzVlOTc1ODk2NWExYjE1ZjdiNTRmZTI0Y2M5MmU4ZGM5OGM1ZGM2YjkxYjZhZTcyNTMwMTkyMTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0NDY0ZWRlNWI5ODkyNjhiZWY0MDY2MjA2YTM5ZDhkZjNlMzhhNDhhMDQwNDEwYzNjY2Q5ZWU3ODA4YTZjM2QifQ"
+        },
+        {
+          "resource": "repo://.claude/specs/build-close-fixes.known-issues.md#L9-L9",
+          "version": "repo-lines-v1:sha256:19906b77bc24a9381d7de7f11580eb93b07dc7b152912f71efd9c3489051b4fe:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTk5MDZiNzdiYzI0YTkzODFkN2RlN2YxMTU4MGViOTNiMDdkYzdiMTUyOTEyZjcxZWZkOWMzNDg5MDUxYjRmZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTk5MDZiNzdiYzI0YTkzODFkN2RlN2YxMTU4MGViOTNiMDdkYzdiMTUyOTEyZjcxZWZkOWMzNDg5MDUxYjRmZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDJhYzBkZTk3Nzc3Yzk2Zjc2NWY4NGEzYTUyYzNjNWI5NzE3MTkwN2JhNTZkMDFlM2NmNGJhNWExZjJiZWQ4ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmZiNmZmMDVhN2Q1MWYzMDRmMTU2YWZhZmMxODcxNDM1NzY0ODVjYWYzM2FmYzhmNjQ1ODNmMGQxZDU3NjU4NSJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-28T08:13:53.078Z"
+    "at": "2026-12-29T08:12:32.456Z"
   }
 }

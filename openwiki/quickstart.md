@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -71,7 +71,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -116,7 +116,7 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.47.0"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), [marketplace](../.claude-plugin/marketplace.json), and all three host manifests identify the **plugin** as **0.48.0**. The marketplace description and [server package metadata](../plugins/spec-workflow/review-tracker/server/package.json) both say tracker **1.47.0**, but neither verifies the server running in your session: `list_runs` reports that server’s version and capabilities.
+**Expect `server_version: "1.47.1"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), [marketplace](../.claude-plugin/marketplace.json), and all three host manifests identify the **plugin** as **0.48.1**. The marketplace description and [server package metadata](../plugins/spec-workflow/review-tracker/server/package.json) both say tracker **1.47.1**, but neither verifies the running server: `list_runs` reports the version and capabilities from the live [server entrypoint](../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5901).
 
 **Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 

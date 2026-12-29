@@ -5,7 +5,7 @@ description: How spec-workflow approves recipes and read-only host mounts, quali
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -27,7 +27,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 # Approved Environments
@@ -104,7 +104,7 @@ sequenceDiagram
         Op->>Check: Confirm the displayed hash prefix on a terminal
         Check->>Check: Recheck and record hash and resolved paths without trial
     end
-    Op->>Tracker: preflight_impl_run
+    Op->>Tracker: preflight_impl_run for a new build
     Tracker->>Tracker: Reserve generations and validate build inputs
     Tracker->>PF: Qualify approved recipes at checked base commits
     PF->>PF: Copy host secrets, run setup and tools in detached worktrees
@@ -154,6 +154,10 @@ sequenceDiagram
     end
 ```
 *Approval records the recipe digest, preflight qualifies it for build creation, and each run checks its own deployment to produce source- and environment-bound receipts.*
+
+## Resume an existing build
+
+For an open build of the same plan, `preflight_impl_run` can return `ready: true` with `resume: <run_id>` without running environment preflight. `create_impl_run` then resumes the saved run instead of consuming a new pass or replacing its recipe pin. This applies to [single-repo builds](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6370-L6401) and [workspace builds](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5982-L6015). A resume response is not a fresh environment qualification. A later `start_deployment` still checks the currently approved recipe against the saved pin, whether the request comes from the resumed build or its wave gate.
 
 ## Choose the recipe and provision the snapshot
 
