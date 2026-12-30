@@ -1,9 +1,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 import { TRACKER_ROOT, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { claimsOf, createNewRulesBuild, drivers, git, makeRepo, makeWorkspace, read, receiptsOf, refused, runtimeFor, write } from "./helpers/realign.mjs";
 
@@ -48,8 +49,10 @@ echo "$counts in 0.01s"
 process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
 
 const { tools } = await import("../server/review-tracker.mjs");
-const { failedOnReview, whyNotFixed } = await import("../server/repro-evidence.mjs");
+const { reproFactLines } = await import("../server/impl.mjs");
+const { classifyStoredRun, failedOnReview, nodeReportFlags, whyNotFixed } = await import("../server/repro-evidence.mjs");
 const { NotPlaced, place, takeOut } = await import("../server/temporary-tests.mjs");
+const { storedTestRow } = await import("../bin/lane-iter.mjs");
 const D = drivers(tools);
 
 // ---- stored tests
@@ -74,13 +77,16 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 // ---- builds
 
 const startedBuilds = [];
-async function startBuild({ workspace, steps, pins = "", verification = [] }) {
+const SETUP_LOG = path.join(T.root, "setup.log");
+const SETUP = `pwd >> ${SETUP_LOG}`;
+async function startBuild({ workspace, steps, pins = "", verification = [], setup_cmds = [] }) {
   const name = `temporary-${startedBuilds.length + 1}`;
   const verify = verification.length ? `\n## Verification\n\n${verification.map((cmd) => `- ${workspace ? "[api] " : ""}\`${cmd}\``).join("\n")}\n` : "";
   const claims = [...claimsOf({ steps, verification: verification.map((cmd) => (workspace ? `SR_REPO=api ${cmd}` : cmd)) }), ...(pins ? ["P-1.1"] : [])];
   const runtime = runtimeFor(claims);
   if (workspace) for (const check of Object.values(runtime.checks)) check.service = "web-api";
-  const { ws, repos } = workspace ? makeWorkspace(T.root, name, ["api"], { stateDir: T.stateDir }) : { repos: { api: makeRepo(T.root, name, { stateDir: T.stateDir }) } };
+  const recipeOverrides = { compose: { services: { "web-api": { build: { context: "." } } } }, services: ["web-api"], setup_cmds };
+  const { ws, repos } = workspace ? makeWorkspace(T.root, name, ["api"], { stateDir: T.stateDir, recipeOverrides }) : { repos: { api: makeRepo(T.root, name, { stateDir: T.stateDir }) } };
   const run = await createNewRulesBuild(tools, T.root, {
     name, ...(workspace ? { workspace: ws } : { repo: repos.api }), runtime,
     plan_opts: { steps, extra: verify + pins, ...(workspace && { repos: ["api"] }) },
@@ -107,15 +113,16 @@ function withState(run, change, use) {
   }
 }
 
-/** Puts the tests on the task as a review of `reviewed_sha` leaves them on a build that judges them on the host. */
-function hold(run, task, tests, reviewed_sha) {
+/** Puts the tests on the task, with `fields`, as a review of `reviewed_sha` leaves them on a build that judges them on the host. */
+function hold(run, task, tests, reviewed_sha, fields = {}) {
   const state = stateOf(run);
   const folder = path.join(path.dirname(run.state_file), "held", task);
-  state.tasks.find(({ id }) => id === task).repros = tests.map(({ name, file, cmd, text }, i) => {
+  const repros = tests.map(({ name, file, cmd, text }, i) => {
     const content_file = path.join(folder, `R-${i + 1}.src`);
     write(content_file, text);
     return { id: `R-${i + 1}`, from_lane: "L-0", from_iter: 1, reviewed_sha, by: "codex", behaviour: `${name} is wrong`, file, cmd, content_sha256: sha256(text), content_file, status: "proposed", repo: "api" };
   });
+  Object.assign(state.tasks.find(({ id }) => id === task), { repros, ...fields });
   write(run.state_file, state);
 }
 
@@ -162,7 +169,7 @@ async function attest(run, task, verdict, tests = []) {
   const { id: lane_id, status, history } = laneOf(run, task);
   assert.equal(status, "attesting", `the last try of ${task} was not accepted: ${JSON.stringify(history.at(-1))}`);
   const { output_file, prompt_file } = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id });
-  const blocks = tests.map(({ name, file, cmd, text, cites = `AC-${task.slice(2)}` }, i) => `REPRO R-${i + 1}: ${name} is wrong\nFILE: ${file}\nCMD: ${cmd}\nCITES: ${cites}\n\`\`\`\n${text}\`\`\`\n`);
+  const blocks = tests.map(({ name, file, cmd, text, behaviour = `${name} is wrong`, cites = `AC-${task.slice(2)}` }, i) => `REPRO R-${i + 1}: ${behaviour}\nFILE: ${file}\nCMD: ${cmd}\nCITES: ${cites}\n\`\`\`\n${text}\`\`\`\n`);
   write(output_file, [...blocks, `ATTEST ${task}: ${verdict} — read the diff`, ""].join("\n"));
   return { prompt: fs.readFileSync(prompt_file, "utf8"), answer: await D.call("record_lane_attest", { run_id: run.run_id, lane_id }) };
 }
@@ -239,10 +246,11 @@ async function judgeShapes(run, place) {
 const PIN_TEXT = "the first file says that the work is done";
 const PINS = `\n## Pins\n\n- P-1.1 ${PIN_TEXT}\n  no twin: the check is a file test\n`;
 const NO_CHECK = /no automated check|No automated check/;
+const LONG_BEHAVIOUR = "0123456789".repeat(9);
 
 /** Everything P-5.3 names, in one build that judges the test in a container or on the host. */
 async function settle(run, name) {
-  const stored = { ...pytest(name), cites: `P-1.1 — "${PIN_TEXT}"` };
+  const stored = { ...pytest(name), behaviour: LONG_BEHAVIOUR, cites: `P-1.1 — "${PIN_TEXT}"` };
   const red = path.join(says, `red-${name}`);
   const speak = (text) => `say(${JSON.stringify(name)}, ${JSON.stringify(text)});\n`;
   const seen = { run, name, red };
@@ -260,7 +268,8 @@ async function settle(run, name) {
     const passed = await runTry(run, task, `put("src/accepted-${task}.txt", "1");\n${delivers(task)}${speak("1 passed")}`);
     assert.equal(passed.recorded.lane_status, "attesting", JSON.stringify(passed.recorded));
     await reset(run, task);
-    return (await accept(task)).answer;
+    const { answer } = await accept(task);
+    return { prompt: passed.prompt, ...(await answer) };
   };
 
   await route(run, ["T-1"]);
@@ -300,7 +309,8 @@ async function settle(run, name) {
   seen.askedWithoutTest = run.workspace ? null : await askedWithout(run, asked, withoutTest, lane.lane.lane_id);
   seen.repairTry = { ...lane, recorded: await record(run, lane.lane.lane_id) };
   seen.repairReceipts = receiptsOf(T.stateDir, run.run_id).filter(({ target }) => target.startsWith(`lane:${lane.lane.lane_id}`)).map(({ claim }) => claim);
-  seen.repairReview = await attest(run, repair, "PARTIAL");
+  say(`${name}_two`, "1 failed, 1 passed");
+  seen.repairReview = await attest(run, repair, "PARTIAL", [pytest(`${name}_two`)]);
   await runTry(run, repair, speak("1 failed") + 'put("src/repair.txt", "2");');
   await reset(run, repair);
   seen.refusedAlone = await refusedAccept(repair);
@@ -443,16 +453,6 @@ async function sweepLanes(run) {
   for (const task of tasks) await attest(run, task, "FIXED");
   seen.merge = await mergeWave(run);
   seen.heldAfterMerge = tasks.flatMap((task) => commitsWith(run.repo, bugOf(task).file));
-
-  const worktrees = () => git(run.repo, "worktree", "list");
-  const listed = worktrees();
-  const runTemporary = (...args) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [path.join(TRACKER_ROOT, "bin", "temporary-run.mjs"), run.state_file, ...args], { encoding: "utf8", cwd: T.root });
-    return { status, stderr, ...(stdout && JSON.parse(stdout)) };
-  };
-  const fixedHead = laneOf(run, "T-1").last_head_sha;
-  seen.temporary = { onReviewed: runTemporary("T-1/R-1", "--commit", seen.base), onFixed: runTemporary("T-1/R-1", "--commit", fixedHead), fixedHead,
-    unknown: runTemporary("T-1/R-9", "--commit", seen.base), noMode: runTemporary("T-1/R-1"), listed, after: worktrees() };
   return seen;
 }
 
@@ -469,8 +469,8 @@ async function sweepMerges(run) {
   git(run.repo, "checkout", "-q", "main");
 
   await route(run, ["T-1", "T-2", "T-3", "T-4"]);
-  hold(run, "T-3", [bugOf("T-3")], baseOf(run));
-  hold(run, "T-4", [fileTest("passes-there", "src/only-reviewed.txt", "done"), fileTest("fails-there", "README.md", "base\n")], seen.reviewed);
+  hold(run, "T-3", [bugOf("T-3"), fileTest("no-defect", "README.md", "base\n")], baseOf(run));
+  hold(run, "T-4", [fileTest("passes-there", "src/only-reviewed.txt", "done"), fileTest("fails-there", "README.md", "base\n"), { ...fileTest("taken", "README.md", ""), file: "README.md" }], seen.reviewed);
   for (const task of ["T-1", "T-2"]) await runTry(run, task, `${delivers(task)}put("src/shared.txt", "${task}\\n");`);
   seen.elsewhere = await runTry(run, "T-4", delivers("T-4"));
   seen.empty = await runTry(run, "T-3", `put("src/f3.txt", "not yet");\nput("${bugOf("T-3").file}", "");`);
@@ -493,13 +493,27 @@ async function sweepMerges(run) {
   const [conflict] = seen.merge.merged.new_tasks;
   const resolve = 'put("src/shared.txt", "both\\n");\n';
   await route(run, [conflict]);
-  hold(run, conflict, [bugOf(conflict)], baseOf(run));
+  hold(run, conflict, [bugOf(conflict)], baseOf(run), { local_checks: [] });
   seen.stopped = await stoppedLane(run, conflict, { body: `${resolve}${COMMITS_A_COPY}put(${JSON.stringify(notesOf("refused-merge"))}, JSON.stringify(commit));\n` });
   await reset(run, conflict);
+  const seesTheFile = `const file = "${bugOf(conflict).file}";\nput(${JSON.stringify(notesOf("conflict-start"))}, JSON.stringify({ before: fs.existsSync(file) }));\n`;
+  seen.conflictHooksOff = (await runLanes(run, { [conflict]: `${seesTheFile}${resolve}${delivers(conflict)}${WITHOUT_HOOKS}` }))[conflict];
+  seen.conflictHasAWorktree = fs.existsSync(seen.conflictHooksOff.lane.worktree);
   seen.conflict = { task: conflict, ...(await runLanes(run, { [conflict]: triesEverything(conflict, { resolve, notes: "conflict" }) }))[conflict] };
   await attest(run, conflict, "FIXED");
   seen.conflictMerge = await mergeWave(run);
   seen.heldAtTheEnd = [...held(), ...commitsWith(run.repo, bugOf(conflict).file)];
+
+  const worktrees = () => git(run.repo, "worktree", "list");
+  const listed = worktrees();
+  const runTemporary = async (...args) => {
+    const { code = 0, stdout, stderr } = await promisify(execFile)(process.execPath, [path.join(TRACKER_ROOT, "bin", "temporary-run.mjs"), run.state_file, ...args], { cwd: T.root }).catch((error) => error);
+    return { status: code, stderr, ...(stdout && JSON.parse(stdout)) };
+  };
+  const { base_sha: base } = seen.empty.result;
+  const fixedHead = laneOf(run, "T-3").last_head_sha;
+  const [onReviewed, unknown, noCommit] = await Promise.all([runTemporary("T-3/R-1", "--commit", base), runTemporary("T-3/R-9", "--commit", base), runTemporary("T-3/R-1", "--commit")]);
+  seen.temporary = { base, onReviewed, unknown, noCommit, onFixed: await runTemporary("T-3/R-1", "--commit", fixedHead), fixedHead, listed, after: worktrees() };
   return seen;
 }
 
@@ -508,7 +522,7 @@ async function sweepMerges(run) {
 const VERIFY = (name) => `test ! -e src/f1.txt || test ! -e ${path.join(says, `red-${name}`)}`;
 const shapesOnHost = await startBuild({ workspace: true, steps: 3 });
 const lanesBuild = await startBuild({ workspace: true, steps: 8 });
-const mergesBuild = await startBuild({ workspace: true, steps: 4 });
+const mergesBuild = await startBuild({ workspace: true, steps: 4, setup_cmds: [SETUP] });
 const settledOnHost = await startBuild({ workspace: true, steps: 2, pins: PINS, verification: [VERIFY("test_on_host")] });
 const settledInContainer = await startBuild({ steps: 2, pins: PINS, verification: [VERIFY("test_in_container")] });
 const shapesInContainer = await startBuild({ steps: 3 });
@@ -523,14 +537,18 @@ const settling = { host: begin(settle(settledOnHost, "test_on_host")), container
 const shapes = { host: begin(judgeShapes(shapesOnHost, "host")), container: begin(judgeShapes(shapesInContainer, "container")) };
 
 const failingOf = ({ recorded }) => recorded.failing.map(({ ac, cmd, exit, reason }) => ({ ac, cmd, exit, reason }));
-const refusalOf = (file) => `spec-ralph: refused, because this commit or one before it has ${file}, the path of a reviewer's stored test. No commit may hold it: run git rm --cached "${file}" and commit without it. A test you want to keep needs another path.`;
+/** The result of a try whose executor made a commit with the file, without that commit's name. */
+const heldResultOf = ({ result: { checks, all_passed, head_sha } }) => ({ all_passed, head_sha, checks: checks.map((row) => ({ ...row, acceptance_reason: row.acceptance_reason.replace(/^commit [0-9a-f]{40} /, "") })) });
+const heldResult = (task, start) => ({ all_passed: false, head_sha: start, checks: [{ ac: "stored test", cmd: "git commit", exit: 1, timed_out: false, log: null, acceptance_valid: false,
+  acceptance_reason: `held ${bugOf(task).file}, the path of the stored test ${task}/R-1, and no commit may hold it. The branch was moved back to ${start}, where this try started, so what the try wrote is lost` }] });
+const refusalOf = (file) =>`spec-ralph: refused, because this commit or one before it has ${file}, the path of a reviewer's stored test. No commit may hold it: run git rm --cached "${file}" and commit without it. A test you want to keep needs another path.`;
 
 test("P-5.1 no commit of an executor holds the reviewer's test, and everything else that it commits stays", async () => {
   const { run, base, tries, afterHooksOff, mergeOfHeldBranch, heldAfterMerge, merge } = await laneSweep;
-  const { conflict, stopped, conflictMerge, heldAtTheEnd, run: other } = await mergeSweep;
+  const { conflict, conflictHooksOff, conflictHasAWorktree, stopped, conflictMerge, heldAtTheEnd, run: other } = await mergeSweep;
   const { "T-8": heldTry, ...ended } = tries;
-  // the stop left the fix on the branch of these lanes, or in the merge of the conflict lane
-  const fixedBefore = ["T-5", "T-6", "T-7", "conflict"];
+  // the stop left the fix on the branch of these lanes
+  const fixedBefore = ["T-5", "T-6", "T-7"];
   const all = Object.entries({ ...ended, "T-8": afterHooksOff }).map(([task, tried]) => [task, task, tried, run.repo]);
   for (const [name, task, tried, repo] of [...all, ["conflict", conflict.task, conflict, other.repo]]) {
     const { file } = bugOf(task);
@@ -553,9 +571,12 @@ test("P-5.1 no commit of an executor holds the reviewer's test, and everything e
 
   const { file } = bugOf("T-8");
   const [failure, ...more] = failingOf(heldTry);
-  assert.deepEqual([failure.ac, failure.cmd, failure.exit, more], ["stored test", "git commit", 1, []]);
-  assert.match(failure.reason, new RegExp(`^commit [0-9a-f]{40} held ${file}, the path of the stored test T-8/R-1, and no commit may hold it\\. The branch was moved back to ${base}, where this try started, so what the try wrote is lost$`));
+  assert.deepEqual([failure, more], [{ ac: "stored test", cmd: "git commit", exit: 1, reason: heldTry.result.checks[0].acceptance_reason }, []]);
+  assert.deepEqual(heldResultOf(heldTry), heldResult("T-8", base));
   assert.deepEqual([heldTry.recorded.lane_status, heldTry.recorded.head_sha, heldTry.commits], ["checking", base, []]);
+  assert.equal(fs.statSync(path.join(heldTry.lane.out_dir, "hooks", "reference-transaction")).mode & 0o777, 0o755 & ~process.umask());
+  assert.deepEqual(heldResultOf(conflictHooksOff), heldResult(conflict.task, conflictHooksOff.result.base_sha));
+  assert.deepEqual([conflictHooksOff.recorded.lane_status, conflictHooksOff.commits, conflictHasAWorktree], ["checking", [], false], "its merge starts again");
   assert.equal(heldTry.recorded.empty_diff, undefined);
   assert.match(mergeOfHeldBranch, new RegExp(`^cannot merge L-8: commit [0-9a-f]{40} of its branch \\S+ holds ${file}, the path of the stored test T-8/R-1\\. No commit may hold it: reset_lane the lane and run its task again$`));
   assert.deepEqual([merge.merged.all_checks_passed, heldAfterMerge], [true, []], JSON.stringify(merge.merged.failing));
@@ -569,10 +590,15 @@ test("P-5.2 the reviewed commit decides whether a test is kept, whatever it does
   const [dropped, kept] = taskOf(run, "T-4").repros;
   assert.deepEqual([dropped.status, dropped.reject_reason, dropped.refuted], ["rejected", "it passes on this commit, so it does not demonstrate the defect", true]);
   assert.ok(!elsewhere.prompt.includes("passes-there"), elsewhere.prompt);
+  assert.deepEqual(dropped.results.map(({ on, commit, exit, passed }) => [on, commit, exit, passed]), [["reviewed commit", reviewed, 0, true]]);
+  assert.ok(elsewhere.prompt.includes(`- R-3: taken is wrong: not kept (README.md already exists on ${start.slice(0, 10)}: a reproduction must be a new file)\n`), elsewhere.prompt);
   assert.deepEqual(elsewhere.result.checks.map(({ repro }) => repro), [undefined, "R-2"]);
   assert.equal(elsewhere.recorded.lane_status, "attesting");
 
-  assert.deepEqual([kept.status, kept.verified_on.sha, kept.verified_on.failed_tests], ["verified", reviewed, ["README.md is right"]]);
+  const { sha, same_commit, exit, failed_tests } = kept.verified_on;
+  assert.deepEqual([kept.status, sha, same_commit, exit, failed_tests], ["verified", reviewed, true, 1, ["README.md is right"]]);
+  assert.ok(stateOf(run).events.some(({ what }) => what === `repro T-4/R-2 verified: it fails on ${reviewed.slice(0, 10)}`));
+  assert.deepEqual([rowOf(elsewhere, "R-2").base_run.commit, rowOf(elsewhere, "R-2").base_run.passed], [start, true]);
   assert.ok(elsewhere.prompt.includes(`it failed on ${reviewed.slice(0, 10)}, the commit the reviewer examined\n  on ${start.slice(0, 10)}, where you start: passes already, and has to keep passing`), elsewhere.prompt);
   const [reviewedRun] = elsewhere.result.repros.filter(({ id }) => id === "R-2").map(({ reviewed_run }) => reviewed_run);
   assert.deepEqual([reviewedRun.commit, reviewedRun.exit], [reviewed, 1]);
@@ -594,6 +620,16 @@ for (const [place, scenario] of Object.entries(settling)) {
     const isPassed = (row) => inContainer ? Boolean(row.host_skipped) && row.acceptance_valid : row.acceptance_valid && row.exit === 0;
 
     assert.equal(seen.fixed.recorded.lane_status, "attesting", JSON.stringify(seen.fixed.recorded));
+    const start = seen.fixed.result.base_sha.slice(0, 10);
+    const FAILS = ", where you start: fails (exit 1)\n  output:\n```\n=== FAILURES ===";
+    const IN_CONTAINER = ", where you start: the tracker runs it in the approved environment's container after you finish; this machine may lack what it needs\n";
+    assert.ok(seen.fixed.prompt.includes([`- T-1/R-1: ${LONG_BEHAVIOUR}`, `  stored file, to read: \`${seen.settledOnce.content_file}\``, `  its path while it runs: \`test/${name}.py\``,
+      `  run it here: \`node '${path.join(TRACKER_ROOT, "bin", "temporary-run.mjs")}' '${run.state_file}' T-1/R-1 --here\` (puts it in place, runs it and takes it out again)`,
+      `  it failed on ${start}, the commit the reviewer examined`, `  on ${start}${inContainer ? IN_CONTAINER : FAILS}`].join("\n")), seen.fixed.prompt);
+    if (!inContainer) {
+      assert.ok(seen.blocked.prompt.includes(FAILS), seen.blocked.prompt);
+      assert.ok(seen.accepted.prompt.includes(", where you start: not credited (not run: the command could not start (exit 127))\n"), seen.accepted.prompt);
+    }
     for (const { message, wrote, task } of [seen.refusedBesideACheck, ...(inContainer ? [] : [seen.refusedWithoutARun]), seen.refusedAlone]) {
       assert.match(message, /^lane L-\d+: the stored test T-\d+\/R-1 has no pass in the recorded iteration on [0-9a-f]{10}, so the fix is not shown; re-run the lane, or retire the test with disposition_repro$/);
       assert.deepEqual([wrote, task.status, task.repros[0].status, task.repro_notes], [false, "returned", "verified", undefined]);
@@ -610,13 +646,17 @@ for (const [place, scenario] of Object.entries(settling)) {
     assert.deepEqual([before.repros, after.source, after.repros.map(({ id, moved_from, status, passed, content_sha256 }) => [id, moved_from, status, passed, content_sha256])],
       [[], "verification", [["R-1", "T-1/R-1", "verified", null, seen.settledOnce.content_sha256]]]);
 
+    assert.equal(after.title, `Make the reviewer's stored test T-1/R-1 pass: ${LONG_BEHAVIOUR.slice(0, 80)}`);
+    const { acceptance_reason: refusal } = rowOfMerge(seen.lastMerge, "T-1/R-1");
+    assert.ok(after.step_text.startsWith(`The reviewer's stored test T-1/R-1 does not pass on the merged integration branch (wave 1): ${inContainer ? refusal : "exit 1"}. It shows: ${LONG_BEHAVIOUR}. `), after.step_text);
+
     const { prompt } = seen.repairTry;
     assert.ok(prompt.includes(`This task is checked by the reviewer's stored test ${repair}/R-1, listed below under "Stored tests of a reviewer". It has to pass.\n`), prompt);
     assert.ok(prompt.includes(`temporary-run.mjs' '${run.state_file}' ${repair}/R-1 --here\``), prompt);
     assert.ok(prompt.includes(after.repros[0].content_file), prompt);
     assert.doesNotMatch(prompt, NO_CHECK);
     assert.equal(seen.repairTry.recorded.lane_status, "attesting", JSON.stringify(seen.repairTry.recorded));
-    if (!inContainer) assert.deepEqual([rowOf(seen.repairTry).commit, rowOf(seen.repairTry).exit], [seen.repairTry.result.head_sha, 0]);
+    assert.deepEqual([rowOf(seen.repairTry)?.commit, rowOf(seen.repairTry)?.exit], inContainer ? [undefined, undefined] : [seen.repairTry.result.head_sha, 0]);
     const { prompt: review } = seen.repairReview;
     assert.ok(review.includes(`- the reviewer's stored test R-1, \`${cmd}\` -> passed (stored at ${after.repros[0].content_file})`), review);
     assert.doesNotMatch(review, NO_CHECK);
@@ -640,8 +680,11 @@ for (const [place, scenario] of Object.entries(shapes)) {
     const inContainer = place === "container";
     const holder = (state, name) => state.tasks.flatMap((task) => (task.repros ?? []).map((rep) => ({ task, rep }))).find(({ rep }) => path.basename(rep.file).startsWith(`${name}.`));
     for (const [{ name }, , reason] of DROPPED) {
-      const { rep } = holder(refusedTry.state, name);
+      const { task, rep } = holder(refusedTry.state, name);
       assert.deepEqual([rep.status, rep.reject_reason, rep.refuted], ["rejected", reason, undefined], name);
+      if (!inContainer) assert.deepEqual(rep.results.map(({ on, exit, passed }) => [on, exit, passed]), [["reviewed commit", 1, false]], name);
+      const i = ["T-1", "T-2", "T-3"].indexOf(task.id);
+      for (const { prompt } of [refusedTry.lanes[i], passedTry.lanes[i]]) assert.ok(prompt.includes(`- ${rep.id}: ${name} is wrong: not kept (${reason})\n`), prompt);
     }
     for (const [{ name }, , , , reason] of SHAPES) {
       const { task, rep } = holder(refusedTry.state, name);
@@ -653,6 +696,7 @@ for (const [place, scenario] of Object.entries(shapes)) {
         else assert.equal(actual, reason, `${name} ${where}`);
       }
       assert.deepEqual([refusedTry.answers[i].lane_status, rep.status, rep.passed, inMerge.acceptance_valid], ["checking", "verified", null, false], name);
+      if (!inContainer) assert.ok(passedTry.lanes[i].prompt.includes(`, where you start: not credited (${said})\n`), passedTry.lanes[i].prompt);
       assert.equal(passedTry.answers[i].lane_status, "attesting", JSON.stringify(passedTry.answers[i]));
       const landed = passedMerge.rows.find(({ repro }) => repro === `${task.id}/${rep.id}`);
       assert.equal(landed.acceptance_valid, true, name);
@@ -680,19 +724,30 @@ test("P-5.8 what a report says is read in one way, and a report that cannot be r
   assert.equal(whyNotFixed({ ...run, vitestReport: vitest(["b", "pass"]) }, null), otherForm);
   assert.equal(whyNotFixed({ ...run, text: "OK (1 test, 1 assertion)" }, null), null);
   assert.equal(whyNotFixed({ ...run, text: "1 passed in 0.01s" }), "no run on the reviewed commit is recorded yet, so it is unknown which tests have to pass");
+  assert.deepEqual(classifyStoredRun({ ...run, phase: "fix", cmd: "pytest value.py", exit: 0, stderr: "", text: "2 passed in 0.01s" }, null), { class: "unresolved", reason: ONE_IN_ALL("2 passed"), executed: 0 });
+  const flags = (options) => nodeReportFlags("/run", "node --test value.test.mjs", (p) => p, path.join, undefined, options).files;
+  assert.deepEqual(flags({ named: true }), flags({ testLines: false, timeoutsFail: false, named: true }));
+  assert.deepEqual(flags(), flags({ testLines: false, timeoutsFail: false, named: false }));
+  const rep = { id: "R-1", status: "verified", behaviour: "it is wrong", by: "codex", file: "test/x.py", content_file: "/run/R-1.src", reviewed_sha: "0123456789abc" };
+  const facts = (options) => reproFactLines({ repros: [rep, { ...rep, id: "R-2", status: "unresolved" }] }, { last_head_sha: "f" }, options);
+  const factOf = (where) => [`- Reproduction R-1 (it is wrong): ${where}, written by reviewer codex and verified to fail on 0123456789; it was not run at this head`];
+  assert.deepEqual(facts(), factOf("`test/x.py`"));
+  assert.deepEqual(facts({ storedOnly: true }), factOf("stored at `/run/R-1.src` (no commit holds it; it runs as `test/x.py`)"));
 });
 
 test("P-5.4 a stored test runs again on a named commit and leaves no worktree", async () => {
-  const { base, temporary: { onReviewed, onFixed, fixedHead, unknown, noMode, listed, after: left }, run } = await laneSweep;
-  const { content_sha256, cmd } = taskOf(run, "T-1").repros[0];
+  const { temporary: { base, onReviewed, onFixed, fixedHead, unknown, noCommit, listed, after: left }, run } = await mergeSweep;
+  const { content_sha256, cmd } = taskOf(run, "T-3").repros[0];
   const answer = ({ status, test: name, commit, sha256: digest, cmd: ran, exit, passed }) => ({ status, name, commit, digest, ran, exit, passed });
-  const expected = { name: "T-1/R-1", digest: content_sha256, ran: `SR_REPO=api ${cmd}` };
+  const expected = { name: "T-3/R-1", digest: content_sha256, ran: `SR_REPO=api ${cmd}` };
   assert.deepEqual(answer(onReviewed), { ...expected, status: 1, commit: base, exit: 1, passed: false }, onReviewed.stderr);
   assert.deepEqual(answer(onFixed), { ...expected, status: 0, commit: fixedHead, exit: 0, passed: true }, onFixed.stderr);
   assert.match(onReviewed.stderr, /AssertionError/);
+  const setUp = fs.readFileSync(SETUP_LOG, "utf8").split("\n").filter((dir) => /\/temporary-run-\d+-commit$/.test(dir));
+  assert.equal(setUp.length, 2, "each worktree was set up");
   assert.equal(left, listed);
-  assert.deepEqual([unknown.status, unknown.stderr], [2, "temporary-run: the run has no stored test T-1/R-9\n"]);
-  assert.deepEqual([noMode.status, noMode.stderr], [2, "temporary-run: usage: temporary-run.mjs <tracker.json> <task>/<id> --commit <sha> | --here\n"]);
+  assert.deepEqual([unknown.status, unknown.stderr], [2, "temporary-run: the run has no stored test T-3/R-9\n"]);
+  assert.deepEqual([noCommit.status, noCommit.stderr], [2, "temporary-run: usage: temporary-run.mjs <tracker.json> <task>/<id> --commit <sha> | --here\n"]);
 });
 
 test("P-5.5 an empty file that the lane leaves at the test's path changes nothing", async (t) => {
@@ -702,8 +757,9 @@ test("P-5.5 an empty file that the lane leaves at the test's path changes nothin
   assert.deepEqual([empty.recorded.lane_status, empty.recorded.repros.failed, empty.recorded.repros.lane_wrote], ["checking", ["R-1"], ["R-1"]]);
   assert.ok(afterEmpty.prompt.includes(`Note: ${row.note}.`), afterEmpty.prompt);
   assert.deepEqual([rowOf(afterEmpty).exit, rowOf(afterEmpty).note], [0, undefined]);
+  assert.ok(!afterEmpty.prompt.includes("no-defect is wrong: not kept"), "a refuted test is no finding for the next builder");
 
-  await t.test("only the stored bytes go to a path that is free, and only what lies there is taken out", () => {
+  await t.test("only the stored bytes go to a path that is free, and only what lies there is taken out", async () => {
     const repo = makeRepo(T.root, "placing", { recipe: "none", files: { "test/kept.test.mjs": "kept", ".gitignore": "ignored/\n" } });
     const stored = (file, text = "stored") => {
       const content_file = path.join(T.root, "placed", `${randomUUID()}.src`);
@@ -717,11 +773,20 @@ test("P-5.5 an empty file that the lane leaves at the test's path changes nothin
       [stored("ignored/x.test.mjs"), "ignored/x.test.mjs is ignored by git, so a copy left there would not be noticed"],
       [stored("test/other.test.mjs", "changed"), "the stored test test/other.test.mjs no longer has the sha256 it was stored with"],
       [{ ...stored("test/lost.test.mjs"), content_file: path.join(T.root, "nowhere") }, "the stored test test/lost.test.mjs cannot be read (ENOENT)"],
-      [stored("../out.test.mjs"), 'FILE "../out.test.mjs" is not a plain path relative to the repo root'],
+      ...["", "/out.test.mjs", "a\0b", "a//b", "a/./b", "../out.test.mjs"].map((file) => [stored(file), `FILE ${JSON.stringify(file)} is not a plain path relative to the repo root`]),
+      [stored("away/out.test.mjs"), "FILE away/out.test.mjs resolves outside the worktree (a symlinked directory)"],
     ];
+    fs.symlinkSync(T.root, path.join(repo, "away"));
     for (const [bad, message] of refusals) assert.throws(() => place(repo, [free, bad]), (error) => error instanceof NotPlaced && error.message === message);
     assert.equal(isThere(free.file), false, "nothing is written when one test cannot be placed");
-    write(path.join(repo, free.file), "the lane's");
+    fs.unlinkSync(path.join(repo, "away"));
+    const [tracked, message] = refusals[0];
+    const check = { ac: "repro R-1", repro: "R-1", cmd: "node --test test/kept.test.mjs" };
+    assert.deepEqual(await storedTestRow(check, { ...tracked, cmd: check.cmd }, "the head", { dir: repo }), { ...check, commit: "the head", check_kind: "static_assertion",
+      exit: 1, timed_out: false, log: null, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `not run: ${message}` });
+    write(path.join(repo, free.file, "inner.txt"), "the lane's");
+    assert.deepEqual(takeOut(repo, [free]), [free]);
+    write(path.join(repo, free.file, "inner.txt"), "the lane's");
     place(repo, [free]);
     assert.equal(fs.readFileSync(path.join(repo, free.file), "utf8"), "stored");
     git(repo, "add", "-A");
@@ -733,7 +798,7 @@ test("P-5.5 an empty file that the lane leaves at the test's path changes nothin
 
 test("P-5.6 no branch holds the test after a stop, and the next run starts without a leftover", async () => {
   const { stopped, tries, logAfterStop, run } = await laneSweep;
-  const { stoppedMerges, leftInMerge, merge, stopped: stoppedConflict, conflict } = await mergeSweep;
+  const { stoppedMerges, leftInMerge, merge, stopped: stoppedConflict, conflict, conflictHooksOff, empty, run: mergesRun } = await mergeSweep;
   assert.deepEqual(Object.keys(stopped), Object.keys(LANE_STOPS));
   for (const { task, died, stops, commits, finished } of [...Object.values(stopped), stoppedConflict]) {
     assert.deepEqual([Boolean(died), stops, finished], [true, 1, false], `${task}: ${died}`);
@@ -743,9 +808,16 @@ test("P-5.6 no branch holds the test after a stop, and the next run starts witho
   assert.equal(logAfterStop, "", "the next run moved the branch back before anything else");
   for (const [task, { left }] of [...Object.entries(tries), [conflict.task, conflict]]) assert.equal(left, false, task);
   for (const task of Object.keys(LANE_STOPS)) assert.equal(read(notesOf(task)).before, false, task);
+  assert.equal(read(notesOf("conflict-start")).before, false, "the stop left a copy in the unfinished merge");
+  assert.ok(conflictHooksOff.prompt.includes(", where you start: not run (the worktree holds a merge that is not finished)\n"), conflictHooksOff.prompt);
+  assert.ok(conflictHooksOff.prompt.includes(`${conflict.task}/R-1, listed below under "Stored tests of a reviewer". It has to pass. If that section keeps none of them: `), conflictHooksOff.prompt);
+  const ranInAThrowaway = ({ lane }) => fs.readdirSync(lane.out_dir).some((entry) => entry.startsWith("reviewed-run-"));
+  assert.deepEqual([conflictHooksOff, empty].map(ranInAThrowaway), [true, false]);
   assert.deepEqual(stoppedMerges.map(({ at, died, stops, commits }) => [at, Boolean(died), stops, commits]), [["place 1", true, 1, []], ["run 1", true, 1, []]]);
   assert.equal(leftInMerge, "");
-  assert.deepEqual(merge.rows.filter(({ repro }) => repro).map(({ repro, acceptance_valid }) => [repro, acceptance_valid]), [["T-3/R-1", true], ["T-4/R-2", true]]);
+  assert.deepEqual(merge.rows.filter(({ repro }) => repro).map(({ repro, acceptance_valid, log }) => [repro, acceptance_valid, path.basename(log)]), [["T-3/R-1", true, "tcheck-1.log"], ["T-4/R-2", true, "tcheck-2.log"]]);
+  const { environment_ref } = merge.rows.find(({ repro }) => repro);
+  assert.deepEqual(stateOf(mergesRun).environments[environment_ref].setup_commands, [SETUP]);
   assert.equal(git(run.repo, "log", "--all", "--full-history", "--format=%H", "--", "test"), "");
 });
 

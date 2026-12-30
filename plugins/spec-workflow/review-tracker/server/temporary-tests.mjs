@@ -6,7 +6,7 @@ import path from "node:path";
 /** A stored test that could not be put in place; the message says why. */
 export class NotPlaced extends Error {}
 
-const runGit = (dir, args) => spawnSync("git", ["-C", dir, "--literal-pathspecs", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const runGit = (dir, args) => spawnSync("git", ["-C", dir, "--literal-pathspecs", ...args], { encoding: "utf8" });
 // check-ignore refuses --literal-pathspecs; "./" keeps a leading ":" of a file name from being read as pathspec magic
 const isIgnored = (dir, file) => spawnSync("git", ["-C", dir, "check-ignore", "-q", "--", `./${file}`]).status === 0;
 const isTracked = (dir, commit, file) => runGit(dir, ["cat-file", "-e", `${commit}:${file}`]).status === 0;

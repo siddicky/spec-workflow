@@ -1451,7 +1451,7 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
 // ---- stored tests (a build with the test lifecycle on)
 // A reviewer's test lies in the run folder. It is in a checkout only while it runs, by itself (whilePlaced), so no commit holds it.
 
-const STORED_REPORTS = { nodeReport: { named: true }, vitestReport: true };
+const STORED_REPORTS = { ...REPRO_REPORTS, nodeReport: { named: true } };
 
 /** Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. */
 async function runStoredTest(test, { dir, log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
@@ -1505,7 +1505,7 @@ export async function storedTestRow(check, test, commit, { setup, stage = "revie
 
 const stateOn = (row, log) => {
   if (checkPassed(row)) return { state: "passes", exit: row.exit };
-  if (row.blocked || !row.log || row.exit === 0) return { state: "not credited", exit: row.exit, reason: row.acceptance_reason };
+  if (row.execution_status === "did_not_run" || row.exit === 0) return { state: "not credited", exit: row.exit, reason: row.acceptance_reason };
   return { state: "fails", exit: row.exit, tail: outputTail(log) };
 };
 
@@ -1530,7 +1530,7 @@ async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, 
     });
   }
   for (const test of tests) {
-    const { id, file, cmd, behaviour = "", reviewed_sha, content_sha256, status } = test;
+    const { id, file, cmd, behaviour, reviewed_sha, content_sha256, status } = test;
     if (status === "rejected") {
       if (!test.refuted) rejected.push({ id, behaviour, reason: test.reject_reason });
       continue;
@@ -1545,7 +1545,7 @@ async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, 
       continue;
     }
     const own = { ...test, ...(review && { failed_tests: review.failed_tests, tail: review.tail }) };
-    Object.assign(outcome, { outcome: review ? "verified" : "carried", ...(review && { failed_tests: review.failed_tests, same_commit: reviewed_sha === baseSha }) });
+    Object.assign(outcome, { outcome: review ? "verified" : "carried", ...(review && { failed_tests: review.failed_tests, same_commit: true }) });
     if (judge === "container") own.now = { state: "container" };
     else if (holdsAMerge) own.now = { state: "not run", reason: "the worktree holds a merge that is not finished" };
     else if (review && reviewed_sha === baseSha) own.now = { state: "fails", exit: review.run.exit, tail: review.tail };
@@ -1575,7 +1575,7 @@ function storedTestSection({ kept, rejected }, baseSha, tracker) {
         passes: "passes already, and has to keep passing",
         container: "the tracker runs it in the approved environment's container after you finish; this machine may lack what it needs",
       };
-      lines.push("", `- ${name}: ${behaviour || "(no description)"}`,
+      lines.push("", `- ${name}: ${behaviour}`,
         `  stored file, to read: \`${content_file}\``,
         `  its path while it runs: \`${file}\``,
         `  run it here: \`node ${quoted(TEMPORARY_RUN)} ${quoted(tracker)} ${name} --here\` (puts it in place, runs it and takes it out again)`,
@@ -2210,7 +2210,7 @@ async function laneIter(flags, outDir, partial) {
   };
   const startTests = () => (testLifecycle
     ? startStoredTests({ tests: reproList, wt, outDir, baseSha: base_sha, judge, testGlobs, treeAt, holdsAMerge,
-      optionsFor: (commit) => storedOptions(changedEnv(commit, `changed-files-${commit.slice(0, 10)}.txt`)) })
+      optionsFor: (commit) => storedOptions(changedEnv(commit, `changed-files-${commit}.txt`)) })
     : startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify }));
   const repro = reproList.length ? await startTests() : null;
   if (repro) partial.repros = repro.outcomes;
@@ -2281,7 +2281,7 @@ async function laneIter(flags, outDir, partial) {
     moveBranchBack({ repo, wt, branch, start: base_sha, conflictBranch });
     const reason = `commit ${held.commit} held ${held.test.file}, the path of the stored test ${held.test.name}, and no commit may hold it. The branch was moved back to ${base_sha}, where this try started, so what the try wrote is lost`;
     return {
-      ...executorFields, committed: false, base_sha, head_sha: base_sha, setup: setupResults, held_commit: held.commit, repros: repro.outcomes,
+      ...executorFields, base_sha, head_sha: base_sha, setup: setupResults, repros: repro.outcomes,
       checks: [{ ac: "stored test", cmd: "git commit", exit: 1, timed_out: false, log: null, acceptance_valid: false, acceptance_reason: reason }], all_passed: false,
       ...facts, qa_dir: qaDir ?? null,
     };

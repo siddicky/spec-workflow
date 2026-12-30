@@ -2005,7 +2005,7 @@ export function deploymentStore(stateDir) {
     }
     const reportAt = (file) => containerExec(dir, info, service, ["cat", "--", file], 20).then(({ stdout }) => stdout, () => null);
     const vitestReport = vitest && await reportAt(vitest.report);
-    const testLines = isStoredTest && report ? await reportAt(asked.lines) : null;
+    const testLines = isStoredTest ? await reportAt(asked.lines) : null;
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${stdout}\n${stderr}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });

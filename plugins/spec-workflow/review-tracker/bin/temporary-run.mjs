@@ -65,10 +65,10 @@ async function run(tracker, name, mode, revision) {
     const row = await (here ? runIn(here) : inThrowaway());
     if (row.log) process.stderr.write(fs.readFileSync(log));
     const passed = checkPassed(row);
-    process.stdout.write(`${JSON.stringify({ test: name, commit, sha256: test.content_sha256, cmd: test.cmd, exit: row.log ? row.exit : null, passed, ...(row.acceptance_reason && { reason: row.acceptance_reason }) })}\n`);
+    process.stdout.write(`${JSON.stringify({ test: name, commit, sha256: test.content_sha256, cmd: test.cmd, exit: row.log ? row.exit : null, passed, reason: row.acceptance_reason })}\n`);
     return passed ? 0 : 1;
   } finally {
-    fs.rmSync(runDir, { recursive: true, force: true });
+    fs.rmSync(runDir, { recursive: true });
   }
 }
 
