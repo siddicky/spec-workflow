@@ -25,6 +25,7 @@ import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
+import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
@@ -74,6 +75,8 @@ const FLAGS = [
   // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
   // passes_with after the executor, and to fail with fails_with before it unless a recorded try already saw that (failed_before)
   "review-rule-file",
+  // "1": the build has the test lifecycle on, so each check row names its run, its stage and the files it ran on
+  "test-lifecycle",
 ];
 
 export class InfraError extends Error {}
@@ -298,7 +301,7 @@ export async function stopRecorded(file) {
 
 // Runs cmd as the leader of its own process group (detached), so a timeout, a signal, or a normal exit
 // takes down everything it started (including descendants that moved into their own process group).
-// Resolves { exit, timed_out }: exit 124 on timeout, 128+n if killed by signal n.
+// Resolves { exit, timed_out, duration_ms }: exit 124 on timeout, 128+n if killed by signal n.
 export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeoutSec }) {
   const outFd = fs.openSync(stdout, "w");
   const errFd = stderr === stdout ? outFd : fs.openSync(stderr, "w");
@@ -306,6 +309,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
   const childEnv = { ...(env ?? process.env), [PROC_TAG_ENV]: tag };
   // tagged processes are no older than this run, so the orphan scan reads only younger processes' environments
   const startedAt = Date.now();
+  const started = performance.now();
   let child;
   try {
     child = spawn(cmd, args, { cwd, env: childEnv, detached: true, stdio: ["ignore", outFd, errFd] });
@@ -333,6 +337,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
       if (!stopping) reject(new InfraError(`${cmd}: ${e.message}`));
     });
     child.on("exit", async (code, signal) => {
+      const duration_ms = Math.round(performance.now() - started);
       settle();
       try {
         if (stopPromise) {
@@ -343,7 +348,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
         }
       } catch {}
       if (!stopping)
-        resolve({ exit: timedOut ? 124 : code ?? 128 + os.constants.signals[signal], timed_out: timedOut });
+        resolve({ exit: timedOut ? 124 : code ?? 128 + os.constants.signals[signal], timed_out: timedOut, duration_ms });
     });
   });
 }
@@ -356,7 +361,7 @@ export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefine
 const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
 // The machine-readable Node report of a host reproduction run (see nodeReportFlags in server/repro-evidence.mjs).
-// nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
+// nodeReportEnv(env, cmd) returns { env, dir, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
 // is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
 // With `keepIn` (a path that does not exist yet) the report is written there and kept; the other options are nodeReportFlags's.
@@ -373,7 +378,7 @@ export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}
     if (!keepIn) fs.rmSync(dir, { recursive: true, force: true });
     return text;
   };
-  return { env: out, collect };
+  return { env: out, dir, collect };
 }
 
 const NEEDS_NO_QUOTING = /^[\w./+@%:,=-]+$/;
@@ -394,8 +399,8 @@ function askForVitestReport(cmd) {
   return { cmd: plan?.cmd ?? cmd, collect };
 }
 
-// A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false }) {
+// A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden. The run carries what `identify` (`launchIdentity`) gives.
+export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false, reportPath, identify }) {
   const repo = String(cmd).match(LEADING_REPO_RE);
   if (repo) {
     cmd = String(cmd).slice(repo[0].length);
@@ -404,7 +409,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
   if (vitestReport) {
     const asked = askForVitestReport(cmd);
     try {
-      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport });
+      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport, identify });
       return { ...run, vitestReport: asked.collect() };
     } catch (e) { asked.collect(); throw e; }
   }
@@ -412,7 +417,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
     const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
-      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
+      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail, reportPath: report.dir, identify });
       return { ...run, report: report.collect() };
     } catch (e) { report.collect(); throw e; }
   }
@@ -423,9 +428,10 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     fs.writeFileSync(log, "behavioral pipeline requires Bash with pipefail\n");
     return { exit: 127, timed_out: false, log };
   }
-  const args = pipefail ? ["--posix", "-o", "pipefail", "-c", cmd] : ["-c", cmd];
-  const r = await runGroup(shell, args, { cwd, env, stdout: log, timeoutSec });
-  return { exit: r.exit, timed_out: r.timed_out, log };
+  const flags = pipefail ? ["--posix", "-o", "pipefail", "-c"] : ["-c"];
+  const identity = identify?.({ cwd, env, shell: [shell, ...flags], reportPath });
+  const r = await runGroup(shell, [...flags, cmd], { cwd, env, stdout: log, timeoutSec });
+  return { exit: r.exit, timed_out: r.timed_out, duration_ms: r.duration_ms, log, ...identity };
 }
 
 // SIGTERM/SIGINT/SIGHUP: stop every group we started (TERM, KILL after the grace period), release
@@ -754,6 +760,62 @@ export function writeChangedFiles(file, paths) {
   return file;
 }
 
+const TEST_MODIFIER = "skip|only|todo|each|for|concurrent|sequential|serial|fails|failing|fixme|skipIf|runIf|todoIf|if";
+const JS_TEST = new RegExp(`^\\s*(?:(?:await|return|void)\\s+)?(?:(?:t|ctx|context|Deno)\\.)?(?:test|it|xtest|xit|fit)(?:\\.(?:${TEST_MODIFIER}))*\\s*[(\`<]`);
+const TEST_DECLARATIONS = [
+  [/\.[cm]?[jt]sx?$/, [JS_TEST]],
+  [/\.py$/, [/^\s*(?:async\s+)?def\s+test\w*\s*\(/]],
+  [/\.php$/, [/^\s*(?:(?:final|public|protected|private|static)\s+)*function\s+test\w*\s*\(/i, /^\s*#\[(?:[\w\\]*\\)?Test\b/, /^\s*(?:\/\*)?\*+\s*@test\b/, JS_TEST]],
+  [/\.go$/, [/^func\s+(?:\(\s*\w*\s*\*?\w+\s*\)\s+)?(?:Test(?!Main\b)|Fuzz|Example)(?![a-z])\w*\s*\(/]],
+  [/\.rs$/, [/^\s*#\[(?:\w+::)*(?:test|rstest|test_case)\b/]],
+];
+const HOLDS_NO_TESTS = /\.(?:json|jsonl|md|txt|csv|tsv|snap|xml|ya?ml|toml|lock|html|css|svg|png|jpe?g|gif|webp|pdf)$/i;
+// Rust keeps unit tests beside the code, so its declarations count in every file
+const mayDeclareTests = (file, isTest) => isTest(file) || file.endsWith(".rs");
+
+function declaredTests(wt, from, to, file) {
+  const declarations = TEST_DECLARATIONS.find(([name]) => name.test(file))?.[1];
+  if (!declarations) return HOLDS_NO_TESTS.test(file) ? { added: 0, removed: 0 } : { added: null, removed: null };
+  const patch = git(wt, ["--literal-pathspecs", "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", `${from}..${to}`, "--", file]).out;
+  const lines = patch.split("\n");
+  const changed = lines.slice(Math.max(0, lines.findIndex((line) => line.startsWith("@@"))));
+  const count = (sign) => changed.filter((line) => line[0] === sign && declarations.some((declares) => declares.test(line.slice(1)))).length;
+  return { added: count("+"), removed: count("-") };
+}
+
+/** What `from..to` added and removed: test files, the lines of tests and of code, and tests (null when a file's language is not read). */
+function testChange(wt, from, to, changed, isTest) {
+  const none = () => ({ added: 0, removed: 0 });
+  const change = { test_files: { added: 0, deleted: 0 }, test_lines: none(), code_lines: none(), tests: none() };
+  if (!changed.length) return change;
+  const add = (total, { added, removed }) => {
+    total.added = added === null || total.added === null ? null : total.added + added;
+    total.removed = removed === null || total.removed === null ? null : total.removed + removed;
+  };
+  for (const { path: file, status } of changed) {
+    if (!isTest(file)) continue;
+    if (status === "A") change.test_files.added++;
+    if (status === "D") change.test_files.deleted++;
+  }
+  const rows = git(wt, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--numstat", "-z", `${from}..${to}`]).out.split("\0").filter(Boolean);
+  for (const row of rows) {
+    const [added, removed, ...rest] = row.split("\t");
+    const file = rest.join("\t");
+    if (added === "-") continue;
+    add(isTest(file) ? change.test_lines : change.code_lines, { added: Number(added), removed: Number(removed) });
+    if (mayDeclareTests(file, isTest)) add(change.tests, declaredTests(wt, from, to, file));
+  }
+  return change;
+}
+
+function testChangeOrNull(...args) {
+  try {
+    return testChange(...args);
+  } catch {
+    return null;
+  }
+}
+
 export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   const effectiveBase = resolveDiffBase(wt, diffBase, headSha);
   const changed = changedFiles(wt, effectiveBase, headSha);
@@ -775,6 +837,7 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
       deleted: tests.filter((f) => f.status === "D").map((f) => f.path),
       added: tests.filter((f) => f.status === "A").map((f) => f.path),
     },
+    test_change: testChangeOrNull(wt, effectiveBase, headSha, changed, isTest),
   };
 }
 
@@ -991,10 +1054,16 @@ export function reproVerdict(run, log, wt, cmd, testGlobs, test) {
 }
 
 // The start of an iteration: verify the proposed reproductions, put back the verified ones and run them.
-async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host" }) {
+async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host", identify }) {
   const kept = []; // verified now or earlier: checks of this iteration
   const outcomes = []; // one per reproduction handled, for result.json
   const rejected = []; // shown to the executor as prose
+  const runIt = async (r, log, outcome) => {
+    const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS, identify: identify("reviewer test") });
+    if (run.run) outcome.start_run = { cmd: r.cmd, ...recordOf(run) };
+    await haltIfStopping();
+    return run;
+  };
   for (const r of repros) {
     if (r.status === "rejected") {
       rejected.push({ id: r.id, behaviour: r.behaviour ?? "", reason: r.reject_reason ?? "rejected earlier" });
@@ -1031,8 +1100,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
         reject(`the file could not be written: ${e.code ?? e.message}`);
         continue;
       }
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-      await haltIfStopping();
+      const run = await runIt(r, log, base);
       const source = content.buf.toString("utf8");
       const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs, { id: r.id, file: r.file, source });
       if (!verdict.ok) {
@@ -1071,8 +1139,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     else if (!holdsTest(r, start)) now = { state: "not run", reason: otherFileResult(r).acceptance_reason };
     else {
       const test = { id: r.id, file: r.file, source: sourceThatRan({ ...r, source }, file) };
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-      await haltIfStopping();
+      const run = await runIt(r, log, base);
       if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) {
         const unproven = unprovenBody(run, { cmd: r.cmd, root: wt, test, phase: "fix" });
         now = unproven ? { state: "not credited", exit: 0, reason: unproven } : { state: "passes", exit: 0 };
@@ -1263,7 +1330,7 @@ export function reproCannotStart(run, text) {
   return null;
 }
 
-async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup, judge = "host" }) {
+async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup, judge = "host", identify }) {
   const rows = [];
   for (const k of kept) {
     const o = outcomes.find((x) => x.id === k.id && x.outcome !== "rejected");
@@ -1284,8 +1351,8 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
       continue;
     }
     const log = path.join(outDir, `repro-check-${k.id}.log`);
-    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-    let row = applyDelta(check, checkResult(check, run, { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS, identify: identify("reviewer test") });
+    let row = applyDelta(check, checkResult(check, recordedRow(run), { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     const blocked = reproCannotStart(run, logText(log).replace(ANSI_STRIP, ""));
     if (blocked) {
       rows.push({ ...row, blocked, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `not run: ${blocked}` });
@@ -1689,17 +1756,28 @@ async function laneIter(flags, outDir, partial) {
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
+  const testLifecycle = flags["test-lifecycle"] === "1";
+  const identify = (stage) => (testLifecycle ? launchIdentity(stage, setup) : undefined);
+  const runRow = async (stage, c, options) =>
+    recordedRow(await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec: checkTimeout, ...options, identify: identify(stage) }));
+  const runSetupCmd = async (cmd, log) =>
+    ({ cmd, ...setupRow(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log }), testLifecycle) });
+  const factsAt = (revision) => {
+    const { test_change, ...facts } = diffFacts(wt, diffBase, revision, checks, testGlobs);
+    return { ...facts, ...(testLifecycle && { test_change }) };
+  };
+
   const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
     const { runTwins } = await import("./twin-run.mjs");
-    return { twins: await runTwins({ ...runOptions, ...twinPlan }) };
+    return { twins: await runTwins({ ...runOptions, ...twinPlan, testLifecycle }) };
   };
   const mutationResult = async (allNoticed, runOptions) => {
     if (!mutationPlan || !allNoticed) return {};
     const { readClaims, runMutations } = await import("./mutation-run.mjs");
     const { claimsFile, ...plan } = mutationPlan;
     const { claims, problem } = readClaims(claimsFile);
-    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch) });
+    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch), testLifecycle });
     return { mutation: { ...mutation, ...(problem && { claims_problem: problem }) } };
   };
   const wrongCodeRows = async (allPassed, revision, extraEnv) => {
@@ -1719,7 +1797,7 @@ async function laneIter(flags, outDir, partial) {
     const setupRows = (partial.setup = []);
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup-${k + 1}.log`);
-      setupRows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      setupRows.push(await runSetupCmd(cmd, log));
     }
     if (setupRows.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; checks were not run");
     const environment = environmentReceipt(wt, pathEnv, setup);
@@ -1727,7 +1805,7 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `check-${k + 1}.log`);
-      const checkRun = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log });
+      const checkRun = await runRow("lane", c, { extraEnv: headCheckEnv, log });
       const row = applyDelta(c, checkResult(c, checkRun, { revision: base_sha, cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
       const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
       if (missing.length) {
@@ -1755,7 +1833,7 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup${phase}-${k + 1}.log`);
-      rows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      rows.push(await runSetupCmd(cmd, log));
     }
     return rows;
   };
@@ -1802,7 +1880,7 @@ async function laneIter(flags, outDir, partial) {
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
     if (reviewRule.failed_before !== true) {
       const log = path.join(outDir, "agreed-baseline.log");
-      const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+      const checkRun = await runRow("base", check, { extraEnv: baseCheckEnv, log });
       const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
       partial.review_baseline = { cmd: check.cmd, ...row };
       if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
@@ -1817,7 +1895,7 @@ async function laneIter(flags, outDir, partial) {
     base_checks = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
-      const r = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+      const r = await runRow("base", c, { extraEnv: baseCheckEnv, log });
       const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment, oracle_start: r.oracle_start, oracle_end: r.oracle_end })), failure_evidence: failureEvidence(log), setup_succeeded: true };
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
       const missing = newCheckMissingTests(wt, c, row, testGlobs);
@@ -1841,7 +1919,7 @@ async function laneIter(flags, outDir, partial) {
   const reproList = readRepros(abs("repros-file"));
   const judge = reproJudge(abs("repros-file"));
   const repro = reproList.length
-    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge })
+    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify })
     : null;
   if (repro) partial.repros = repro.outcomes;
   const reproText = repro ? reproSection(repro, base_sha) : "";
@@ -1912,7 +1990,7 @@ async function laneIter(flags, outDir, partial) {
       const head_sha = headSha(wt);
       return {
         ...executorFields, committed: false, base_sha, head_sha, setup: [], conflict, checks: [], all_passed: false,
-        ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+        ...factsAt(head_sha), qa_dir: qaDir ?? null,
       };
     }
     // resolved: the setup runs now, on the tree the checks will use (unmerged entries are staged by commitWork)
@@ -1931,15 +2009,15 @@ async function laneIter(flags, outDir, partial) {
     conflict.failure = `environment setup failed after the conflict was resolved: \`${bad.cmd}\` ${bad.timed_out ? "timed out" : `exited ${bad.exit}`} (log ${bad.log}); checks were not run`;
     return {
       ...executorFields, committed, base_sha, head_sha, setup: setupResults, conflict, checks: [], all_passed: false,
-      ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+      ...factsAt(head_sha), qa_dir: qaDir ?? null,
     };
   }
-  const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);
+  const facts = factsAt(head_sha);
   const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const checkRun = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log });
+    const checkRun = await runRow("lane", c, { extraEnv: headCheckEnv, log });
     const row = applyDelta(c, checkResult(c, checkRun, { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup), oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
     // (a check that passes without running a test already carries non_run from checkResult: the server does not take it as a pass)
     // a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
@@ -1956,7 +2034,7 @@ async function laneIter(flags, outDir, partial) {
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
-  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge }));
+  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge, identify }));
   const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
   // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
   // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk

@@ -5857,6 +5857,8 @@ const SERVER_CAPABILITIES = Object.freeze([
   "evidence_ledger",
   "reference_oracles",
   "mutation",
+  // test_lifecycle and health_audit of create_impl_run
+  "test_lifecycle",
 ]);
 
 tools.list_runs = {

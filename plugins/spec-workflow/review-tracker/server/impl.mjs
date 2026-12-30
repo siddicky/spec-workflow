@@ -47,6 +47,7 @@ import { gitReportedPath, parsePlanOracles, scannedLines, validateReferenceOracl
 import { twinRunner } from "./test-reports.mjs";
 import * as TW from "./twins.mjs";
 import * as MU from "./mutation.mjs";
+import * as LC from "./test-lifecycle.mjs";
 import { familyOf } from "./model-family.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
@@ -92,6 +93,7 @@ const EXECUTORS = ["claude", "codex", "agy", "muse"]; // companions that support
 const VISUAL_PROVIDERS = ["claude", "codex", "agy"];
 const ATTESTERS = ["claude", "codex", "grok", "muse", "agy"];
 const OUTCOMES = ["complete", "wave_cap", "aborted"];
+const HEALTH_AUDITS = ["every", "flagged", "off"];
 const LANE_ACTIVE = new Set(["running", "checking", "attesting", "interrupted"]);
 const LANE_TERMINAL = new Set(["done", "returned", "superseded"]);
 const OPEN_TASK = new Set(["pending", "returned", "active"]);
@@ -3263,9 +3265,9 @@ export function registerImplTools(tools, H) {
     const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
       (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
     // only the two source fields reach the store: any other field of the run's runtime (`approved` among them) is not a source
-    const legacy = (changed_files) => {
+    const legacy = (settings) => {
       const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
-      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe, changed_files });
+      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe, ...settings });
     };
     // a wave-gate review run starts its deployments under its new-rules parent build's rules (its recipe location and pinned hash)
     const parent = s.gate_for ? H.loadRun(s.gate_for, { kind: "implement" }) : null;
@@ -3280,10 +3282,10 @@ export function registerImplTools(tools, H) {
     } catch (err) { throw new ToolError(err.message); }
     if (typeof target.materialize === "function") await target.materialize();
     try {
-      const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
-      if (decision.source === "discover") return await legacy(changed_files);
+      const settings = { changed_files: build ? await deploymentChangedFiles(owner, target) : {}, test_lifecycle: LC.lifecycleOn(owner) };
+      if (decision.source === "discover") return await legacy(settings);
       const environment = decision.environment;
-      return await H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
+      return await H.runtimeStore.start(s.run_id, target, { ...settings, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
     } catch (err) {
       removeEphemeralWorktrees(target.ephemeral_worktrees);
       throw err;
@@ -5254,10 +5256,20 @@ export function registerImplTools(tools, H) {
     ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
     ...(s.twins === true ? { twins: true } : {}),
     ...(typeof s.mutation === "boolean" ? { mutation: s.mutation } : {}),
+    ...lifecycleView(s),
     plan_adherence: s.plan_adherence === true,
     ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
     ...extra,
   });
+
+  const lifecycleView = (s) => ({
+    ...(typeof s.test_lifecycle === "boolean" ? { test_lifecycle: s.test_lifecycle } : {}),
+    ...(s.health_audit !== undefined ? { health_audit: s.health_audit } : {}),
+  });
+  const syncContainerRuns = (s) => {
+    if (!LC.lifecycleOn(s) || !s.runtime) return;
+    try { s.container_runs = LC.containerRuns(H.runtimeStore.receipts(s.run_id)); } catch {}
+  };
 
   // A resume takes the two settings that may change on an open run when the caller passed them; the rest of the
   // arguments are compared with the run's (and refused when they differ) by the caller.
@@ -5869,6 +5881,8 @@ export function registerImplTools(tools, H) {
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     cheat_list: true,
     mutation: cfg.mutation,
+    test_lifecycle: cfg.testLifecycle,
+    health_audit: cfg.healthAudit,
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
     ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
@@ -6189,6 +6203,8 @@ export function registerImplTools(tools, H) {
         hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         mutation: { type: "boolean", description: "default true; fixed at creation (a resume ignores it and reports the stored value). After an iteration's checks and twins passed, the harness makes small wrong changes on the lines the step changed, one at a time and in a copy, and an iteration with one that no check notices fails. The next executor adds a test that notices it or claims it as equivalent with a reason. false: none are made" },
+        test_lifecycle: { type: "boolean", description: "default true; fixed at creation (a resume ignores it and reports the stored value). Each check run is stored with its duration, the files it ran on and its stage, each lane try with the tests and lines it added and removed, and report.md shows both. A run without the stored value counts as off" },
+        health_audit: { type: "string", enum: HEALTH_AUDITS, description: "default every; fixed at creation (a resume ignores it and reports the stored value). When the paid audit of a wave's health runs: after every wave that landed something, only when a measured flag asks for it, or never" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -6275,6 +6291,8 @@ export function registerImplTools(tools, H) {
       if (params.monotonic_gate !== undefined && typeof params.monotonic_gate !== "boolean") throw new ToolError("monotonic_gate must be a boolean");
       if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
       if (params.mutation !== undefined && typeof params.mutation !== "boolean") throw new ToolError("mutation must be a boolean");
+      if (params.test_lifecycle !== undefined && typeof params.test_lifecycle !== "boolean") throw new ToolError("test_lifecycle must be a boolean");
+      if (params.health_audit !== undefined && !HEALTH_AUDITS.includes(params.health_audit)) throw new ToolError(`health_audit must be one of ${HEALTH_AUDITS.join("|")}`);
       const holdError = holdPolicyError(params);
       if (holdError) throw new ToolError(holdError);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
@@ -6376,6 +6394,8 @@ export function registerImplTools(tools, H) {
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.mutation = params.mutation !== false;
+      cfg.testLifecycle = params.test_lifecycle !== false;
+      cfg.healthAudit = params.health_audit ?? "every";
       cfg.preflight = preflight;
       Object.assign(cfg, preflightPolicy(params));
       cfg.generations = generations ?? {};
@@ -6530,6 +6550,8 @@ export function registerImplTools(tools, H) {
           ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
           cheat_list: true,
           mutation: cfg.mutation,
+          test_lifecycle: cfg.testLifecycle,
+          health_audit: cfg.healthAudit,
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
@@ -7440,7 +7462,7 @@ export function registerImplTools(tools, H) {
         for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
       }
     }
-    if (s.mutation === true) out.push(...MU.mutationSections({ lanes: s.lanes, lane, dir: mutationDir(s, lane), confirmed: task.confirmed_claims }));
+    if (s.mutation === true) out.push(...MU.mutationSections({ lanes: s.lanes, lane, dir: mutationDir(s, lane), confirmed: task.confirmed_claims, testLifecycle: LC.lifecycleOn(s) }));
     out.push(...counterexampleSection(s, task));
     if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
       out.push("");
@@ -8606,7 +8628,7 @@ export function registerImplTools(tools, H) {
       if (mutationFile) {
         fs.mkdirSync(mutationDir(s, lane), { recursive: true });
         const laneHead = lane.last_head_sha ?? git(repoPath(s, lr), ["rev-parse", "-q", "--verify", `${lane.start_from}^{commit}`], { allowFail: true }) ?? lane.start_from;
-        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, laneHead), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: task.confirmed_claims ?? [] };
+        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, laneHead), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: task.confirmed_claims ?? [], ...(LC.lifecycleOn(s) ? { test_lifecycle: true } : {}) };
         fs.writeFileSync(mutationFile, JSON.stringify(mutationPlan, null, 2) + "\n");
       }
       fs.writeFileSync(setupFile, JSON.stringify(repoOf(s, lr).setup_cmds ?? [], null, 2) + "\n");
@@ -8710,6 +8732,7 @@ export function registerImplTools(tools, H) {
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         ...(twinsFile ? ["--twins-file", twinsFile] : []),
         ...(mutationFile ? ["--mutation-file", mutationFile] : []),
+        ...(LC.lifecycleOn(s) ? ["--test-lifecycle", "1"] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -8926,6 +8949,7 @@ export function registerImplTools(tools, H) {
           ...(c.non_run ? { ran_no_test: true } : {}),
           ...(typeof c.vacuous === "string" && c.vacuous ? { vacuous: c.vacuous } : {}),
           ...(Array.isArray(c.missing_tests) && c.missing_tests.length ? { missing_tests: c.missing_tests.filter((f) => typeof f === "string") } : {}),
+          ...(c.run ? { run: c.run, stage: c.stage, started_at: c.started_at, duration_ms: c.duration_ms, files: c.files, environment_fingerprint: c.environment_fingerprint ?? null } : {}),
         }));
         // An AC check that passes on the run's ORIGINAL base passes without the feature: it does not test
         // the AC (a plan defect, kind passed_on_base). On a later wave's base it may pass because an earlier wave delivered
@@ -9034,7 +9058,9 @@ export function registerImplTools(tools, H) {
         ...(emptyDiff ? { empty_diff: true } : {}),
         ...(reproBlocked.length ? { repro_blocked: reproBlocked } : {}),
         ...(counterexamples.length ? { counterexamples } : {}),
+        ...(LC.lifecycleOn(s) ? { runs: LC.runsOfTry(result), test_change: effResult.test_change ?? null } : {}),
       });
+      syncContainerRuns(s);
       // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
       const reproOut = applyReproResults(s, lane, task, r);
       if (reproOut) lane.history[lane.history.length - 1].repros = reproOut.history;
@@ -9986,6 +10012,7 @@ export function registerImplTools(tools, H) {
       const manifest = {
         setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
+        ...(LC.lifecycleOn(s) ? { test_lifecycle: true } : {}),
         // the repo-wide Verification commands are baselined once, before the first wave lands anything
         ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
         // what already failed on the run's base, so the merge attributes only failures that are new (wave-merge)
@@ -10520,7 +10547,7 @@ export function registerImplTools(tools, H) {
           ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count, ...(deltas.get(c.cmd).refused ? { delta_refused: deltas.get(c.cmd).refused } : {}) } : {}),
           // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
           ...(multi(s) ? { repo: c.repo ?? checkRepo(c.cmd) } : {}),
-          ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}) } } : {}),
+          ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}), ...(LC.lifecycleOn(s) && c.attribution.reruns ? { reruns: c.attribution.reruns } : {}) } } : {}),
         })),
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
@@ -10547,6 +10574,7 @@ export function registerImplTools(tools, H) {
         ...finishedField(wave.merge_assigned.result_path),
         recorded_at: H.nowIso(),
       };
+      syncContainerRuns(s);
       if (multi(s)) s.integration_heads = heads;
       else s.integration_head = r.head_sha;
       H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${openRemoteHolds(s).length ? "; remote evidence held" : ""}`);
@@ -11973,6 +12001,7 @@ export function registerImplTools(tools, H) {
         ...(s.auto !== undefined ? { auto: s.auto } : {}),
         ...(s.monotonic_gate === true ? { monotonic_gate: true } : {}),
         plan_adherence: s.plan_adherence === true,
+        ...lifecycleView(s),
         ...holdPolicyFields(holdPolicyOf(s), s.hold_timeout_sec),
         ...(s.hold_policy_note ? { hold_policy_note: s.hold_policy_note } : {}),
         ...(s.plan_hold_known_issues?.length ? { plan_hold_known_issues: s.plan_hold_known_issues } : {}),
@@ -12243,10 +12272,12 @@ export function registerImplTools(tools, H) {
     delete unspoiled.twins;
     delete unspoiled.mutation;
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
+    const runsBefore = LC.lifecycleOn(s) ? [...LC.runsOfTry(r), ...(rr.runs_before_rerun ?? [])] : [];
     const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
     const folded = {
       ...unspoiled, ...(re.twins !== undefined ? { twins: re.twins } : {}), ...(re.mutation !== undefined ? { mutation: re.mutation } : {}), checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
       ...(beforeRerun.length ? { counterexamples_before_rerun: beforeRerun } : {}),
+      ...(runsBefore.length ? { runs_before_rerun: runsBefore } : {}),
     };
     H.atomicWrite(resultPath, JSON.stringify(folded, null, 2));
     delete lane.checks_rerun;
@@ -12314,11 +12345,13 @@ export function registerImplTools(tools, H) {
       const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
       let r = original;
       let supersededCounterexamples = [];
+      let supersededRuns = [];
       if (prior) {
         const re = readJson(priorPath, `checks rerun ${prior.n} result`);
         if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
         supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
+        if (LC.lifecycleOn(s)) supersededRuns = [...(prior.runs_before_rerun ?? []), ...LC.runsOfTry(re)];
       }
       const noCommit = executorRunFailure(s, r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
@@ -12346,7 +12379,8 @@ export function registerImplTools(tools, H) {
       const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
         spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec,
         ...(superseded.length ? { superseded } : {}),
-        ...(supersededCounterexamples.length ? { counterexamples_found: supersededCounterexamples } : {}) };
+        ...(supersededCounterexamples.length ? { counterexamples_found: supersededCounterexamples } : {}),
+        ...(supersededRuns.length ? { runs_before_rerun: supersededRuns } : {}) };
       lane.checks_rerun = entry;
       H.pushEvent(s, `lane ${lane.id} checks rerun ${n} on ${head.slice(0, 12)} (iteration ${r.iter}) by ${entry.by}: ${params.reason}${unclassified.length ? ` [accepted unclassified: ${unclassified.map((j) => j.cmd).join(", ").slice(0, 200)}]` : ""}`);
       H.saveRun(s);
@@ -13523,7 +13557,7 @@ export function registerImplTools(tools, H) {
       return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
     });
     md.push(...(qaLines.length ? qaLines : ["none recorded"]));
-    md.push("", ...TW.twinReportSection(s, approvedPins(s)), ...MU.mutationReportSection(s), "## Gate cycles", "");
+    md.push("", ...TW.twinReportSection(s, approvedPins(s)), ...MU.mutationReportSection(s), ...LC.reportLines(s), "", "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));
@@ -13731,6 +13765,7 @@ export function registerImplTools(tools, H) {
       const rexTabs = REX.closeRunTabs(od(s, "rex"));
       if (rexTabs.length) H.pushEvent(s, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
       H.pushEvent(s, `run closed: ${params.outcome}${s.close_reason ? ` (${s.close_reason})` : ""}`);
+      syncContainerRuns(s);
       const report = writeReport(s);
       H.saveRun(s);
       syncWorkspace(s);

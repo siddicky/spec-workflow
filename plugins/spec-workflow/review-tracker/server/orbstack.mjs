@@ -16,7 +16,9 @@ import {
   stepCacheKey,
   deploymentFingerprint,
   prewarmServiceSteps,
+  buildClaimProbeArgv,
 } from "./runtime-proof-batch.mjs";
+import { containerEnvironment } from "./test-lifecycle.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -961,6 +963,29 @@ export async function resolveComposeModel({ root, file, projectDir, project, lis
 
 // The upstream OrbStack MCP supplied the Compose lifecycle and container exec operations.
 // This implementation uses structured argv, run-owned projects and tracker-issued receipts.
+
+const sourceFiles = (info, test) => ({ source: info?.source?.digest ?? null, ...(test ? { test } : {}) });
+const stageOf = (info) => /^(base|lane|merge):/.exec(info?.target ?? "")?.[1] ?? null;
+
+// Whether the runs of a deployment are recorded: its build's switch, or for a deployment that names none, whether its target is a stage.
+const recordsRuns = (info) => Boolean(info?.test_lifecycle ?? stageOf(info));
+
+// What a receipt says about its run, for the build's report only: the time of the command that served it (null: nothing ran), the stage
+// its target stands for, the files it ran on (`test`: the stored test laid over the source), and the processes it lists.
+const runFacts = (info, executions, { duration_ms, started_at } = {}, test) => (recordsRuns(info) ? {
+  duration_ms: duration_ms ?? null,
+  ...(started_at ? { started_at } : {}),
+  stage: stageOf(info),
+  files: sourceFiles(info, test),
+  executions,
+} : {});
+
+// The time of the processes that served the steps of a claim: the steps that one process served carry its name.
+function timeOfSteps(results) {
+  const processes = new Map(results.filter(Boolean).map(({ evidenceId, wallMs }) => [evidenceId, wallMs]));
+  return processes.size ? [...processes.values()].reduce((total, ms) => total + ms, 0) : null;
+}
+
 // This key is for an in-memory batch within one deployment. Service identity and the
 // source fingerprint are included so a changed deployment cannot borrow its output.
 export function proofBatchKey(info, images, { service, argv, timeout_sec, level }) {
@@ -1199,7 +1224,8 @@ export function deploymentStore(stateDir) {
   // approved: {compose, services, environment_sha256}, the approved recipe of the run's repos. It is the only source: a
   // Compose file in the snapshot is not read and the call may not carry its own recipe or file.
   // changed_files: {alias: [path]}, each repo's paths changed from the run's base to the target's head (absent: none).
-  const start = async (run, target, { compose_file, recipe, approved, changed_files = {}, overlay = [] } = {}) => {
+  // test_lifecycle: the build's switch; false keeps every record of a run out of the deployment's receipts.
+  const start = async (run, target, { compose_file, recipe, approved, changed_files = {}, overlay = [], test_lifecycle } = {}) => {
     if (overlay.length && (!approved || target.repos.length !== 1)) throw new Error("oracle overlays require an approved single-repo deployment");
     for (const entry of overlay) {
       const { path: rel, bytes } = entry ?? {};
@@ -1222,7 +1248,7 @@ export function deploymentStore(stateDir) {
     const root = path.join(dir, "source");
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     const info = { deployment_id: id, owner_pid: process.pid, project: "specwf-" + id, target: target.key, status: "preparing", created_at: new Date().toISOString(),
-      ...(approved ? { environment_sha256: approved.environment_sha256 } : {}) };
+      ...(approved ? { environment_sha256: approved.environment_sha256 } : {}), ...(test_lifecycle !== undefined ? { test_lifecycle } : {}) };
     save(dir, info);
     if (Array.isArray(target.ephemeral_worktrees) && target.ephemeral_worktrees.length) {
       write(path.join(dir, "worktrees.json"), target.ephemeral_worktrees);
@@ -1443,19 +1469,33 @@ export function deploymentStore(stateDir) {
     saveBaselines(run, state);
     return chosen;
   };
-  const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
-    const delta = await import("../bin/check-delta.mjs");
-    const ran = !retained;
-    let output, exit, killed = false, error = null;
+  // What a process in a service's container is started with; null for a part that cannot be read.
+  const launchFacts = async (dir, service, test) => {
     try {
-      if (retained?.error) throw retained.error;
-      output = ran ? await containerExec(dir, info, service, argv, timeout_sec) : retained.output;
-      exit = 0;
-    } catch (err) {
-      error = err;
-      output = { stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
-      exit = Number.isInteger(err.code) ? err.code : null;
-      killed = !!err.killed || exit === null;
+      const info = metadata(dir);
+      const mount = json(path.join(dir, "compose.json")).services?.[service]?.volumes?.find((volume) => volume?.target === CHANGED_FILES_TARGET);
+      const images = await imagesOf(dir, (await services(dir, info)).filter(healthy));
+      const changed_files_sha256 = mount ? digest(fs.readFileSync(mount.source)) : null;
+      return { files: sourceFiles(info, test), environment_fingerprint: containerEnvironment({ ...info, images, changed_files_sha256 }) };
+    } catch { return { files: null, environment_fingerprint: null }; }
+  };
+  // Runs a process in a service's container -> { output } or { error }, its `duration_ms`, and for a deployment whose runs are recorded
+  // `execution`: the entry of the receipts it serves, whose environment is read right before the process starts.
+  const launch = async (dir, info, service, argv, seconds, { cmd = argv, test } = {}) => {
+    const entry = recordsRuns(info) && { run: crypto.randomUUID(), stage: stageOf(info), service, cmd, ...await launchFacts(dir, service, test), started_at: new Date().toISOString() };
+    const started = performance.now();
+    const ended = {};
+    try { ended.output = await containerExec(dir, info, service, argv, seconds); } catch (error) { ended.error = error; }
+    const duration_ms = Math.round(performance.now() - started);
+    return { ...ended, duration_ms, ...(entry && { execution: { ...entry, duration_ms } }) };
+  };
+  const execute = async (dir, info, { output, error = null }, { lifecycle = true } = {}) => {
+    const delta = await import("../bin/check-delta.mjs");
+    let exit = 0, killed = false;
+    if (error) {
+      output = { stdout: error.stdout ?? "", stderr: error.stderr ?? "" };
+      exit = Number.isInteger(error.code) ? error.code : null;
+      killed = !!error.killed || exit === null;
     }
     const model = composeModel(dir);
     // Every step of the private observation log (allocate, protect, write, read back) is one unit: a legacy check never
@@ -1472,13 +1512,13 @@ export function deploymentStore(stateDir) {
     } catch (err) {
       if (lifecycle) throw err;
       const redactForStorage = (value) => redact(String(value ?? ""), model);
-      return { ran, output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
+      return { output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
     }
     const stderr = String(output.stderr ?? "");
     const environment = info.environment_sha256 ?? null;
     const observation = observeRaw(delta, { exit, killed, text, stderr, environment });
     const { redactForStorage, displayOf, displayFailures, displayNew } = signatureDisplay(delta, { exit, killed, text, stderr, environment }, model);
-    return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures, displayNew };
+    return { output, exit, error, observation, redactForStorage, displayOf, displayFailures, displayNew };
   };
   // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, comparator, exit, duration_ms, detail}. `ok` is false
   // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight. `sigs` is the
@@ -1496,7 +1536,7 @@ export function deploymentStore(stateDir) {
     if (rows.filter((row) => row.service === service && healthy(row)).length !== 1) throw new Error("preflight check needs one healthy service");
     const { classifyObservation, preflightDisposition } = await import("../bin/check-delta.mjs");
     const start = performance.now();
-    const { observation: obs, output, redactForStorage, displayFailures } = await execute(dir, info, service, argv, timeout_sec);
+    const { observation: obs, output, redactForStorage, displayFailures } = await execute(dir, info, await launch(dir, info, service, argv, timeout_sec));
     const duration_ms = Math.round(performance.now() - start);
     const observation_class = classifyObservation(obs);
     const noGit = gitAbsent({ exit: obs.exit, text: `${output.stdout ?? ""}\n${output.stderr ?? ""}`, argv });
@@ -1565,20 +1605,27 @@ export function deploymentStore(stateDir) {
     if (selected.length !== 1) throw new Error("claim check needs exactly one healthy container for its service");
     return snap;
   };
-  const makeContainerExecRunner = (dir, info, service) => async (argv, timeoutSec) => {
-    const t0 = Date.now();
-    try {
-      const out = await containerExec(dir, info, service, argv, timeoutSec);
-      return { stdout: out.stdout ?? "", stderr: out.stderr ?? "", exitCode: 0, killed: false, durationMs: Date.now() - t0 };
-    } catch (err) {
-      return {
-        stdout: err.stdout ?? "",
-        stderr: err.stderr ?? "",
-        exitCode: Number.isInteger(err.code) ? err.code : null,
-        killed: !!err.killed || !Number.isInteger(err.code),
-        durationMs: Date.now() - t0,
-      };
-    }
+  // The runner processes started for a service of a deployment that no receipt lists yet. The next receipt takes them, so each is
+  // listed once, however many claims it served and also when it proved none.
+  const unlistedRuns = (batch, dir, service) => {
+    const key = JSON.stringify([dir, service]);
+    batch.unlisted ??= new Map();
+    if (!batch.unlisted.has(key)) batch.unlisted.set(key, []);
+    return batch.unlisted.get(key);
+  };
+  const makeContainerExecRunner = (dir, info, service, unlisted) => async (argv, timeoutSec) => {
+    const cmd = argv.map((arg) => arg.replace(/(\/tmp\/sr-(?:vt|php|pw)-)[0-9a-f]{12}/g, "$1id"));
+    const { output, error, duration_ms, execution } = await launch(dir, info, service, argv, timeoutSec, { cmd });
+    if (execution && argv.at(-1) !== buildClaimProbeArgv().at(-1)) unlisted.push(execution);
+    const { stdout, stderr, code, killed } = output ?? error;
+    return {
+      stdout: stdout ?? "",
+      stderr: stderr ?? "",
+      exitCode: output ? 0 : Number.isInteger(code) ? code : null,
+      killed: !output && (!!killed || !Number.isInteger(code)),
+      durationMs: duration_ms,
+      executionId: execution?.run,
+    };
   };
   // Pre-execute all distinct decomposable test files for one service on a ready deployment, batching
   // Vitest/Encore files into one runner process and deduplicating repeated PHP/bash steps across claims.
@@ -1604,7 +1651,7 @@ export function deploymentStore(stateDir) {
       ceiling,
       phpConcurrency: php_concurrency,
       batch,
-      execInService: makeContainerExecRunner(dir, info, service),
+      execInService: makeContainerExecRunner(dir, info, service, unlistedRuns(batch, dir, service)),
     });
   };
   // `lifecycle: true` (build Verification claims, the preflight probe, the live harness) adds the comparator's observation
@@ -1629,6 +1676,7 @@ export function deploymentStore(stateDir) {
     // while every claim still emits its own revision-bound E-* receipt.
     const decomposed = batch ? parseDecomposableCheck({ ...params, argv }) : null;
     const fingerprint = decomposed ? deploymentFingerprint(info, images) : null;
+    const unlisted = batch ? unlistedRuns(batch, dir, service) : [];
     if (decomposed && fingerprint) {
       await prewarmServiceSteps({
         service,
@@ -1637,7 +1685,7 @@ export function deploymentStore(stateDir) {
         timeoutSec: timeout_sec,
         ceiling,
         batch,
-        execInService: makeContainerExecRunner(dir, info, service),
+        execInService: makeContainerExecRunner(dir, info, service, unlisted),
       });
       // Check verbatim fallback BEFORE mutating any ownerEvidenceId: if any step fell back
       // (e.g. claim wrapper digest mismatch or absent /app/web), run the original argv verbatim.
@@ -1648,6 +1696,7 @@ export function deploymentStore(stateDir) {
       if (!needsVerbatim) {
         const fileProofs = [];
         const reusedFiles = {};
+        const processOf = (res) => (recordsRuns(info) ? res?.evidenceId : res?.batchExecutionId);
         let firstFailure = null;
         let allReused = true;
         for (const step of decomposed.steps) {
@@ -1665,7 +1714,7 @@ export function deploymentStore(stateDir) {
               ...selectorFields,
               runner: step.kind,
               outcome: "blocked",
-              ...(res?.batchExecutionId ? { batch_execution_id: res.batchExecutionId } : {}),
+              ...(processOf(res) ? { batch_execution_id: processOf(res) } : {}),
               ...(res?.reason ? { reason: res.reason } : {}),
             });
             continue;
@@ -1681,7 +1730,7 @@ export function deploymentStore(stateDir) {
             ...selectorFields,
             runner: step.kind,
             outcome: "verified",
-            ...(res.batchExecutionId ? { batch_execution_id: res.batchExecutionId } : {}),
+            ...(processOf(res) ? { batch_execution_id: processOf(res) } : {}),
             ...(res.passedCount !== undefined ? { passed_tests: res.passedCount, total_tests: res.totalCount } : {}),
             ...(res.durationMs !== undefined && res.durationMs !== null ? { duration_ms: res.durationMs } : {}),
             ...(res.wallMs !== undefined && res.wallMs !== null ? { wall_ms: res.wallMs } : {}),
@@ -1712,6 +1761,7 @@ export function deploymentStore(stateDir) {
           observation,
           outcome,
           exit_code: exitCode,
+          ...runFacts(info, unlisted.splice(0), { duration_ms: timeOfSteps(decomposed.steps.map((step) => batch.fileResults?.get(stepCacheKey(fingerprint, service, step)))) }),
           ...(level ? { level } : {}),
           ...(reason ? { reason: redact(reason, composeModel(dir)) } : {}),
           ...(lifecycle ? {
@@ -1786,13 +1836,13 @@ export function deploymentStore(stateDir) {
       };
       return { record: { ...baseline, sigs, changed }, observation: { ...candidate, sigs: pairs.map(([value]) => value) }, fromDigests };
     };
-    let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, judged = null, ran = false;
-    let seen = null, recheckFailed = false, digestBefore = null;
+    let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, judged = null;
+    let served = retained, seen = null, recheckFailed = false, digestBefore = null;
     try {
       const { checkResult, nonRunReason, reportedTestFailure } = delta;
       digestBefore = artifact_path ? await hashArtifact() : null;
-      seen = await execute(dir, info, service, argv, timeout_sec, retained, { lifecycle });
-      ({ ran } = seen);
+      served ??= await launch(dir, info, service, argv, timeout_sec);
+      seen = await execute(dir, info, served, { lifecycle });
       if (lifecycle) obs = seen.observation;
       if (seen.error) throw seen.error;
       output = seen.output;
@@ -1875,15 +1925,15 @@ export function deploymentStore(stateDir) {
     const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
     // Raw program output can contain secrets. Persist only the selected assertion, the outcome and scrubbed facts.
     const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
-      ...(!ran && retained ? { reused_from: retained.evidenceId } : {}),
+      ...(retained ? { reused_from: retained.evidenceId } : {}),
       ...(typeof replayed_from === "string" && /^E-[0-9a-f]{32}$/.test(replayed_from) ? { replayed_from } : {}),
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
-      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
+      outcome, exit_code: exitCode, ...runFacts(info, [...unlisted.splice(0), ...(served ? [served.execution] : [])], served?.execution), ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
       ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline, info.dependency_changes?.[service]) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-    if (key && ran && seen) batch.set(key, { output: seen.output, error: seen.error, evidenceId });
+    if (key && !retained && seen) batch.set(key, { ...served, evidenceId });
     // run_claim_check only (return_output): a check that did not verify answers with the end of what the command printed,
     // redacted like a stored reason, so a blocked or contradicted diagnostic says why. It is never written to the receipt.
     if (return_output && outcome !== "verified" && seen?.output) {
@@ -1892,7 +1942,7 @@ export function deploymentStore(stateDir) {
     }
     return receipt;
   };
-  const writeRepro = (run, input, result, info, exit = null) => {
+  const writeRepro = (run, input, result, info, exit = null, execution = undefined) => {
     const { task, id, oracle, phase, attempt, service, environment_sha256, requested_heads } = input;
     const receipt = {
       evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run,
@@ -1900,7 +1950,7 @@ export function deploymentStore(stateDir) {
       source: info?.source ?? { heads: requested_heads, digest: null },
       environment_sha256: info?.environment_sha256 ?? environment_sha256 ?? null,
       recipe_digest: info?.recipe_digest ?? null,
-      claim: reproClaim(task, id), service, exit_code: exit, expected: null, observation: null,
+      claim: reproClaim(task, id), service, ...runFacts(info, execution ? [execution] : [], execution, oracle.sha256), exit_code: exit, expected: null, observation: null,
       outcome: ["confirmed", "passed"].includes(result.class) ? "verified"
         : result.class === "unresolved" ? "blocked" : "contradicted",
       ...(result.reason ? { reason: result.reason } : {}),
@@ -1922,7 +1972,7 @@ export function deploymentStore(stateDir) {
     if (info.status !== "ready" || !info.environment_sha256 || !Object.hasOwn(info.overlay ?? {}, oracle.path)
       || info.overlay[oracle.path] !== oracle.sha256) throw new Error("deployment has no approved reproduction overlay");
     const monotonicGate = input.monotonic_gate === true;
-    const blocked = (reason) => writeRepro(run, input, { class: "unresolved", reason, executed: 0, ...(monotonicGate ? { unresolved_kind: "infra" } : {}) }, info);
+    const blocked = (reason, execution) => writeRepro(run, input, { class: "unresolved", reason, executed: 0, ...(monotonicGate ? { unresolved_kind: "infra" } : {}) }, info, null, execution);
     const matching = await services(dir, info).catch(() => []);
     if (matching.filter((row) => row.service === service && healthy(row)).length !== 1
       || matching.filter((row) => row.service === service).length !== 1) return blocked("reproduction service is not uniquely healthy");
@@ -1941,13 +1991,10 @@ export function deploymentStore(stateDir) {
     const reportDir = `/tmp/sr-node-report-${crypto.randomUUID()}`;
     const vitest = vitestReportFlags(cmd, reportDir);
     const asked = nodeReportContainerScript(vitest?.cmd ?? cmd, reportDir, vitest?.files);
-    let output, exit = 0, killed = false, report = null, reportReadError = false;
-    try { output = await containerExec(dir, info, service, ["sh", "-c", asked.script], timeout); }
-    catch (err) {
-      output = err;
-      exit = Number.isInteger(err.code) ? err.code : null;
-      killed = !!err.killed || exit === null;
-    }
+    const { output, error, execution } = await launch(dir, info, service, ["sh", "-c", asked.script], timeout, { cmd, test: oracle.sha256 });
+    const { stdout = "", stderr = "", code, killed: stopped } = output ?? error;
+    const exit = output ? 0 : Number.isInteger(code) ? code : null, killed = !!stopped || exit === null;
+    let report = null, reportReadError = false;
     try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; }
     catch (err) {
       const quoted = asked.report.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1956,12 +2003,12 @@ export function deploymentStore(stateDir) {
     }
     const vitestReport = vitest && await containerExec(dir, info, service, ["cat", "--", vitest.report], 20).then(({ stdout }) => stdout, () => null);
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
-    const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
+    const text = `${stdout}\n${stderr}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
-    if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
-    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate, source, file, vitestReport });
+    if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run", execution);
+    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(stderr), report, reportReadError, monotonicGate, source, file, vitestReport });
     if (result.reason) result.reason = redact(result.reason, model);
-    return writeRepro(run, input, result, info, exit);
+    return writeRepro(run, input, result, info, exit, execution);
   };
   const evidenceBytes = (run, id) => {
     if (!/^E-[0-9a-f]{32}$/.test(id ?? "")) return null;

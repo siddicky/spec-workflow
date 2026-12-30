@@ -635,7 +635,6 @@ async function runPlaywrightBisectGroup({ mode, cwd, items, timeoutSec, batch, e
   if (!items.length) return;
   const isFile = mode === "file";
   const selectors = items.map((x) => (isFile ? x.step.file : x.step.pin));
-  const execId = "PW-" + crypto.randomBytes(8).toString("hex");
   const argv = buildPlaywrightRunnerArgv({
     cwd,
     files: isFile ? selectors : null,
@@ -643,6 +642,7 @@ async function runPlaywrightBisectGroup({ mode, cwd, items, timeoutSec, batch, e
     preBuildNext: true,
   });
   const run = await execInService(argv, timeoutSec);
+  const execId = run.executionId ?? "PW-" + crypto.randomBytes(8).toString("hex");
   stats.executed++;
   if (items.length > 1) stats.batched++;
   else stats.solo++;
@@ -766,7 +766,8 @@ async function runPlaywrightBisectGroup({ mode, cwd, items, timeoutSec, batch, e
 // Pre-execute all distinct decomposable file/pin steps for one service on a ready deployment.
 // Populates `batch.fileResults` (Map<stepCacheKey, FileResult>) and returns timing/stats summary.
 //
-// `execInService(argv, timeoutSec)` -> Promise<{ stdout, stderr, exitCode, killed, durationMs }>
+// `execInService(argv, timeoutSec)` -> Promise<{ stdout, stderr, exitCode, killed, durationMs, executionId? }>; the results of a run
+// carry its `executionId` as their `evidenceId`, or a generated one when it has none
 // `writeBatchReceipt(meta)` -> string (evidence_id of the backing execution receipt, or generated id)
 export async function prewarmServiceSteps({
   service,
@@ -821,12 +822,12 @@ export async function prewarmServiceSteps({
 
     // Try a single batched runner process when >= 2 distinct files exist
     if (remaining.length >= 2) {
-      const batchId = "E-" + crypto.randomBytes(16).toString("hex");
       const files = remaining.map((x) => x.step.file);
       const argv = buildVitestRunnerArgv({ kind: group.kind, cwd: group.cwd, prefix: group.prefix, files, batched: true });
       // Keep the historical 900-second batch allowance even for shorter individual checks.
       const batchTimeout = Math.min(Math.max(timeoutSec, files.length * 30), Math.max(ceiling, 900));
       const run = await execInService(argv, batchTimeout);
+      const batchId = run.executionId ?? "E-" + crypto.randomBytes(16).toString("hex");
       stats.executed++;
       stats.batched++;
       const report = extractVitestJson(run.stdout);
@@ -872,9 +873,9 @@ export async function prewarmServiceSteps({
 
     // Solo run for any single-file group or batch fallback files (strictly serial for Encore)
     for (const item of remaining) {
-      const soloId = "E-" + crypto.randomBytes(16).toString("hex");
       const argv = buildVitestRunnerArgv({ kind: group.kind, cwd: group.cwd, prefix: group.prefix, files: [item.step.file], batched: false });
       const run = await execInService(argv, timeoutSec);
+      const soloId = run.executionId ?? "E-" + crypto.randomBytes(16).toString("hex");
       stats.executed++;
       stats.solo++;
       const report = extractVitestJson(run.stdout);
@@ -911,9 +912,9 @@ export async function prewarmServiceSteps({
 
   // 2. Run distinct bash-script selftests serially
   for (const item of bashSteps) {
-    const id = "E-" + crypto.randomBytes(16).toString("hex");
     const argv = buildBashScriptArgv({ cwd: item.step.cwd, file: item.step.file });
     const run = await execInService(argv, timeoutSec);
+    const id = run.executionId ?? "E-" + crypto.randomBytes(16).toString("hex");
     stats.executed++;
     stats.solo++;
     batch.fileResults.set(item.key, run.exitCode === 0
@@ -924,9 +925,9 @@ export async function prewarmServiceSteps({
   // 3. Run distinct PHP assertion scripts with bounded concurrency (each has an isolated temp log)
   if (phpSteps.length) {
     await runWithLimit(phpSteps, phpConcurrency, async (item) => {
-      const id = "E-" + crypto.randomBytes(16).toString("hex");
       const argv = buildPhpAssertArgv({ cwd: item.step.cwd, file: item.step.file });
       const run = await execInService(argv, timeoutSec);
+      const id = run.executionId ?? "E-" + crypto.randomBytes(16).toString("hex");
       stats.executed++;
       stats.solo++;
       const verdict = verifyPhpAssertOutput(run.stdout, run.stderr, run.exitCode);
