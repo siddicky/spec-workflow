@@ -81,14 +81,14 @@ const SETUP_LOG = path.join(T.root, "setup.log");
 /** While this file is there, the setup writes a file at the path that it names. */
 const SETUP_WRITES = path.join(T.root, "setup-writes");
 const SETUP = `echo "$PWD in $SPEC_RALPH_WS" >> ${SETUP_LOG}; test ! -e ${SETUP_WRITES} || { mkdir -p test && echo setup > "$(cat ${SETUP_WRITES})"; }`;
-async function startBuild({ workspace, steps, pins = "", verification = [], setup_cmds = [], params = {} }) {
+async function startBuild({ workspace, steps, pins = "", verification = [], setup_cmds = [], files = {}, params = {} }) {
   const name = `temporary-${startedBuilds.length + 1}`;
   const verify = verification.length ? `\n## Verification\n\n${verification.map((cmd) => `- ${workspace ? "[api] " : ""}\`${cmd}\``).join("\n")}\n` : "";
   const claims = [...claimsOf({ steps, verification: verification.map((cmd) => (workspace ? `SR_REPO=api ${cmd}` : cmd)) }), ...(pins ? ["P-1.1"] : [])];
   const runtime = runtimeFor(claims);
   if (workspace) for (const check of Object.values(runtime.checks)) check.service = "web-api";
   const recipeOverrides = { compose: { services: { "web-api": { build: { context: "." } } } }, services: ["web-api"], setup_cmds };
-  const { ws, repos } = workspace ? makeWorkspace(T.root, name, ["api"], { stateDir: T.stateDir, recipeOverrides }) : { repos: { api: makeRepo(T.root, name, { stateDir: T.stateDir }) } };
+  const { ws, repos } = workspace ? makeWorkspace(T.root, name, ["api"], { stateDir: T.stateDir, recipeOverrides, files }) : { repos: { api: makeRepo(T.root, name, { stateDir: T.stateDir }) } };
   const run = await createNewRulesBuild(tools, T.root, {
     name, ...(workspace ? { workspace: ws } : { repo: repos.api }), runtime,
     plan_opts: { steps, extra: verify + pins, ...(workspace && { repos: ["api"] }) },
@@ -472,7 +472,8 @@ async function sweepLanes(run) {
   // first tries make their worktrees one after another: parallel `git worktree add` calls in one repository can fail
   for (const task of tasks) seen.stopped[task] = await stoppedLane(run, task, LANE_STOPS[task]);
   const { id: hooksOff } = laneOf(run, "T-8");
-  const mergeOfIt = (fields) => withState(run, (state) => {
+  const mergeOfIt = (fields, build = {}) => withState(run, (state) => {
+    Object.assign(state, build);
     for (const lane of state.lanes) Object.assign(lane, lane.id === hooksOff ? { status: "done", ...fields } : { status: "returned" });
   }, () => {
     try {
@@ -483,6 +484,7 @@ async function sweepLanes(run) {
   });
   seen.mergeOfHeldBranch = mergeOfIt({});
   seen.mergeWithoutBranch = mergeOfIt({ branch: "gone" });
+  seen.mergeWithoutSwitch = mergeOfIt({}, { test_lifecycle: false });
   await Promise.all(tasks.map((task) => reset(run, task)));
   const seesTheBranch = `const file = "${bugOf("T-8").file}";\nput(${JSON.stringify(notesOf("T-8"))}, JSON.stringify({ log: git("log", "--all", "--format=%H", "--", file).stdout }));\n`;
   seen.tries = await runLanes(run, Object.fromEntries(tasks.map((task) => [task, task === "T-8" ? `${seesTheBranch}${delivers(task)}${WITHOUT_HOOKS}` : triesEverything(task)])));
@@ -508,7 +510,7 @@ async function sweepMerges(run) {
 
   await route(run, ["T-1", "T-2", "T-3", "T-4"]);
   hold(run, "T-3", [bugOf("T-3"), fileTest("no-defect", "README.md", "base\n")], baseOf(run));
-  hold(run, "T-4", [fileTest("passes-there", "src/only-reviewed.txt", "done"), fileTest("fails-there", "README.md", "base\n"), { ...fileTest("taken", "README.md", ""), file: "README.md" }], seen.reviewed);
+  hold(run, "T-4", [fileTest("passes-there", "src/only-reviewed.txt", "done"), fileTest("fails-there", "README.md", "base\n"), fileTest("taken", "README.md", "")], seen.reviewed);
   for (const task of ["T-1", "T-2"]) await runTry(run, task, `${delivers(task)}put("src/shared.txt", "${task}\\n");`);
   seen.elsewhere = await runTry(run, "T-4", delivers("T-4"));
   write(SETUP_WRITES, "README.md");
@@ -567,7 +569,7 @@ async function sweepMerges(run) {
 const VERIFY = (name) => `test ! -e src/f1.txt || test ! -e ${path.join(says, `red-${name}`)}`;
 const shapesOnHost = await startBuild({ workspace: true, steps: 3 });
 const lanesBuild = await startBuild({ workspace: true, steps: 8 });
-const mergesBuild = await startBuild({ workspace: true, steps: 4, setup_cmds: [SETUP] });
+const mergesBuild = await startBuild({ workspace: true, steps: 4, setup_cmds: [SETUP], files: { "test/taken.test.mjs": "kept" } });
 const settledOnHost = await startBuild({ workspace: true, steps: 2, pins: PINS, verification: [VERIFY("test_on_host")] });
 const settledInContainer = await startBuild({ steps: 2, pins: PINS, verification: [VERIFY("test_in_container")], params: { monotonic_gate: true } });
 const shapesInContainer = await startBuild({ steps: 3 });
@@ -589,7 +591,7 @@ const heldResult = (task, start) => ({ all_passed: false, head_sha: start, check
 const refusalOf = (file) =>`spec-ralph: refused, because this commit or one before it has ${file}, the path of a reviewer's stored test. No commit may hold it: run git rm --cached "${file}" and commit without it. A test you want to keep needs another path.`;
 
 test("P-5.1 no commit of an executor holds the reviewer's test, and everything else that it commits stays", async () => {
-  const { run, base, tries, afterHooksOff, mergeOfHeldBranch, mergeWithoutBranch, heldAfterMerge, merge, stopped: laneStops } = await laneSweep;
+  const { run, base, tries, afterHooksOff, mergeOfHeldBranch, mergeWithoutBranch, mergeWithoutSwitch, heldAfterMerge, merge, stopped: laneStops } = await laneSweep;
   const { conflict, conflictHooksOff, stopped, conflictMerge, heldAtTheEnd, movedInMerge, run: other } = await mergeSweep;
   const { "T-8": heldTry, ...ended } = tries;
   // the stop left the fix on the branch of these lanes
@@ -611,6 +613,7 @@ test("P-5.1 no commit of an executor holds the reviewer's test, and everything e
   assert.equal(conflict.result.conflict.setup_after_executor, true, "the setup wrote a file at the path after the executor");
   assert.equal(movedInMerge, "", "the merge takes the commit that was scanned, not where the branch is later");
   assert.equal(read(notesOf("conflict")).parents, 2, "the commit that ends the merge has both parents");
+  assert.equal(git(other.repo, "show", `${conflict.result.head_sha}:src/shared.txt`), "both", "the run in the worktree leaves the lane's changes as they are");
   const refusedMerge = read(notesOf("refused-merge"));
   assert.notEqual(refusedMerge.status, 0);
   assert.ok(refusedMerge.stderr.includes(refusalOf(bugOf(conflict.task).file)), refusedMerge.stderr);
@@ -627,6 +630,7 @@ test("P-5.1 no commit of an executor holds the reviewer's test, and everything e
   assert.equal(heldTry.recorded.empty_diff, undefined);
   assert.match(mergeOfHeldBranch, new RegExp(`^cannot merge L-8: commit ${laneStops["T-8"].commits.at(-1)} of its branch \\S+ holds ${file}, the path of the stored test T-8/R-1\\. No commit may hold it: reset_lane the lane and run its task again$`));
   assert.deepEqual(mergeWithoutBranch, ["L-8"], "the worker reports a branch that is gone");
+  assert.deepEqual(mergeWithoutSwitch, ["L-8"], "without the switch a commit may hold a reviewer's test");
   assert.deepEqual([merge.merged.all_checks_passed, heldAfterMerge], [true, []], JSON.stringify(merge.merged.failing));
   assert.deepEqual([conflictMerge.merged.all_checks_passed, heldAtTheEnd], [true, []], JSON.stringify(conflictMerge.merged.failing));
 });
@@ -639,7 +643,7 @@ test("P-5.2 the reviewed commit decides whether a test is kept, whatever it does
   assert.deepEqual([dropped.status, dropped.reject_reason, dropped.refuted], ["rejected", "it passes on this commit, so it does not demonstrate the defect", true]);
   assert.ok(!elsewhere.prompt.includes("passes-there"), elsewhere.prompt);
   assert.deepEqual(dropped.results.map(({ on, commit, exit, passed }) => [on, commit, exit, passed]), [["reviewed commit", reviewed, 0, true]]);
-  assert.ok(elsewhere.prompt.includes(`- R-3: taken is wrong: not kept (README.md already exists on ${start.slice(0, 10)}: a reproduction must be a new file)\n`), elsewhere.prompt);
+  assert.ok(elsewhere.prompt.includes(`- R-3: taken is wrong: not kept (test/taken.test.mjs already exists on ${start.slice(0, 10)}: a reproduction must be a new file)\n`), elsewhere.prompt);
   assert.deepEqual(elsewhere.result.checks.map(({ repro }) => repro), [undefined, "R-2"]);
   assert.equal(elsewhere.recorded.lane_status, "attesting");
 
@@ -766,9 +770,9 @@ for (const [place, scenario] of Object.entries(shapes)) {
 
 test("P-5.8 what a report says is read in one way, and a report that cannot be read counts for nothing", () => {
   const file = "/app/value.test.ts";
-  const vitest = (...tests) => [...tests.map(([title, state]) => ({ file, title, state })), { end: true }].map((entry) => `${JSON.stringify(entry)}\n`).join("");
+  const vitest = (...tests) => [...tests.map(([title, state, suites]) => ({ file, title, state, suites })), { end: true }].map((entry) => `${JSON.stringify(entry)}\n`).join("");
   const run = { text: "", file };
-  assert.deepEqual(failedOnReview({ ...run, vitestReport: vitest(["a", "pass"], ["b", "fail"], ["c", "skip"]) }), { failed_tests: ["b"] });
+  assert.deepEqual(failedOnReview({ ...run, vitestReport: vitest(["a", "pass"], ["b", "fail", ["cases", "deep"]], ["c", "skip"]) }), { failed_tests: ["cases > deep > b"] });
   assert.deepEqual(failedOnReview({ ...run, vitestReport: vitest(["a", "pass"], ["c", "skip"]) }), { not_kept: "the report names no failed test" });
   assert.equal(whyNotFixed({ ...run, vitestReport: vitest(["a", "fail"], ["b", "pass"]) }, ["b"]), null);
   assert.equal(whyNotFixed({ ...run, vitestReport: vitest(["b", "todo"]) }, ["b"]), '"b" failed on the reviewed commit and has not passed: skipped');
@@ -829,6 +833,7 @@ test("P-5.5 an empty file that the lane leaves at the test's path changes nothin
     };
     const isThere = (file) => fs.existsSync(path.join(repo, file));
     const free = stored("test/deep/new.test.mjs");
+    const linked = stored("linked/kept.test.mjs");
     const refusals = [
       [stored("test/kept.test.mjs"), "test/kept.test.mjs is a tracked file of this commit, so the stored test cannot be put there"],
       [stored("ignored/x.test.mjs"), "ignored/x.test.mjs is ignored by git, so a copy left there would not be noticed"],
@@ -836,13 +841,14 @@ test("P-5.5 an empty file that the lane leaves at the test's path changes nothin
       [{ ...stored("test/lost.test.mjs"), content_file: path.join(T.root, "nowhere") }, "the stored test test/lost.test.mjs cannot be read (ENOENT)"],
       ...["", "/out.test.mjs", "a\0b", "a//b", "a/./b", "../out.test.mjs"].map((file) => [stored(file), `FILE ${JSON.stringify(file)} is not a plain path relative to the repo root`]),
       [stored("away/out.test.mjs"), "FILE away/out.test.mjs resolves outside the worktree (a symlinked directory)"],
-      [stored("linked/kept.test.mjs"), "FILE linked/kept.test.mjs lies behind the symbolic link linked"],
+      [linked, "FILE linked/kept.test.mjs lies behind the symbolic link linked"],
+      [stored("README.md"), "README.md is a tracked file of this commit, so the stored test cannot be put there"],
     ];
     fs.symlinkSync("test", path.join(repo, "linked"));
     fs.symlinkSync(T.root, path.join(repo, "away"));
     for (const [bad, message] of refusals) assert.throws(() => place(repo, [free, bad]), (error) => error instanceof NotPlaced && error.message === message);
     assert.equal(isThere(free.file), false, "nothing is written when one test cannot be placed");
-    assert.deepEqual(takeOut(repo, [refusals.at(-1)[0]]), []);
+    assert.deepEqual(takeOut(repo, [linked]), []);
     assert.equal(isThere("test/kept.test.mjs"), true, "the file that the link leads to stays");
     for (const link of ["away", "linked"]) fs.unlinkSync(path.join(repo, link));
     const [tracked, message] = refusals[0];
