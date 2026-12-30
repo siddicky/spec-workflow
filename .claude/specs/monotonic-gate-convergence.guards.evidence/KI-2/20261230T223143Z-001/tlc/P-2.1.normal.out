@@ -1,0 +1,26 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 28 and seed -8782872864107050144 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 69188] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.RgPHjm/run1/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.RgPHjm/run1/Settle.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/FiniteSets.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Sequences.tla
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Settle
+Semantic processing of module Rules
+Starting... (2026-12-30 15:31:44)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-30 15:31:44.
+Progress(8) at 2026-12-30 15:31:47: 104,468 states generated (104,468 s/min), 55,700 distinct states found (55,700 ds/min), 40,709 states left on queue.
+Progress(12) at 2026-12-30 15:32:47: 2,525,673 states generated (2,421,205 s/min), 738,178 distinct states found (682,478 ds/min), 167,148 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 1.0E-7
+  based on the actual fingerprints:  val = 4.5E-8
+3139601 states generated, 784003 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 13.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 21 and the 95th percentile is 4).
+Finished in 01min 14s at (2026-12-30 15:32:58)

@@ -18,15 +18,23 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
-import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { nodeReportFlags } from "../server/repro-evidence.mjs";
+import { TEST_PATH_RE, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { failedOnReview, nodeReportFlags, whyNotFixed } from "../server/repro-evidence.mjs";
+import { NotPlaced, commitWithTest, pathIn, quoted, refuseCommitsWith, storedBytes, takeOut, takingTheirPath, whilePlaced } from "../server/temporary-tests.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
+import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
+import { twinRunner } from "../server/test-reports.mjs";
+import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
+import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, STATIC_TOOLS, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
+
+const shellSyntax = createRequire(new URL("../server/package.json", import.meta.url))("sh-syntax/sync");
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -68,12 +76,17 @@ const FLAGS = [
   // the wrong answers the lane's checks must reject ({"dir", "twins": [{pin, ac, wrong_answer, cmd, files}]}), run by twin-run.mjs
   // on the committed head once every check passed; their rows are result.json's "twins"
   "twins-file",
-  // the small changes of the task's code that the lane's checks must notice ({"base", "claims_file", "confirmed"}), run by
+  // the small changes of the task's code that the lane's checks must notice ({"base", "claims_file", "confirmed", "test_lifecycle"}), run by
   // mutation-run.mjs on the committed head once every check passed and every twin was rejected; result.json's "mutation"
   "mutation-file",
   // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
   // passes_with after the executor, and to fail with fails_with before it unless a recorded try already saw that (failed_before)
   "review-rule-file",
+  // "1": the build has the test lifecycle on, so each check row names its run, its stage and the files it ran on, and no commit holds a
+  // reviewer's stored test
+  "test-lifecycle",
+  // the commit that the lane's branch was at when its last recorded try ended, or that it starts from
+  "try-base",
 ];
 
 export class InfraError extends Error {}
@@ -298,7 +311,7 @@ export async function stopRecorded(file) {
 
 // Runs cmd as the leader of its own process group (detached), so a timeout, a signal, or a normal exit
 // takes down everything it started (including descendants that moved into their own process group).
-// Resolves { exit, timed_out }: exit 124 on timeout, 128+n if killed by signal n.
+// Resolves { exit, timed_out, duration_ms }: exit 124 on timeout, 128+n if killed by signal n.
 export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeoutSec }) {
   const outFd = fs.openSync(stdout, "w");
   const errFd = stderr === stdout ? outFd : fs.openSync(stderr, "w");
@@ -306,6 +319,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
   const childEnv = { ...(env ?? process.env), [PROC_TAG_ENV]: tag };
   // tagged processes are no older than this run, so the orphan scan reads only younger processes' environments
   const startedAt = Date.now();
+  const started = performance.now();
   let child;
   try {
     child = spawn(cmd, args, { cwd, env: childEnv, detached: true, stdio: ["ignore", outFd, errFd] });
@@ -333,6 +347,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
       if (!stopping) reject(new InfraError(`${cmd}: ${e.message}`));
     });
     child.on("exit", async (code, signal) => {
+      const duration_ms = Math.round(performance.now() - started);
       settle();
       try {
         if (stopPromise) {
@@ -343,7 +358,7 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
         }
       } catch {}
       if (!stopping)
-        resolve({ exit: timedOut ? 124 : code ?? 128 + os.constants.signals[signal], timed_out: timedOut });
+        resolve({ exit: timedOut ? 124 : code ?? 128 + os.constants.signals[signal], timed_out: timedOut, duration_ms });
     });
   });
 }
@@ -356,10 +371,11 @@ export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefine
 const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
 // The machine-readable Node report of a host reproduction run (see nodeReportFlags in server/repro-evidence.mjs).
-// nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
+// nodeReportEnv(env, cmd) returns { env, dir, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
 // is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
 // With `keepIn` (a path that does not exist yet) the report is written there and kept; the other options are nodeReportFlags's.
+// With `named`, collectLines(), called before collect(), returns the text of the report that names each test.
 export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}) {
   if (keepIn) fs.mkdirSync(keepIn);
   const dir = keepIn ?? fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
@@ -367,13 +383,15 @@ export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}
   const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original, reportOptions);
   for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const out = { ...env, NODE_OPTIONS: [original, plan.flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
+  const textOf = (file) => {
+    try { return fs.readFileSync(file, "utf8") || null; } catch { return null; }
+  };
   const collect = () => {
-    let text = null;
-    try { text = fs.readFileSync(plan.report, "utf8") || null; } catch {}
+    const text = textOf(plan.report);
     if (!keepIn) fs.rmSync(dir, { recursive: true, force: true });
     return text;
   };
-  return { env: out, collect };
+  return { env: out, dir, collect, collectLines: () => textOf(plan.lines) };
 }
 
 const NEEDS_NO_QUOTING = /^[\w./+@%:,=-]+$/;
@@ -394,8 +412,8 @@ function askForVitestReport(cmd) {
   return { cmd: plan?.cmd ?? cmd, collect };
 }
 
-// A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false }) {
+// A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden. The run carries what `identify` (`launchIdentity`) gives.
+export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false, reportPath, identify }) {
   const repo = String(cmd).match(LEADING_REPO_RE);
   if (repo) {
     cmd = String(cmd).slice(repo[0].length);
@@ -404,7 +422,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
   if (vitestReport) {
     const asked = askForVitestReport(cmd);
     try {
-      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport });
+      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport, identify });
       return { ...run, vitestReport: asked.collect() };
     } catch (e) { asked.collect(); throw e; }
   }
@@ -412,8 +430,8 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
     const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
-      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
-      return { ...run, report: report.collect() };
+      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail, reportPath: report.dir, identify });
+      return { ...run, ...(nodeReport.named && { testLines: report.collectLines() }), report: report.collect() };
     } catch (e) { report.collect(); throw e; }
   }
   const env = { ...process.env, ...extraEnv, PATH: pathEnv };
@@ -423,14 +441,15 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     fs.writeFileSync(log, "behavioral pipeline requires Bash with pipefail\n");
     return { exit: 127, timed_out: false, log };
   }
-  const args = pipefail ? ["--posix", "-o", "pipefail", "-c", cmd] : ["-c", cmd];
-  const r = await runGroup(shell, args, { cwd, env, stdout: log, timeoutSec });
-  return { exit: r.exit, timed_out: r.timed_out, log };
+  const flags = pipefail ? ["--posix", "-o", "pipefail", "-c"] : ["-c"];
+  const identity = identify?.({ cwd, env, shell: [shell, ...flags], reportPath });
+  const r = await runGroup(shell, [...flags, cmd], { cwd, env, stdout: log, timeoutSec });
+  return { exit: r.exit, timed_out: r.timed_out, duration_ms: r.duration_ms, log, ...identity };
 }
 
 // SIGTERM/SIGINT/SIGHUP: stop every group we started (TERM, KILL after the grace period), release
 // the pidfile, exit 128+n.
-function stopOnSignals(release, extraStop) {
+export function stopOnSignals(release, extraStop) {
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     process.on(sig, async () => {
       if (stopping) return;
@@ -694,12 +713,86 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
   return missing;
 }
 
-// The missing test files of a [new] test check that exited 0 (else []): exit 0 with files absent means the runner
+const wordText = ({ parts }) => parts.map((part) => {
+  if (part.type === "Lit") return part.value.replace(/\\([^])/g, "$1");
+  if (part.type === "DblQuoted") return wordText(part);
+  return part.type === "SglQuoted" ? part.value : "";
+}).join("");
+
+// The options of test runners and of what starts them that take no value. Any other option takes the next word.
+const OPTION_WITHOUT_VALUE = new RegExp(`^(?:-[ilqsvxy]+|--(?:no-[\\w-]+|${[
+  "test|test-only|test-force-exit|test-update-snapshots|enable-source-maps|expose-gc|trace-(?:warnings|uncaught|deprecation)|throw-deprecation",
+  "experimental-(?:strip-types|transform-types|test-coverage|test-module-mocks|test-snapshots|vm-modules|sqlite)",
+  "run|globals|coverage|silent|passWithNoTests|typecheck|runInBand|ci|verbose|quiet|colors|json|detectOpenHandles|forceExit|findRelatedTests|runTestsByPath",
+  "lf|ff|nf|last-failed|failed-first|exitfirst|showlocals|strict|strict-markers|strict-config|disable-warnings|stepwise",
+  "testdox|stop-on-failure|stop-on-error|headed|forbid-only|yes|offline|recursive|if-present|release",
+].join("|")})?)$`);
+const MOVES_SHELL = new Set(["cd", "pushd", "popd"]);
+const STARTS_ANOTHER = new Set(["env", "command"]);
+
+/** `cmd` with `_` for each word that is no file operand of its test runner, or of its programs when it names no known runner. Empty when no shell can read it. */
+function withRunnerOperands(cmd) {
+  const calls = [];
+  const changes = [];
+  const replace = ({ start, end }, by = "_") => changes.push({ start, end, by });
+  try {
+    shellSyntax.walk(shellSyntax.parse(cmd), (node) => {
+      if (node?.type === "CallExpr" && node.args?.length) calls.push(node.args.map((word) => ({ start: word.start, end: word.end, text: wordText(word) })));
+      if (node?.type === "Assign") replace(node, "_=");
+      if (node?.type === "Redirect" && !node.hdoc) replace(node, ">_");
+      if (node?.type === "TestClause") replace(node, "true");
+      return true;
+    });
+  } catch {
+    return "";
+  }
+  const programOf = (words) => path.basename(words.find(({ text }) => !STARTS_ANOTHER.has(text) && !/^\w+=/.test(text))?.text ?? "");
+  const others = calls.filter((words) => !MOVES_SHELL.has(programOf(words)));
+  const programs = others.filter((words) => !INSPECT_ONLY.has(programOf(words)));
+  const runners = programs.filter((words) => [TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE].some((names) => names.test(words.map(({ text }) => text).join(" "))));
+  const counted = runners.length ? runners : programs.filter((words) => !words.some(({ text }) => STATIC_TOOLS.has(path.basename(text))));
+  for (const words of others) {
+    if (!counted.includes(words)) {
+      for (const word of words) replace(word);
+      continue;
+    }
+    const isShell = /^(?:ba|da|z)?sh$/.test(programOf(words));
+    for (const [i, { text, ...word }] of words.entries()) {
+      const before = words[i - 1]?.text ?? "";
+      if (isShell && /^-[a-z]*c$/.test(before)) replace(word, `'${withRunnerOperands(text).replaceAll("'", "'\\''")}'`);
+      else if (text.startsWith("-") ? /[=/]/.test(text) : /^\w+=/.test(text)) replace(word);
+      // a value without a dot and a slash names no file: `-m pytest`, `--filter app`
+      else if (/^-[^=]*$/.test(before) && !OPTION_WITHOUT_VALUE.test(before) && /[./]/.test(text)) replace(word);
+    }
+  }
+  const bytes = Buffer.from(cmd);
+  let text = "";
+  let at = 0;
+  for (const { start, end, by } of changes.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (start < at) continue;
+    text += bytes.subarray(at, start) + by;
+    at = end;
+  }
+  return text + bytes.subarray(at);
+}
+
+/** The test files of `commit` that `cmd` gives its test runner as a file: those an [extends] check can extend. */
+export function namedTestsAt(wt, cmd, testGlobs, commit) {
+  const isTest = testPathMatcher(testGlobs);
+  const tracked = git(wt, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", `${commit}`], null).out.split("\0");
+  const operands = withRunnerOperands(cmd);
+  return tracked.filter((file) => isTest(file) && commandRunsFile(operands, file));
+}
+
+// The missing test files of a [new] or [extends] test check that exited 0 (else []): exit 0 with files absent means the runner
 // skipped them, so the pass says nothing about the change.
 const NEW_TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
 export function newCheckMissingTests(wt, check, row, testGlobs = []) {
-  if (row.behavior !== "new" || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
-  return missingNamedTests(wt, check.cmd, testGlobs);
+  if (!["new", "extends"].includes(row.behavior) || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
+  const missing = missingNamedTests(wt, check.cmd, testGlobs);
+  if (row.behavior === "new") return missing;
+  const operands = checkTokens(withRunnerOperands(check.cmd)).map(({ token }) => normRel(token));
+  return missing.filter((file) => operands.includes(file));
 }
 
 // Resolve the effective diff base for fromSha..toSha: when fromSha is not an ancestor of toSha
@@ -754,6 +847,62 @@ export function writeChangedFiles(file, paths) {
   return file;
 }
 
+const TEST_MODIFIER = "skip|only|todo|each|for|concurrent|sequential|serial|fails|failing|fixme|skipIf|runIf|todoIf|if";
+const JS_TEST = new RegExp(`^\\s*(?:(?:await|return|void)\\s+)?(?:(?:t|ctx|context|Deno)\\.)?(?:test|it|xtest|xit|fit)(?:\\.(?:${TEST_MODIFIER}))*\\s*[(\`<]`);
+const TEST_DECLARATIONS = [
+  [/\.[cm]?[jt]sx?$/, [JS_TEST]],
+  [/\.py$/, [/^\s*(?:async\s+)?def\s+test\w*\s*\(/]],
+  [/\.php$/, [/^\s*(?:(?:final|public|protected|private|static)\s+)*function\s+test\w*\s*\(/i, /^\s*#\[(?:[\w\\]*\\)?Test\b/, /^\s*(?:\/\*)?\*+\s*@test\b/, JS_TEST]],
+  [/\.go$/, [/^func\s+(?:\(\s*\w*\s*\*?\w+\s*\)\s+)?(?:Test(?!Main\b)|Fuzz|Example)(?![a-z])\w*\s*\(/]],
+  [/\.rs$/, [/^\s*#\[(?:\w+::)*(?:test|rstest|test_case)\b/]],
+];
+const HOLDS_NO_TESTS = /\.(?:json|jsonl|md|txt|csv|tsv|snap|xml|ya?ml|toml|lock|html|css|svg|png|jpe?g|gif|webp|pdf)$/i;
+// Rust keeps unit tests beside the code, so its declarations count in every file
+const mayDeclareTests = (file, isTest) => isTest(file) || file.endsWith(".rs");
+
+function declaredTests(wt, from, to, file) {
+  const declarations = TEST_DECLARATIONS.find(([name]) => name.test(file))?.[1];
+  if (!declarations) return HOLDS_NO_TESTS.test(file) ? { added: 0, removed: 0 } : { added: null, removed: null };
+  const patch = git(wt, ["--literal-pathspecs", "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", `${from}..${to}`, "--", file]).out;
+  const lines = patch.split("\n");
+  const changed = lines.slice(Math.max(0, lines.findIndex((line) => line.startsWith("@@"))));
+  const count = (sign) => changed.filter((line) => line[0] === sign && declarations.some((declares) => declares.test(line.slice(1)))).length;
+  return { added: count("+"), removed: count("-") };
+}
+
+/** What `from..to` added and removed: test files, the lines of tests and of code, and tests (null when a file's language is not read). */
+function testChange(wt, from, to, changed, isTest) {
+  const none = () => ({ added: 0, removed: 0 });
+  const change = { test_files: { added: 0, deleted: 0 }, test_lines: none(), code_lines: none(), tests: none() };
+  if (!changed.length) return change;
+  const add = (total, { added, removed }) => {
+    total.added = added === null || total.added === null ? null : total.added + added;
+    total.removed = removed === null || total.removed === null ? null : total.removed + removed;
+  };
+  for (const { path: file, status } of changed) {
+    if (!isTest(file)) continue;
+    if (status === "A") change.test_files.added++;
+    if (status === "D") change.test_files.deleted++;
+  }
+  const rows = git(wt, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--numstat", "-z", `${from}..${to}`]).out.split("\0").filter(Boolean);
+  for (const row of rows) {
+    const [added, removed, ...rest] = row.split("\t");
+    const file = rest.join("\t");
+    if (added === "-") continue;
+    add(isTest(file) ? change.test_lines : change.code_lines, { added: Number(added), removed: Number(removed) });
+    if (mayDeclareTests(file, isTest)) add(change.tests, declaredTests(wt, from, to, file));
+  }
+  return change;
+}
+
+function testChangeOrNull(...args) {
+  try {
+    return testChange(...args);
+  } catch {
+    return null;
+  }
+}
+
 export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   const effectiveBase = resolveDiffBase(wt, diffBase, headSha);
   const changed = changedFiles(wt, effectiveBase, headSha);
@@ -775,23 +924,31 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
       deleted: tests.filter((f) => f.status === "D").map((f) => f.path),
       added: tests.filter((f) => f.status === "A").map((f) => f.path),
     },
+    test_change: testChangeOrNull(wt, effectiveBase, headSha, changed, isTest),
   };
 }
 
-function baselineSection(baseChecks) {
+function baselineSection(baseChecks, testLifecycle) {
+  const extending = baseChecks.filter((c) => c.extends_files);
   const passing = baseChecks.filter((c) => c.exit === 0 && !c.git_absent);
   const vacuous = passing.filter((c) => c.vacuous);
-  const real = passing.filter((c) => !c.vacuous);
+  const real = passing.filter((c) => !c.vacuous && !c.extends_files);
   const lines = ["", "## Baseline (measured by the harness before you started)"];
   if (!passing.length) lines.push("Every acceptance check fails on the starting code, so each one can prove your change.");
   if (real.length) {
-    lines.push("These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. Add or extend a test that fails without your change and passes with it:");
+    lines.push(`These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. ${testLifecycle
+      ? "When your change alters what the product does for a user or a caller, add a case that fails without it and passes with it"
+      : "Add or extend a test that fails without your change and passes with it"}:`);
     for (const c of real) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
   }
   if (vacuous.length) {
     // exit 0 only because the runner skipped files that do not exist yet: not a pass the change has to preserve
     lines.push("These acceptance checks passed on the starting code only because the test files they name do not exist yet, so the runner skipped them. Each one will fail until every named file exists, so create them:");
     for (const c of vacuous) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (missing: ${c.missing_tests.join(", ")})`);
+  }
+  if (extending.length) {
+    lines.push("These acceptance checks extend a test file that is there already, so a pass on the starting code is expected. Add your cases to that file: a check is accepted only when this step adds a test case there, or adds or changes an assertion:");
+    for (const c of extending) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (extend: ${c.extends_files.join(", ")})`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -846,20 +1003,8 @@ export function readRepros(file) {
 // Where a reproduction file is written, or why it may not be: a plain path under the worktree (also once the symlinks
 // of its directories are followed) that git would not ignore.
 function reproTarget(wt, rel) {
-  if (!rel || rel.startsWith("/") || rel.includes("\0") || rel.split("/").some((p) => !p || p === ".." || p === "."))
-    return { problem: `FILE ${JSON.stringify(rel)} is not a plain path relative to the repo root` };
-  const abs = path.join(wt, rel);
-  let dir = path.dirname(abs);
-  while (!fs.existsSync(dir) && dir !== wt) dir = path.dirname(dir);
-  let real;
-  let root;
-  try {
-    real = fs.realpathSync(dir);
-    root = fs.realpathSync(wt);
-  } catch (e) {
-    return { problem: `FILE ${rel} cannot be resolved: ${e.message}` };
-  }
-  if (real !== root && !real.startsWith(root + path.sep)) return { problem: `FILE ${rel} resolves outside the worktree (a symlinked directory)` };
+  const { abs, problem } = pathIn(wt, rel);
+  if (problem) return { problem };
   if (gitOk(wt, ["check-ignore", "-q", "--", rel])) return { problem: `FILE ${rel} is ignored by git, so it could not be committed with the lane's work` };
   return { abs };
 }
@@ -991,10 +1136,16 @@ export function reproVerdict(run, log, wt, cmd, testGlobs, test) {
 }
 
 // The start of an iteration: verify the proposed reproductions, put back the verified ones and run them.
-async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host" }) {
+async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host", identify }) {
   const kept = []; // verified now or earlier: checks of this iteration
   const outcomes = []; // one per reproduction handled, for result.json
   const rejected = []; // shown to the executor as prose
+  const runIt = async (r, log, outcome) => {
+    const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS, identify: identify("reviewer test") });
+    if (run.run) outcome.start_run = { cmd: r.cmd, ...recordOf(run) };
+    await haltIfStopping();
+    return run;
+  };
   for (const r of repros) {
     if (r.status === "rejected") {
       rejected.push({ id: r.id, behaviour: r.behaviour ?? "", reason: r.reject_reason ?? "rejected earlier" });
@@ -1031,8 +1182,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
         reject(`the file could not be written: ${e.code ?? e.message}`);
         continue;
       }
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-      await haltIfStopping();
+      const run = await runIt(r, log, base);
       const source = content.buf.toString("utf8");
       const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs, { id: r.id, file: r.file, source });
       if (!verdict.ok) {
@@ -1071,8 +1221,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     else if (!holdsTest(r, start)) now = { state: "not run", reason: otherFileResult(r).acceptance_reason };
     else {
       const test = { id: r.id, file: r.file, source: sourceThatRan({ ...r, source }, file) };
-      const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-      await haltIfStopping();
+      const run = await runIt(r, log, base);
       if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) {
         const unproven = unprovenBody(run, { cmd: r.cmd, root: wt, test, phase: "fix" });
         now = unproven ? { state: "not credited", exit: 0, reason: unproven } : { state: "passes", exit: 0 };
@@ -1263,7 +1412,7 @@ export function reproCannotStart(run, text) {
   return null;
 }
 
-async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup, judge = "host" }) {
+async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup, judge = "host", identify }) {
   const rows = [];
   for (const k of kept) {
     const o = outcomes.find((x) => x.id === k.id && x.outcome !== "rejected");
@@ -1284,8 +1433,8 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
       continue;
     }
     const log = path.join(outDir, `repro-check-${k.id}.log`);
-    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-    let row = applyDelta(check, checkResult(check, run, { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS, identify: identify("reviewer test") });
+    let row = applyDelta(check, checkResult(check, recordedRow(run), { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     const blocked = reproCannotStart(run, logText(log).replace(ANSI_STRIP, ""));
     if (blocked) {
       rows.push({ ...row, blocked, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `not run: ${blocked}` });
@@ -1300,8 +1449,222 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
   return rows;
 }
 
+// ---- stored tests (a build with the test lifecycle on)
+// A reviewer's test lies in the run folder. It is in a checkout only while it runs, by itself (whilePlaced), so no commit holds it.
+
+const STORED_REPORTS = { ...REPRO_REPORTS, nodeReport: { named: true } };
+
+function pathsNotTracked(dir, ...options) {
+  const { status, err, paths } = gitPathList(dir, ["ls-files", "-z", "--others", "--exclude-standard", ...options]);
+  if (status !== 0) throw new InfraError(`git ls-files --others in ${dir} exited ${status}: ${err}`);
+  return paths.map((p) => p.toString("latin1"));
+}
+
+const fileIn = (dir, name) => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(name, "latin1")]);
+
+/** The mode of a file, folder or symbolic link, with the bytes of a file and the target of a link. */
+function contentOf(file) {
+  const info = fs.lstatSync(file);
+  return { mode: info.mode, ...(info.isFile() && { bytes: fs.readFileSync(file) }), ...(info.isSymbolicLink() && { target: fs.readlinkSync(file, { encoding: "buffer" }) }) };
+}
+
+/**
+ * The files and folders of the checkout `dir` that git neither tracks nor ignores, each with its content.
+ * @returns {Map<string, {mode: number, bytes?: Buffer, target?: Buffer}>} by the path with one character per byte
+ */
+export const untrackedIn = (dir) => new Map([...pathsNotTracked(dir, "--directory"), ...pathsNotTracked(dir)].map((name) => [name, contentOf(fileIn(dir, name))]));
+
+/** Brings back `content` at the path `name` of `dir`, unless it is still there. A changed mode is seen first: it can make a file unreadable. */
+function putBack(dir, name, content) {
+  const file = fileIn(dir, name);
+  const { mode, bytes, target } = content;
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.mode === mode && isDeepStrictEqual(contentOf(file), content)) return;
+  if (bytes || target) {
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.mkdirSync(fileIn(dir, path.posix.dirname(name)), { recursive: true });
+  }
+  if (target) {
+    fs.symlinkSync(target, file);
+    return;
+  }
+  if (bytes) fs.writeFileSync(file, bytes);
+  else fs.mkdirSync(file, { recursive: true });
+  fs.chmodSync(file, mode);
+}
+
+function removeEmptyFolders(folder) {
+  for (const entry of fs.readdirSync(folder, { encoding: "buffer", withFileTypes: true })) {
+    if (entry.isDirectory()) removeEmptyFolders(Buffer.concat([folder, Buffer.from("/"), entry.name]));
+  }
+  if (!fs.readdirSync(folder).length) fs.rmdirSync(folder);
+}
+
+/** Brings the checkout `dir` back to `commit`. Of what git neither tracks nor ignores, only `untracked` stays, with the content it had. */
+function backToCommit(dir, commit, untracked) {
+  git(dir, ["read-tree", "--reset", "-u", commit]);
+  const leftBehind = (...options) => pathsNotTracked(dir, ...options).filter((p) => !untracked.has(p)).map((p) => fileIn(dir, p));
+  for (const file of leftBehind()) fs.rmSync(file, { recursive: true });
+  for (const [name, content] of untracked) if (content) putBack(dir, name, content);
+  for (const folder of leftBehind("--directory")) removeEmptyFolders(folder);
+}
+
+/**
+ * Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. Before
+ * that the checkout goes back to the commit `tracked`, whatever a command changed or left there; null leaves it as it is. `untracked` is
+ * what `untrackedIn` found there before the first check, and stays as it was then.
+ */
+async function runStoredTest(test, { dir, tracked, untracked = new Map(), log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
+  if (tracked) backToCommit(dir, tracked, untracked);
+  try {
+    return await whilePlaced(dir, test, async () => {
+      const run = await runCheck(test.cmd, { cwd: dir, pathEnv, extraEnv, timeoutSec, log, ...STORED_REPORTS, identify: identify(stage) });
+      await haltIfStopping();
+      const { testLines, vitestReport } = run;
+      return judge(run, { text: logText(log), testLines, vitestReport, file: realPath(path.join(dir, test.file)) });
+    });
+  } catch (e) {
+    if (e instanceof NotPlaced) return { notPlaced: e.message };
+    throw e;
+  }
+}
+
+const judgedTest = (test) => ({ id: test.id, file: test.file, source: storedBytes(test).toString("utf8") });
+const recordAt = (commit, cmd, { exit, ...run }) => ({ commit, cmd, exit, ...recordOf(run) });
+
+/** The run on the reviewed commit, where the test has to fail: `failed_tests`, or `not_kept` with the reason; `passes` when it demonstrates nothing. */
+async function runOnReviewedCommit(test, commit, testGlobs, options) {
+  const judged = await runStoredTest(test, { ...options, tracked: commit, stage: "reviewer test" }, (run, evidence) => {
+    const { ok, reason } = reproVerdict(run, options.log, options.dir, test.cmd, testGlobs, judgedTest(test));
+    return { run: recordAt(commit, test.cmd, run), passes: run.exit === 0 && !run.timed_out, tail: outputTail(options.log), ...(ok ? failedOnReview(evidence) : { not_kept: reason }) };
+  });
+  return judged.notPlaced ? { not_kept: judged.notPlaced } : judged;
+}
+
+/**
+ * The row of a run of a stored test on `commit`, on a lane and at a merge: accepted only when every test that failed on the reviewed
+ * commit has passed. `check` names the row; `options` are those of the run, with `environment`, the receipt of the checkout. `tracked` is
+ * the commit of this checkout when `commit` names those of several repos, or null to run on files that are not committed yet. `untracked`, what `untrackedIn`
+ * found in the checkout before the first check, stays as it was then; without it, whatever git neither tracks nor ignores is removed.
+ */
+export async function storedTestRow(check, test, commit, { environment, stage = "reviewer test", tracked = commit, ...options }) {
+  const { dir, log } = options;
+  const own = { ...check, cmd: test.cmd, commit, check_kind: "static_assertion" };
+  const refuse = (row, reason) => ({ ...row, acceptance_valid: false, acceptance_reason: reason });
+  const row = await runStoredTest(test, { ...options, tracked, stage }, (run, evidence) => {
+    const { report, vitestReport, testLines, ...ran } = run;
+    const result = applyDelta(own, checkResult(own, recordedRow(ran), { revision: commit, cwd: dir, environment }));
+    const text = evidence.text.replace(ANSI_STRIP, "");
+    const blocked = reproCannotStart(run, text);
+    if (blocked) return refuse({ ...result, blocked, execution_status: "did_not_run" }, `not run: ${blocked}`);
+    if (run.exit !== 0 || run.timed_out) return result;
+    const nonRun = nonRunReason(text);
+    if (nonRun) return refuse({ ...result, non_run: nonRun }, `exits without running a test: ${nonRun}`);
+    const unproven = unprovenBody(run, { cmd: test.cmd, root: dir, test: judgedTest(test), phase: "fix" });
+    return refuseUnproven(result, unproven ?? whyNotFixed(evidence, test.failed_tests));
+  });
+  return row.notPlaced ? refuse({ ...own, exit: 1, timed_out: false, log: null, execution_status: "did_not_run" }, `not run: ${row.notPlaced}`) : row;
+}
+
+const stateOn = (row, log) => {
+  if (checkPassed(row)) return { state: "passes", exit: row.exit };
+  if (row.execution_status === "did_not_run" || row.exit === 0) return { state: "not credited", exit: row.exit, reason: row.acceptance_reason };
+  return { state: "fails", exit: row.exit, tail: outputTail(log) };
+};
+
+/**
+ * Before the executor: each proposed test runs on the commit that its reviewer examined, where it has to fail, and each kept one on the
+ * commit that the lane starts from. `treeAt(commit, use)` calls `use(tree)` with a checkout of that commit. `untracked` is what
+ * `untrackedIn` found in the lane's worktree before the first check.
+ */
+async function startStoredTests({ tests, wt, untracked, outDir, baseSha, judge, testGlobs, treeAt, holdsAMerge, optionsFor }) {
+  const kept = [];
+  const outcomes = [];
+  const rejected = [];
+  const reviews = new Map();
+  const proposed = tests.filter(({ status }) => status === "proposed");
+  const isFree = new Set(takingTheirPath(wt, baseSha, proposed));
+  const logOf = (test, at) => path.join(outDir, `repro-${test.id}${at}.log`);
+  for (const commit of new Set([...isFree].map(({ reviewed_sha }) => reviewed_sha))) {
+    await treeAt(commit, async (tree) => {
+      for (const test of [...isFree].filter(({ reviewed_sha }) => reviewed_sha === commit)) {
+        await tree.ready();
+        reviews.set(test, await runOnReviewedCommit(test, commit, testGlobs, { ...optionsFor(commit), dir: tree.dir, untracked: tree.untracked ?? untrackedIn(tree.dir), log: logOf(test, "") }));
+      }
+    });
+  }
+  for (const test of tests) {
+    const { id, file, cmd, behaviour, reviewed_sha, content_sha256, status } = test;
+    if (status === "rejected") {
+      if (!test.refuted) rejected.push({ id, behaviour, reason: test.reject_reason });
+      continue;
+    }
+    const outcome = { id, file, cmd, behaviour, reviewed_sha, content_sha256, was: status, base_sha: baseSha };
+    outcomes.push(outcome);
+    const review = status === "proposed" ? reviews.get(test) ?? { not_kept: `${file} already exists on ${baseSha.slice(0, 10)}: a reproduction must be a new file` } : null;
+    if (review?.run) Object.assign(outcome, { start_run: review.run, reviewed_run: review.run });
+    if (review?.not_kept) {
+      Object.assign(outcome, { outcome: "rejected", reason: review.not_kept, ...(review.passes && { refuted: true }) });
+      if (!review.passes) rejected.push({ id, behaviour, reason: review.not_kept });
+      continue;
+    }
+    const own = { ...test, ...(review && { failed_tests: review.failed_tests, tail: review.tail }) };
+    Object.assign(outcome, { outcome: review ? "verified" : "carried", ...(review && { failed_tests: review.failed_tests, same_commit: true, base_sha: reviewed_sha, exit: review.run.exit }) });
+    if (judge === "container") own.now = { state: "container" };
+    else if (holdsAMerge) own.now = { state: "not run", reason: "the worktree holds a merge that is not finished" };
+    else if (review && reviewed_sha === baseSha) own.now = { state: "fails", exit: review.run.exit, tail: review.tail };
+    else {
+      const log = logOf(test, "-base");
+      const row = await storedTestRow({ ac: `repro ${id}`, repro: id }, own, baseSha, { ...optionsFor(baseSha), dir: wt, untracked, log });
+      own.now = stateOn(row, log);
+      own.base_run = { ...recordAt(baseSha, cmd, row), passed: checkPassed(row) };
+      outcome.base_run = own.base_run;
+    }
+    outcome.now = own.now.state;
+    kept.push(own);
+  }
+  return { kept, outcomes, rejected };
+}
+
+/** The stored tests in the executor's prompt: where each can be read, and the one command that runs it in the lane's worktree. */
+function storedTestSection({ kept, rejected }, baseSha) {
+  const lines = [];
+  if (kept.length) {
+    lines.push("", "## Stored tests of a reviewer (the harness runs each after you finish, and each must pass)",
+      "Each shows a defect: fix the code, not the test. The files are not in your worktree, and no commit may hold them. The harness puts one in place only to run it, and git refuses a commit with a file at its path. That path is taken: whatever you leave there is removed, so a test you want to keep needs another path. A test passes only when every case of it that failed on the commit the reviewer examined has passed.");
+    for (const { name, behaviour, content_file, file, reviewed_sha, now, tracker } of kept) {
+      const here = baseSha.slice(0, 10);
+      const states = {
+        fails: `fails (exit ${now.exit})`,
+        passes: "passes already, and has to keep passing",
+        container: "the tracker runs it in the approved environment's container after you finish; this machine may lack what it needs",
+      };
+      lines.push("", `- ${name}: ${behaviour}`,
+        `  stored file, to read: \`${content_file}\``,
+        `  its path while it runs: \`${file}\``,
+        `  run it here: \`node ${quoted(TEMPORARY_RUN)} ${quoted(tracker)} ${name} --here\` (puts it in place, runs it and takes it out again)`,
+        `  it failed on ${String(reviewed_sha).slice(0, 10)}, the commit the reviewer examined`,
+        `  on ${here}, where you start: ${states[now.state] ?? `${now.state} (${now.reason})`}`);
+      if (now.tail) lines.push("  output:", "```", now.tail, "```");
+    }
+  }
+  return `${lines.join("\n")}${lines.length ? "\n" : ""}${reproSection({ kept: [], rejected }, baseSha)}`;
+}
+
+/**
+ * Moves the lane's branch back to `start`, because a commit since then holds a stored test: only an executor that switched the git hooks
+ * off can make one. The worktree of a conflict lane is removed, so that its merge starts again.
+ */
+function moveBranchBack({ repo, wt, branch, start, conflictBranch }) {
+  if (conflictBranch && fs.existsSync(wt)) fs.rmSync(wt, { recursive: true });
+  git(repo, ["update-ref", `refs/heads/${branch}`, start]);
+  if (fs.existsSync(wt)) git(wt, ["reset", "--hard"]);
+}
+
 // ---- lane iteration
 
+/** In the output folder of a try: per stored test the names that failed on the reviewed commit, which the tracker has only after the first try. */
+export const FAILED_ON_REVIEW = "failed-on-review.json";
+const TEMPORARY_RUN = fileURLToPath(new URL("temporary-run.mjs", import.meta.url));
 const TWIN_PIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function readTwinsFile(file) {
   if (!file) return null;
@@ -1317,7 +1680,7 @@ function readMutationFile(file) {
   const j = readJson(path.resolve(file), "mutation file");
   if (typeof j?.base !== "string" || !j.base || !["string", "undefined"].includes(typeof j.claims_file) || !Array.isArray(j.confirmed ?? []))
     throw new InfraError(`mutation file ${file}: want {"base", "claims_file", "confirmed": []}`);
-  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [] };
+  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [], testLifecycle: j.test_lifecycle === true };
 }
 
 function readSetup(file) {
@@ -1677,29 +2040,89 @@ async function laneIter(flags, outDir, partial) {
   };
   const checkEnv = { ...qaEnv, PYTHONDONTWRITEBYTECODE: "1" };
   const childPidfile = path.join(outDir, "child.pid");
-  const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
 
-  // a writer orphaned by a killed earlier run must not keep editing the worktree we are about to reset
+  // a writer orphaned by a killed earlier run must not keep editing the worktree we are about to reset, nor commit while its hooks are staged anew
   await stopRecorded(childPidfile);
   fs.rmSync(childPidfile, { force: true });
   fs.rmSync(tagFileFor(childPidfile), { force: true });
+  const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
+
+  const testLifecycle = flags["test-lifecycle"] === "1";
+  const reproList = readRepros(abs("repros-file"));
+  const judge = reproJudge(abs("repros-file"));
+  const storedTests = testLifecycle ? reproList.filter(({ status }) => status !== "rejected") : [];
+  if (storedTests.length && branchExists(repo, branch) && commitWithTest(repo, flags["try-base"], branch, storedTests))
+    moveBranchBack({ repo, wt, branch, start: flags["try-base"], conflictBranch });
 
   const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch });
+  takeOut(wt, storedTests);
   const base_sha = (partial.base_sha = headSha(wt));
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
+  const identify = (stage) => (testLifecycle ? launchIdentity(stage, setup) : undefined);
+  const runRow = async (stage, c, options) =>
+    recordedRow(await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec: checkTimeout, ...options, identify: identify(stage) }));
+  const runSetupCmd = async (cmd, log) =>
+    ({ cmd, ...setupRow(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log }), testLifecycle) });
+  const factsAt = (revision) => {
+    const { test_change, ...facts } = diffFacts(wt, diffBase, revision, checks, testGlobs);
+    return { ...facts, ...(testLifecycle && { test_change }) };
+  };
+
+  const runLaneCheck = async (check, { extraEnv, log }) => {
+    if (check.behavior !== "extends" || !twinRunner(check.cmd)) return { run: await runRow("lane", check, { extraEnv, log }) };
+    const { runWithReport } = await import("./twin-run.mjs");
+    const kind = path.basename(log, ".log");
+    for (const left of [`${kind}-node-report`, `${kind}.xml`]) fs.rmSync(path.join(outDir, left), { recursive: true, force: true });
+    const { tests, fileFailures, ...run } = await runWithReport(check, { cwd: wt, logs: outDir, kind, pathEnv, extraEnv, timeoutSec: checkTimeout, identify: identify("lane") });
+    return { run: recordedRow(run), tests };
+  };
+  /** The tests that the report of `check` names on `base`, kept beside the lane's tries. Null when that run says nothing about them. */
+  const testsOnBase = async (check, base, row) => {
+    const kept = path.join(path.dirname(outDir), `tests-on-base-${sha256(JSON.stringify([base, check.cmd]))}.json`);
+    if (fs.existsSync(kept)) return readJson(kept, "tests on the base");
+    const { runWithReport, withThrowawayWorktree } = await import("./twin-run.mjs");
+    const runDir = fs.mkdtempSync(path.join(outDir, "base-run-"));
+    const extraEnv = { ...changedEnv(base, "changed-files-base-run.txt"), SPEC_RALPH_QA_DIR: runDir };
+    const treeOptions = { repo, worktree: wt, suffix: "base", holds: "code of the base", headSha: base, setup, secretFiles, pathEnv, extraEnv, setupTimeoutSec: setupTimeout, runDir, onStep: () => {} };
+    try {
+      const run = await withThrowawayWorktree(treeOptions, async (tree) => {
+        await tree.ready();
+        return runWithReport(check, { cwd: tree.dir, logs: runDir, kind: "check", pathEnv, extraEnv, timeoutSec: checkTimeout, identify: identify("base") });
+      });
+      row.base_run = { cmd: check.cmd, ...recordOf(run) };
+      const tests = run.fileFailures ? null : run.tests;
+      if (tests) fs.writeFileSync(kept, JSON.stringify(tests));
+      return tests;
+    } catch (e) {
+      process.stderr.write(`no report of ${check.cmd} on the base ${base}: ${e.message}\n`);
+      return null;
+    }
+  };
+  const judgeExtension = async (check, row, after, to) => {
+    if (row.behavior !== "extends" || !checkPassed(row)) return;
+    const from = resolveDiffBase(wt, flags["diff-base"] || base_sha, to);
+    const files = namedTestsAt(wt, check.cmd, testGlobs, from);
+    const changed = changedPathList(wt, from, to).filter((file) => files.includes(file))
+      .map((file) => [...[from, to].map((revision) => git(wt, ["show", `${revision}:${file}`], null).out), file]);
+    if (changed.some((texts) => declaresACase(...texts) || hasNewAssertion(...texts))) return;
+    const withNewCode = changed.filter((texts) => changesCode(...texts));
+    const before = after && withNewCode.length ? await testsOnBase(check, from, row) : null;
+    if (withNewCode.some(([, , file]) => addsACase(before, after, file))) return;
+    Object.assign(row, { acceptance_valid: false, acceptance_reason: `the check extends ${files.join(", ")}, and this step added or changed no test in it` });
+  };
   const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
     const { runTwins } = await import("./twin-run.mjs");
-    return { twins: await runTwins({ ...runOptions, ...twinPlan }) };
+    return { twins: await runTwins({ ...runOptions, ...twinPlan, testLifecycle }) };
   };
   const mutationResult = async (allNoticed, runOptions) => {
     if (!mutationPlan || !allNoticed) return {};
     const { readClaims, runMutations } = await import("./mutation-run.mjs");
     const { claimsFile, ...plan } = mutationPlan;
     const { claims, problem } = readClaims(claimsFile);
-    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch) });
+    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch), startedFrom: base });
     return { mutation: { ...mutation, ...(problem && { claims_problem: problem }) } };
   };
   const wrongCodeRows = async (allPassed, revision, extraEnv) => {
@@ -1719,7 +2142,7 @@ async function laneIter(flags, outDir, partial) {
     const setupRows = (partial.setup = []);
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup-${k + 1}.log`);
-      setupRows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      setupRows.push(await runSetupCmd(cmd, log));
     }
     if (setupRows.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; checks were not run");
     const environment = environmentReceipt(wt, pathEnv, setup);
@@ -1727,7 +2150,7 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `check-${k + 1}.log`);
-      const checkRun = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log });
+      const { run: checkRun, tests } = await runLaneCheck(c, { extraEnv: headCheckEnv, log });
       const row = applyDelta(c, checkResult(c, checkRun, { revision: base_sha, cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
       const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
       if (missing.length) {
@@ -1740,6 +2163,7 @@ async function laneIter(flags, outDir, partial) {
         row.acceptance_valid = false;
         row.acceptance_reason = "agreed passing observation absent";
       }
+      await judgeExtension(c, row, tests, base_sha);
       rows.push(row);
     }
     const all_passed = rows.every(checkPassed);
@@ -1755,7 +2179,7 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup${phase}-${k + 1}.log`);
-      rows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      rows.push(await runSetupCmd(cmd, log));
     }
     return rows;
   };
@@ -1793,6 +2217,7 @@ async function laneIter(flags, outDir, partial) {
   }
 
   if (setupFailed(setupResults)) throw new InfraError("environment setup failed; baseline and executor were not run");
+  const untrackedAtStart = storedTests.length ? untrackedIn(wt) : new Map();
   const environment = conflict ? null : environmentReceipt(wt, pathEnv, setup);
   const baseCheckEnv = changedEnv(base_sha, "changed-files-base.txt");
   const reviewRule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
@@ -1802,7 +2227,7 @@ async function laneIter(flags, outDir, partial) {
     if (!check) throw new InfraError("agreed review check is absent from the assignment");
     if (reviewRule.failed_before !== true) {
       const log = path.join(outDir, "agreed-baseline.log");
-      const checkRun = await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+      const checkRun = await runRow("base", check, { extraEnv: baseCheckEnv, log });
       const row = checkResult(check, checkRun, { revision: headSha(wt), cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end });
       partial.review_baseline = { cmd: check.cmd, ...row };
       if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
@@ -1817,10 +2242,11 @@ async function laneIter(flags, outDir, partial) {
     base_checks = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
-      const r = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, log });
+      const r = await runRow("base", c, { extraEnv: baseCheckEnv, log });
       const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment, oracle_start: r.oracle_start, oracle_end: r.oracle_end })), failure_evidence: failureEvidence(log), setup_succeeded: true };
+      if (row.behavior === "extends") row.extends_files = namedTestsAt(wt, c.cmd, testGlobs, base_sha);
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
-      const missing = newCheckMissingTests(wt, c, row, testGlobs);
+      const missing = row.extends_files ? [] : newCheckMissingTests(wt, c, row, testGlobs);
       if (missing.length) {
         row.vacuous = `${missing.length} named test file(s) absent at base, so the runner skipped them: ${missing.join(", ")}`;
         row.missing_tests = missing;
@@ -1828,7 +2254,7 @@ async function laneIter(flags, outDir, partial) {
       base_checks.push(row);
     }
     partial.base_checks = base_checks;
-    prompt += baselineSection(base_checks);
+    prompt += baselineSection(base_checks, testLifecycle);
   }
   // Reproductions of earlier reviews: verified on this commit (proposed ones), put back (verified ones) and shown to the
   // executor, before it runs. After the baseline, so that measures the code without them.
@@ -1836,15 +2262,30 @@ async function laneIter(flags, outDir, partial) {
   const placeList = readPlaceFile(abs("place-file"));
   if (placeList.length) {
     partial.placed = placeModelFiles(placeList, wt);
+    for (const { dest, outcome } of partial.placed) {
+      const name = Buffer.from(dest).toString("latin1");
+      untrackedAtStart.set(name, outcome === "placed" ? contentOf(fileIn(wt, name)) : untrackedAtStart.get(name));
+    }
     prompt += placedSection(partial.placed);
   }
-  const reproList = readRepros(abs("repros-file"));
-  const judge = reproJudge(abs("repros-file"));
-  const repro = reproList.length
-    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge })
-    : null;
+  const storedOptions = (extraEnv) => ({ environment: environmentReceipt(wt, pathEnv, setup), pathEnv, extraEnv, timeoutSec: checkTimeout, identify });
+  const holdsAMerge = mergeInProgress(wt);
+  const treeAt = async (commit, use) => {
+    if (commit === base_sha && !holdsAMerge) return use({ dir: wt, untracked: untrackedAtStart, ready: () => {} });
+    const { withThrowawayWorktree } = await import("./twin-run.mjs");
+    const runDir = fs.mkdtempSync(path.join(outDir, "reviewed-run-"));
+    return withThrowawayWorktree({ repo, worktree: wt, suffix: "reviewed", holds: "commit a reviewer examined", headSha: commit, setup, secretFiles, pathEnv, extraEnv: checkEnv, setupTimeoutSec: setupTimeout, runDir, onStep: () => {} }, use);
+  };
+  const startTests = () => (testLifecycle
+    ? startStoredTests({ tests: reproList, wt, untracked: untrackedAtStart, outDir, baseSha: base_sha, judge, testGlobs, treeAt, holdsAMerge,
+      optionsFor: (commit) => storedOptions(changedEnv(commit, `changed-files-${commit}.txt`)) })
+    : startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify }));
+  const repro = reproList.length ? await startTests() : null;
   if (repro) partial.repros = repro.outcomes;
-  const reproText = repro ? reproSection(repro, base_sha) : "";
+  const reproText = !repro ? "" : testLifecycle ? storedTestSection(repro, base_sha) : reproSection(repro, base_sha);
+  const keptTests = testLifecycle ? takingTheirPath(wt, base_sha, repro?.kept ?? []) : [];
+  refuseCommitsWith(laneHooks, { worktree: wt, from: base_sha, tests: keptTests });
+  if (keptTests.length) writeJsonAtomic(path.join(outDir, FAILED_ON_REVIEW), Object.fromEntries(keptTests.map(({ id, failed_tests }) => [id, failed_tests ?? null])));
   prompt += reproText;
   const counterexamples = readCounterexamples(abs("counterexamples-file"));
   if (counterexamples.length) partial.counterexamples_restored = restoreCounterexamples(counterexamples, wt);
@@ -1902,6 +2343,18 @@ async function laneIter(flags, outDir, partial) {
     executor_exit: run.exit,
     executor_timed_out: executorTimedOut,
   };
+  const held = commitWithTest(repo, base_sha, branch, keptTests);
+  if (held) {
+    const facts = factsAt(base_sha);
+    moveBranchBack({ repo, wt, branch, start: base_sha, conflictBranch });
+    const reason = `commit ${held.commit} held ${held.test.file}, the path of the stored test ${held.test.name}, and no commit may hold it. The branch was moved back to ${base_sha}, where this try started, so what the try wrote is lost`;
+    return {
+      ...executorFields, base_sha, head_sha: base_sha, setup: setupResults, repros: repro.outcomes,
+      checks: [{ ac: "stored test", cmd: "git commit", exit: 1, timed_out: false, log: null, acceptance_valid: false, acceptance_reason: reason }], all_passed: false,
+      ...facts, qa_dir: qaDir ?? null,
+    };
+  }
+  for (const { id } of takeOut(wt, keptTests)) repro.outcomes.find((outcome) => outcome.id === id).lane_wrote = true;
   if (conflict) {
     // checked before commitWork: its `git add -A` and commit would conclude the merge with the markers in it
     const post = conflictState(wt, scanBase);
@@ -1912,7 +2365,7 @@ async function laneIter(flags, outDir, partial) {
       const head_sha = headSha(wt);
       return {
         ...executorFields, committed: false, base_sha, head_sha, setup: [], conflict, checks: [], all_passed: false,
-        ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+        ...factsAt(head_sha), qa_dir: qaDir ?? null,
       };
     }
     // resolved: the setup runs now, on the tree the checks will use (unmerged entries are staged by commitWork)
@@ -1923,6 +2376,7 @@ async function laneIter(flags, outDir, partial) {
     }
   }
 
+  takeOut(wt, keptTests);
   const committed = commitWork(wt, branch, iter, secretFiles);
   const head_sha = headSha(wt);
   if (conflict && setupFailed(setupResults)) {
@@ -1931,15 +2385,16 @@ async function laneIter(flags, outDir, partial) {
     conflict.failure = `environment setup failed after the conflict was resolved: \`${bad.cmd}\` ${bad.timed_out ? "timed out" : `exited ${bad.exit}`} (log ${bad.log}); checks were not run`;
     return {
       ...executorFields, committed, base_sha, head_sha, setup: setupResults, conflict, checks: [], all_passed: false,
-      ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+      ...factsAt(head_sha), qa_dir: qaDir ?? null,
     };
   }
-  const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);
+  const untracked = storedTests.length ? untrackedIn(wt) : new Map();
+  const facts = factsAt(head_sha);
   const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const checkRun = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, log });
+    const { run: checkRun, tests } = await runLaneCheck(c, { extraEnv: headCheckEnv, log });
     const row = applyDelta(c, checkResult(c, checkRun, { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup), oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
     // (a check that passes without running a test already carries non_run from checkResult: the server does not take it as a pass)
     // a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
@@ -1953,10 +2408,19 @@ async function laneIter(flags, outDir, partial) {
       row.acceptance_valid = false;
       row.acceptance_reason = "agreed passing observation absent";
     }
+    await judgeExtension(c, row, tests, head_sha);
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
-  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge }));
+  if (testLifecycle && judge === "host") {
+    for (const test of repro?.kept ?? []) {
+      const { lane_wrote } = repro.outcomes.find(({ id }) => id === test.id);
+      const row = await storedTestRow({ ac: `repro ${test.id}`, repro: test.id, ...(test.base_run && { base_run: test.base_run }) }, test, head_sha,
+        { ...storedOptions(headCheckEnv), dir: wt, untracked, log: path.join(outDir, `repro-check-${test.id}.log`) });
+      results.push({ ...row, ...(lane_wrote && { note: `the lane had written a file at ${test.file}; it was removed, and the stored test ran` }) });
+    }
+  }
+  if (!testLifecycle && repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge, identify }));
   const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
   // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
   // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk

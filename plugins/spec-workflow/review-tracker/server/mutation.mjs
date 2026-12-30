@@ -39,14 +39,19 @@ const ofChange = (list, row) => list.filter((entry) => isSameChange(entry, chang
 const isConfirmed = (row, confirmed) => ofChange(confirmed, row).length > 0;
 const judgedCount = (rows) => rows.filter(({ outcome }) => JUDGED.has(outcome)).length;
 
-function reasonedClaims(file) {
+function claimsIn(file) {
   try {
     const { claims } = JSON.parse(fs.readFileSync(file, "utf8"));
-    return claims.filter((claim) => isText(claim?.reason));
+    return claims.filter(Boolean);
   } catch {
     return [];
   }
 }
+
+const isAbout = (claim, { file, id }) => claim?.file === file && claim.change === id;
+
+/** The existing test that the claims name for the row's change, `{command, test}` as written; the last one counts. */
+export const namedTestFor = (claims, row) => claims.findLast((claim) => isAbout(claim, row) && claim.caught_by)?.caught_by ?? null;
 
 function lineAround(line, column) {
   if (line.length <= LINE_CUT) return line;
@@ -54,9 +59,10 @@ function lineAround(line, column) {
   return line.slice(from, from + LINE_CUT);
 }
 
-const keptRow = ({ id, kind, file, line, column = 1, original, replacement, before = "", after = "", outcome, reason, file_sha256, claim, runs }) => ({
+const keptRow = ({ id, kind, file, line, column = 1, original, replacement, before = "", after = "", outcome, reason, file_sha256, claim, caught_by, caught_by_logs, runs }) => ({
   id, kind, file, line, column, original, replacement, before: lineAround(before, column), after: lineAround(after, column), outcome, reason, file_sha256,
   ...(claim ? { claim } : {}),
+  ...(caught_by ? { caught_by, caught_by_logs } : {}),
   cmds: [...new Set((runs ?? []).map(({ cmd }) => cmd))],
 });
 
@@ -126,7 +132,7 @@ export function mutationFailures(judged, cmd) {
   if (!judged.ran) return [];
   return [
     ...judged.rows.filter(isOpen).map((row) =>
-      entry(`no test noticed a change of ${row.file}:${row.line} (${row.id}): ${change(row)}${row.claim ? "; its claim has no reason" : ""}`, row.cmds)),
+      entry(`no test noticed a change of ${row.file}:${row.line} (${row.id}): ${change(row)}${row.claim ? "; its claim has no reason" : ""}${row.caught_by ? `; ${row.reason}` : ""}`, row.cmds)),
     ...[judged.claims_refused, ...judged.limits].filter(Boolean).map((reason) => entry(reason)),
   ];
 }
@@ -138,23 +144,36 @@ function lastIteration({ lanes, lane }) {
   return recorded.at(-1) ?? null;
 }
 
+const unconfirmedSurvivors = ({ before }, confirmed) => (before.mutation?.rows ?? []).filter((row) => isSurvivor(row) && !isConfirmed(row, confirmed));
+
 const survivorsToClaim = ({ before, isOwn }, confirmed) =>
   (before.mutation?.rows ?? []).filter((row) => (isOwn ? isOpen(row) : isSurvivor(row)) && !isConfirmed(row, confirmed));
+
+const ranWithTestLifecycle = ({ before }) => Array.isArray(before.runs);
+
+function hasNewNamedTest(row, claims, { isOwn }) {
+  const { command, test } = namedTestFor(claims, row) ?? {};
+  if (!isText(command) || !isText(test)) return false;
+  return !isOwn || row.caught_by?.command !== command || row.caught_by.test !== test;
+}
 
 const failedOnMutationAlone = ({ failing }) => failing.length > 0 && failing.every(({ ac }) => ac === ENTRY);
 
 /**
  * Whether an iteration without a commit is judged by its claims: the task's iteration before it failed on mutation alone, and the
- * lane's claims file now gives a reason for a survivor that had none there then. The file lies outside git, so writing it makes
- * no commit. Another lane's claims are not in this lane's file.
+ * lane's claims file now gives a reason for a survivor that had none there then, or, with the test lifecycle on, names another
+ * test for one that is not confirmed as equivalent. A reason does not count beside a named test for the
+ * same change. The file lies outside git, so writing it makes no commit. Another lane's claims are not in this lane's file.
  * @param {{lanes: object[], lane: object, dir: string, confirmed?: object[]}} o `dir`: the lane's mutation folder; `confirmed`: the
  *   task's confirmed claims
  */
 export function claimWasAdded({ lanes, lane, dir, confirmed = [] }) {
   const last = lastIteration({ lanes, lane });
   if (!last || !failedOnMutationAlone(last.before)) return false;
-  const claims = reasonedClaims(claimsPath(dir));
-  return survivorsToClaim(last, confirmed).some(({ file, id }) => claims.some((claim) => claim.file === file && claim.change === id));
+  const claims = claimsIn(claimsPath(dir));
+  const isReasoned = (row) => claims.some((claim) => isAbout(claim, row) && isText(claim.reason)) && !(ranWithTestLifecycle(last) && namedTestFor(claims, row));
+  return survivorsToClaim(last, confirmed).some(isReasoned)
+    || (ranWithTestLifecycle(last) && unconfirmedSurvivors(last, confirmed).some((row) => hasNewNamedTest(row, claims, last)));
 }
 
 function fenced(label, text) {
@@ -331,10 +350,11 @@ const survivorLines = (row, i, last, claims) => [
   `${i + 1}. ${row.file}:${row.line}, change \`${row.id}\`: ${onOneLine(change(row))}`,
   ...bothLines(row),
   `   - Checks that passed with it: ${row.cmds.map((cmd) => `\`${cmd}\``).join(", ")}`,
+  ...(row.caught_by ? [`   - Still to do: ${onOneLine(row.reason)}`] : []),
   ...claimRemark(row, last, claims),
 ];
 
-function survivorsSection(last, dir, claims) {
+function survivorsSection(last, dir, claims, testLifecycle) {
   const { before } = last;
   const { rows, claims_refused, claims_problem } = before.mutation;
   const survivors = rows.filter(isSurvivor);
@@ -342,7 +362,10 @@ function survivorsSection(last, dir, claims) {
   const judged = judgedCount(rows);
   const toClaim = survivorsToClaim(last, claims.confirmed);
   const [shown] = toClaim.length ? toClaim : survivors;
-  const example = { claims: [{ file: shown.file, change: shown.id, reason: "<why no input can tell the two apart>" }] };
+  const shownChange = { file: shown.file, change: shown.id };
+  const example = { claims: [{ ...shownChange, reason: "<why no input can tell the two apart>" }] };
+  const namedExample = { claims: [{ ...shownChange, caught_by: { command: "<a command that names one test file>", test: "<the test's title>" } }] };
+  const mayAnswer = testLifecycle ? unconfirmedSurvivors(last, claims.confirmed) : toClaim;
   return [
     "",
     "## Changes no test noticed",
@@ -350,17 +373,22 @@ function survivorsSection(last, dir, claims) {
     ...survivors.flatMap((row, i) => survivorLines(row, i, last, claims)),
     "For each one, except where it says that there is nothing to do, do one of these:",
     "- Add or strengthen a test so that it fails with this change.",
+    ...(testLifecycle ? [
+      `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(dir)}\`. The command is one call of the test runner from the repo root (\`cd <folder> && <command>\` is fine). It names one test file, which was there when this lane started and which this lane has not changed, and nothing else beside options written as \`--option=value\`. The title is the whole title as the runner reports it, or the suites and the title joined by \` > \`. The harness runs the command without the change, with it and without it again: that test must pass, fail by an assertion and pass again. Another error is no catch, and neither is a run that also has tests of another file. Leave the entries for other changes in the file. A named test counts before a reason for the same change, so take its entry out when you claim that change instead.`,
+    ] : []),
     `- Or, when no input can tell the two apart, claim it with the reason in \`${claimsPath(dir)}\`. The file lies outside the worktree, and you may write it.`,
     "Never change the production code only to remove the place.",
     "The format of the claims file, with one example (`file` and `change` as they stand above; a claim without a reason does not count):",
     "```json",
     JSON.stringify(example),
     "```",
+    ...(testLifecycle ? ["The same with a named test in place of the reason:", "```json", JSON.stringify(namedExample), "```"] : []),
     `At most 20 percent of the judged changes may be claimed: ${claimLimit(judged)} of the ${judged} judged in ${iterationName(last)}. With more than that every claim is refused. A reviewer of another model family judges each claim.`,
+    ...(testLifecycle ? ["A named test is no claim: it does not count toward this limit, and no reviewer has to confirm it."] : []),
     ...(claims_refused ? [`In ${iterationName(last)} ${claims_refused}.`] : []),
     ...(claims_problem ? [`In ${iterationName(last)} no claim was read: ${onOneLine(claims_problem)}.`] : []),
-    failedOnMutationAlone(before) && toClaim.length
-      ? "An iteration that only adds a claim with a reason for one of these changes that has none in the claims file yet needs no commit."
+    failedOnMutationAlone(before) && mayAnswer.length
+      ? `An iteration that only adds a claim with a reason for one of these changes that has none in the claims file yet${testLifecycle ? ", or names another test for one," : ""} needs no commit.`
       : "This iteration needs a commit, also when you add claims.",
   ];
 }
@@ -383,13 +411,13 @@ function limitsSection(last) {
 /**
  * The prompt lines about the changes of the task's last iteration: every survivor, claimed or not, and what else failed it.
  * @param {{lanes: object[], lane: object, dir: string, confirmed?: object[]}} o `dir`: the lane's mutation folder; `confirmed`: the
- *   task's confirmed claims
+ *   task's confirmed claims; `testLifecycle`: whether an existing test may be named as the answer
  */
-export function mutationSections({ lanes, lane, dir, confirmed = [] }) {
+export function mutationSections({ lanes, lane, dir, confirmed = [], testLifecycle = false }) {
   const last = lastIteration({ lanes, lane });
   if (!last?.before.mutation) return [];
   const answers = lanes.filter(({ task_id }) => task_id === lane.task_id).flatMap(({ history }) => (history ?? []).flatMap(({ claim_answers }) => claim_answers ?? []));
-  return [...(last.before.mutation.ran ? survivorsSection(last, dir, { confirmed, answers }) : []), ...limitsSection(last)];
+  return [...(last.before.mutation.ran ? survivorsSection(last, dir, { confirmed, answers }, testLifecycle) : []), ...limitsSection(last)];
 }
 
 const shortSha = (sha) => String(sha).slice(0, 12);

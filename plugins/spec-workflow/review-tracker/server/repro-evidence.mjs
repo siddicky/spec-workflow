@@ -37,9 +37,13 @@ const TAP_OUTPUT = `export default async function* (source) {
   yield* tap(marked(source));
 }
 `;
+/** Whether an error of this name is a failed assertion. The Node reporter runs this function from its source text too. */
+export function isAssertion(name) {
+  return /(?:^|[.\\])(?:AssertionError|AssertionFailedError|ExpectationFailedException)$/.test(name);
+}
 /**
  * Whether the failure of a test says that code did not load (a syntax error, a missing import), so no assertion judged a value.
- * Both report readers decide it here. The Node reporter runs this function from its source text, so it may use nothing outside itself.
+ * Both report readers decide it here. The Node reporter runs this function from its source text, so it may use nothing outside itself but `isAssertion`.
  * An assertion's own message is not searched for load phrases; an error it quotes on a line of its own is.
  * @param {{type?: string, code?: string, message?: string, text?: string}} failure `text`: what the runner printed for the failure
  */
@@ -56,7 +60,6 @@ export function isLoadFailure({ type = "", code = "", message = "", text = "" })
     "error loading dynamically imported module", "Importing a module script failed", "does not provide an export named", "is not exported by [\"']",
     "Unknown file extension", "is not defined by \"exports\"", "Missing \"[^\"]*\" specifier in", "No module named\\b", "cannot import name\\b",
     "(?:Class|Interface|Trait|Enum) \"[^\"]*\" not found", "Failed opening required", "syntax error, unexpected"].join("|"));
-  const isAssertion = (name) => /(?:^|[.\\])(?:AssertionError|AssertionFailedError|ExpectationFailedException)$/.test(name);
   const errorHead = /^(?:E\s+|Caused by: )?([\w.\\$]*(?:Error|Exception))(?: \[(\w+)\])?(?::|\s*$)/;
   if (loadType.test(type) || loadCodes.has(code)) return true;
   let asserting = isAssertion(type) || /^assert\s/.test(message);
@@ -71,6 +74,7 @@ export function isLoadFailure({ type = "", code = "", message = "", text = "" })
   return false;
 }
 const testLinesOutput = (timeoutsFail) => `import path from "node:path";
+${isAssertion}
 ${isLoadFailure}
 function isLoadError(thrown) {
   const errors = new Set([thrown]);
@@ -119,7 +123,7 @@ export default async function* (source) {
     if (event.type === "test:start") { started.splice(nesting, Infinity, place); continue; }
     if (details?.type === "file") { if (event.type === "test:fail") fileFailures++; yield closeGroup(); continue; }
     const suites = JSON.stringify(started[nesting]) === JSON.stringify(place) ? started.slice(0, nesting) : null;
-    group.push({ ...place, entry_file: entryFile, suites, result: details?.type === "suite" ? "suite" : resultOf(event) });
+    group.push({ ...place, entry_file: entryFile, suites, result: details?.type === "suite" ? "suite" : resultOf(event), assertion: isAssertion(String(details?.error?.cause?.name)) });
   }
   yield closeGroup() + JSON.stringify({ end: true, file_failures: fileFailures, main_file: mainFile, test_files: [...testFiles] }) + "\\n";
 }
@@ -174,15 +178,21 @@ export function reporterBlock(own, inherited, cmd) {
 // value to append to `inherited`, `own` only the preload and this report's reporter pair. With `testLines` the report is one
 // JSON line per test instead of TAP, and a closing line (read it with readTestLines). With `timeoutsFail` too, a test that Node
 // ended at the test's own time limit is written as `failed` instead of `error`; one cancelled with its parent stays an `error`.
-export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = false, timeoutsFail = false } = {}) {
-  const report = join(dir, testLines ? "tests.jsonl" : "report.tap");
-  const reporter = join(dir, "reporter.mjs");
+// With `named` the run writes both: the TAP to `report` and the lines to `lines`.
+export function nodeReportFlags(dir, cmd, url, join, inherited, { testLines = false, timeoutsFail = false, named = false } = {}) {
+  const tapReport = join(dir, "report.tap");
+  const lines = join(dir, "tests.jsonl");
   const preload = join(dir, "preload.mjs");
   const q = (v) => JSON.stringify(v); // NODE_OPTIONS reads a double-quoted value as one argument
-  const own = [`--import ${q(url(preload))}`, `--test-reporter=${q(url(reporter))}`, `--test-reporter-destination=${q(report)}`];
+  const reporters = [
+    ...(testLines ? [] : [{ file: join(dir, "reporter.mjs"), lock: join(dir, "owner"), output: TAP_OUTPUT, report: tapReport }]),
+    ...(testLines || named ? [{ file: join(dir, "lines-reporter.mjs"), lock: join(dir, "lines-owner"), output: testLinesOutput(timeoutsFail), report: lines }] : []),
+  ];
+  const own = [`--import ${q(url(preload))}`,
+    ...reporters.flatMap(({ file, report }) => [`--test-reporter=${q(url(file))}`, `--test-reporter-destination=${q(report)}`])];
   const flags = reporterBlock(own, reporterFlags(inherited), reporterFlags(cmd));
-  return { report, own, flags: flags.join(" "), files: [
-    { path: reporter, source: NODE_REPORTER_SOURCE(join(dir, "owner"), testLines ? testLinesOutput(timeoutsFail) : TAP_OUTPUT) },
+  return { report: testLines ? lines : tapReport, lines, own, flags: flags.join(" "), files: [
+    ...reporters.map(({ file, lock, output }) => ({ path: file, source: NODE_REPORTER_SOURCE(lock, output) })),
     { path: preload, source: NODE_PRELOAD_SOURCE },
   ] };
 }
@@ -206,10 +216,11 @@ const isLocated = ({ file, line, column }) => Boolean(file && line && column);
  * in, because the suites are unknown or one of them occurs more than once. `unknown_entry`: it does not say which test file ran the
  * test. `unidentified`: it does not say where the test or a suite around it was registered. `error` is a failure that is no
  * failing test body (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a
- * module. Null when the report is missing or was cut off before its closing line.
- * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true, unidentified?: true}[], file_failures: number} | null}
+ * module. Null when the report is missing or was cut off before its closing line. With `parts` each test also has `title`, `suites`
+ * (the titles around it), `source` (the file that registered it) and `assertion` (it threw an assertion's error).
+ * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true, unidentified?: true, title?: string, suites?: string[], source?: string, assertion?: boolean}[], file_failures: number} | null}
  */
-export function readTestLines(text) {
+export function readTestLines(text, { parts } = {}) {
   const lines = String(text ?? "").split("\n");
   if (lines.pop() !== "") return null;
   try {
@@ -221,8 +232,9 @@ export function readTestLines(text) {
     for (const entry of entries) timesReported.set(testLineName(entry), (timesReported.get(testLineName(entry)) ?? 0) + 1);
     const isUnclear = ({ entry_file, suites }) => !suites
       || suites.some((suite, depth) => timesReported.get(testLineName({ ...suite, entry_file, suites: suites.slice(0, depth) })) !== 1);
+    const partsOf = ({ title, suites, file, assertion }) => ({ title, suites: (suites ?? []).map((suite) => suite.title), source: file, assertion });
     const tests = entries.filter(({ result }) => result !== "suite")
-      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(isUnclear(entry) ? { unclear_suite: true } : {}),
+      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(parts && partsOf(entry)), ...(isUnclear(entry) ? { unclear_suite: true } : {}),
         ...(entry.entry_file ? {} : { unknown_entry: true }), ...([entry, ...(entry.suites ?? [])].every(isLocated) ? {} : { unidentified: true }) }));
     return { tests, file_failures: end.file_failures };
   } catch {
@@ -235,9 +247,9 @@ const shQuote = (v) => "'" + String(v).replaceAll("'", "'\\''") + "'";
 // exec, never from the command's output, and removes `dir`. The container's NODE_OPTIONS is not visible from the host, so
 // the script counts its reporters and destinations at run time and builds the same block reporterBlock does; the preload's
 // restore value is computed there too: "" when it is unset, "=<value>" when it is set. `files` are written into `dir` beside
-// the report's own. -> { script, report, dir }
-export function nodeReportContainerScript(cmd, dir, files = []) {
-  const plan = nodeReportFlags(dir, cmd, (p) => "file://" + encodeURI(p), (a, b) => a.replace(/\/+$/, "") + "/" + b);
+// the report's own. `options` are nodeReportFlags's. -> { script, report, lines, dir }
+export function nodeReportContainerScript(cmd, dir, files = [], options = {}) {
+  const plan = nodeReportFlags(dir, cmd, (p) => "file://" + encodeURI(p), (a, b) => a.replace(/\/+$/, "") + "/" + b, undefined, options);
   const c = reporterFlags(cmd);
   const cmdFill = Array(Math.max(0, c.reporters - c.destinations)).fill(STDOUT).join(" ");
   const lines = ["umask 077", `mkdir -p -- ${shQuote(dir)} || exit 126`];
@@ -262,7 +274,7 @@ export function nodeReportContainerScript(cmd, dir, files = []) {
     "export SR_NODE_REPORT_RESTORE NODE_OPTIONS",
     `exec sh -c ${shQuote(cmd)}`,
   );
-  return { script: lines.join("\n") + "\n", report: plan.report, dir };
+  return { script: lines.join("\n") + "\n", report: plan.report, lines: plan.lines, dir };
 }
 
 // A line that names one test in Node's spec reporter (pass, fail, skip, todo marks), TAP (points, subtests) or another
@@ -409,6 +421,71 @@ export function classifyRun({ phase, cmd, exit, timedOut, killed, text, stderr, 
   if (exit === 0 && !failed) return { class: validate ? "refuted" : "passed", executed };
   if (exit !== 0 && failed) return { class: validate ? "confirmed" : "failed", executed };
   return unresolved("test report does not agree with exit status", executed);
+}
+
+const VITEST_RESULTS = { pass: "passed", fail: "failed" };
+const countsText = (outcomes) => Object.entries(outcomes).map(([outcome, count]) => `${count} ${outcome}`).join(", ") || "no test";
+
+/**
+ * What the report of one run of a reviewer's stored test says, on the host and in a container: `tests`, each named by its suites' titles
+ * and its own, when the report names them, or else `outcomes`, what the one closing line of pytest or PHPUnit counts. `problem` when the
+ * report cannot be read or names two tests alike.
+ * @param {{text: string, testLines?: string | null, vitestReport?: string | null, file: string}} run `testLines`: Node's report with
+ * `named` (nodeReportFlags); `vitestReport`: the tracker's own Vitest report; `file`: the test's absolute path where the command ran
+ * @returns {{tests: {name: string, result: string}[]} | {outcomes: Record<string, number>} | {problem: string}}
+ */
+export function reportedTests({ text, testLines, vitestReport, file }) {
+  if (testLines || vitestReport) {
+    const tests = testLines
+      ? readTestLines(testLines, { parts: true })?.tests.map(({ suites, title, result }) => ({ name: [...suites, title].join(" > "), result }))
+      : vitestTestsOf(file, vitestReport)?.map(({ suites = [], title, state }) => ({ name: [...suites, title].join(" > "), result: VITEST_RESULTS[state] ?? "skipped" }));
+    if (!tests) return { problem: "the runner's report was cut off, so it does not show which tests ran" };
+    const names = tests.map(({ name }) => name);
+    const twice = names.find((name, i) => names.indexOf(name) !== i);
+    return twice === undefined ? { tests } : { problem: `the report names two tests alike, so it does not show which one ran: "${twice}"` };
+  }
+  const closings = normalizedOutput(text).split("\n").map(closingLines).filter(Boolean);
+  if (closings.length !== 1 || closings[0].prefixed) return { problem: "the report neither names its tests nor has one closing line of pytest or PHPUnit, so it does not show which tests ran" };
+  return { outcomes: closings[0].outcomes };
+}
+
+const isOnly = (outcomes, outcome) => isDeepStrictEqual(outcomes, { [outcome]: 1 });
+
+/**
+ * The tests that failed in a run on the reviewed commit, by name; null when the report names none and shows one test in all. `not_kept`:
+ * why nobody could tell later whether what failed has passed.
+ * @returns {{failed_tests: string[] | null} | {not_kept: string}}
+ */
+export function failedOnReview(run) {
+  const { problem, tests, outcomes } = reportedTests(run);
+  if (problem) return { not_kept: problem };
+  if (outcomes) {
+    return isOnly(outcomes, "failed") ? { failed_tests: null }
+      : { not_kept: `the report names no test and has to show one in all, which failed, but it shows ${countsText(outcomes)}: nobody could tell later whether the failing case passed` };
+  }
+  const failed_tests = tests.filter(({ result }) => !["passed", "skipped"].includes(result)).map(({ name }) => name);
+  return failed_tests.length ? { failed_tests } : { not_kept: "the report names no failed test" };
+}
+
+/** Why a run does not show that every test of `failed_tests` (failedOnReview) has passed; null when it does. */
+export function whyNotFixed(run, failed_tests) {
+  const { problem, tests, outcomes } = reportedTests(run);
+  if (problem) return problem;
+  if (failed_tests === undefined) return "no run on the reviewed commit is recorded yet, so it is unknown which tests have to pass";
+  if (Boolean(failed_tests) !== Boolean(tests)) return "the report has another form than on the reviewed commit, so it does not show whether the failed test passed";
+  if (outcomes) return isOnly(outcomes, "passed") ? null : `the report names no test and has to show one in all, which passed, but it shows ${countsText(outcomes)}`;
+  const results = new Map(tests.map(({ name, result }) => [name, result]));
+  const open = failed_tests.find((name) => results.get(name) !== "passed");
+  if (open === undefined) return null;
+  return `"${open}" failed on the reviewed commit and has not passed: ${results.get(open) ?? "it is not in the report"}`;
+}
+
+/** classifyRun for a stored test of a build with the test lifecycle on: a confirmed run has the fields of failedOnReview, a pass needs every one of `failed_tests`. */
+export function classifyStoredRun(run, failed_tests) {
+  const result = classifyRun(run);
+  if (result.class === "confirmed") return { ...result, ...failedOnReview(run) };
+  const reason = result.class === "passed" ? whyNotFixed(run, failed_tests) : null;
+  return reason ? { class: "unresolved", reason, executed: 0 } : result;
 }
 
 // Runner options whose next word is a value (a project or working directory, a config, a name filter), not a file the

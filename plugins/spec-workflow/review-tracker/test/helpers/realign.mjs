@@ -174,7 +174,8 @@ export async function passingPreflight(tools, root, call, { probes = {} } = {}) 
 // The one function that creates a new-rules build. A test that expects a build to be created calls it; a test that expects a
 // refusal calls the tool itself. `plan` is the plan file (default: a new three-step plan); `plan_opts` shapes it. Everything
 // the call carries can be overridden through `params` (a key set to undefined is dropped). It runs a passing preflight
-// first (PD-4), so a build is created whichever side of the preflight step the test was written on.
+// first (PD-4), so a build is created whichever side of the preflight step the test was written on. The product setting
+// `test_lifecycle` is false here, so callers check the rules of a build without it; a test of the setting passes it in `params`.
 export async function createNewRulesBuild(tools, root, { name = "build", repo, workspace, plan, plan_opts = {}, runtime, unprovable, params = {}, probes } = {}) {
   const planFile = plan ?? writePlan(root, name, plan_opts);
   const claims = claimsOf(plan_opts);
@@ -185,6 +186,7 @@ export async function createNewRulesBuild(tools, root, { name = "build", repo, w
     qa_mcp_servers: { playwright: null },
     runtime: runtime ?? runtimeFor(claims.filter((c) => !Object.hasOwn(unprovable ?? {}, c))),
     ...(unprovable ? { unprovable } : {}),
+    test_lifecycle: false,
     ...params,
   };
   for (const [k, v] of Object.entries(call)) if (v === undefined) delete call[k];
