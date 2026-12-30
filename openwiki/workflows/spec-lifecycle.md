@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Workflow Lifecycle
+title: Spec Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -15,8 +15,6 @@ sources:
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
   - id: openwiki-source-064d3bba44cc671e44ea92f2
     resource: repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs
-  - id: openwiki-source-82616fc5bf6385eced68934e
-    resource: repo://plugins/spec-workflow/review-tracker/bin/spec-settings.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -41,7 +39,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -66,7 +64,8 @@ flowchart TD
     Options -->|Problem and operator Go| Trace["0 · Optional deep dive"]
     Options -->|Idea and operator Go| Interview["1 · Interview"]
     Options -->|Existing artifacts| Resume["Read artifacts and live tracker"]
-    Trace -->|Change needed| Interview
+    Trace -->|Change needed or finished trace| Interview
+    Resume -->|Trace without spec| Trace
     Resume -->|Draft spec| InterviewGo["Interview brief and operator Go"]
     InterviewGo --> Interview
     Resume -->|Approved spec or draft plan| PlanBrief
@@ -141,7 +140,7 @@ After spec approval, auto mode still prints the full brief and, at build handoff
 
 **Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, held contract changes, operator answers to plan holds, or optional guards. A separately selected timed hold policy can send work back after the timeout; this is not an auto approval. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, a plan hold under `ask`, the wave cap, or a close other than `complete`. It pauses the run and stops if two headless sessions in a row leave the same decision pending.
 
-The [flow instructions](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#L134-L141) define flag precedence and forwarding. The [review tracker](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1638-L1645) and [build tracker](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L10998-L11004) describe `auto` as an audit flag, not an override.
+The [flow instructions](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#L134-L141) define flag precedence and forwarding. The [review tracker](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1720-L1727) and [build tracker](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L11748-L11756) treat `auto` as an audit flag, not an override.
 
 ### A build Go cannot answer a plan hold
 
@@ -155,8 +154,10 @@ The build brief shows the **Plan holds** policy and any timeout. For a new build
 |---|---|
 | `ask` | Wait for the operator. The unattended dispatcher pauses and exits without a headless decision. |
 | `ask_timeout` or `ask_timeout:<seconds>` | Give the operator 15 seconds by default, or the configured duration. An attended session asks in text rather than opening a blocking question form. With no answer, the session or dispatcher calls `answer_plan_hold` with `timed_out: true`; the tracker verifies the time and sends the lane back to the plan (or returns the task at the cap). This is a policy outcome, not operator approval. |
-| `auto_policy` | The tracker sends work back while iterations remain. At the cap it accepts only a clean `FAILS-CLOSED` deviation and closes the task with remaining findings as notes; otherwise it returns the task. Either terminal decision is filed as a known issue. |
-| `always_back` | The tracker sends work back while iterations remain and returns the task at the cap, recording that outcome as a known issue. It never accepts a deviation or asks the operator. |
+| `auto_policy` | Apply the test/helper exception below first. Otherwise send work back while iterations remain. At the cap, a clean `FAILS-CLOSED` attestation closes the task with remaining findings as notes; otherwise return the task. Either terminal decision is filed as a known issue. |
+| `always_back` | Apply the same exception first. Otherwise send work back while iterations remain and return the task at the cap, filing a known issue. This policy neither asks the operator nor uses the `FAILS-CLOSED` cap rule. |
+
+**Test/helper exception (rule 5):** Under either policy, on any iteration, the tracker accepts the deviation, closes the task, and files a known issue if the verdict would otherwise close the task, the attester's `DEFECT-FILES:` is a usable list containing only test or helper files, and tracker measurements do not contradict closure. A missing or unclear list falls through to the other rules. When the product itself runs tests, planning names the relevant product code under `Product files:` so it is not mistaken for test helpers.
 
 The two immediate tracker policies do not leave a lane held. Switching to either applies its rules to existing holds. Switching to `ask_timeout` can lift a plan-hold pause so the timed procedure can run; unrelated pauses are not cleared by a policy change.
 

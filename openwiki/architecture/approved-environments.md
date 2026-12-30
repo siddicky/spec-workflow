@@ -5,7 +5,7 @@ description: How spec-workflow approves recipes and read-only host mounts, quali
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -25,9 +25,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
+  - id: openwiki-source-c31adb2927d246b40e3f66c9
+    resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
 # Approved Environments
@@ -146,7 +148,11 @@ sequenceDiagram
             Store-->>Tracker: Refuse without running the check
         else Owned deployment is ready and has one healthy container for the service
             Store->>Docker: Execute the targeted check
-            Store-->>Tracker: Persist and return a source-bound receipt
+            Store->>Store: Persist the source-bound receipt without output tails
+            Store-->>Tracker: Return the receipt
+            opt Blocked or contradicted with command output available
+                Store-->>Tracker: Include a redacted diagnostic tail in the response
+            end
         end
         Op->>Tracker: stop_deployment with run and deployment IDs
         Tracker->>Store: Stop owned deployment
@@ -183,11 +189,13 @@ Eligible build services get a shared `specwf-img:` tag in the resolved Compose m
 
 ## From runtime checks to receipts
 
-A wave gate inherits the build’s recipe, not its deployment. Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
+A wave gate inherits its new-rules parent build’s recipe locations and pinned digest, but [starts a deployment under the gate’s own run ID and source target](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3270-L3286). Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
 
 `run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
 
 A check defaults to `timeout_sec: 120`. New build requests default to a 600-second `claim_check_ceiling_sec`; set an explicit ceiling (120–86,400 seconds) in preflight and creation for longer configured checks. This is separate from the host `check_timeout_sec`; the ceiling is part of the preflight digest when check inputs are bound. An incoming check cannot raise its own limit. A saved run without a ceiling uses the greater of 600 seconds and the longest saved runtime or manual check timeout. A wave gate uses its parent build's ceiling.
+
+The stored receipt records the supplied `expected` assertion and `observation` alongside the judged outcome, exit code, and any scrubbed reason. These fields are not a transcript of stdout or stderr.
 
 When `run_claim_check` returns a blocked or contradicted result and command output is available, its `output_tail` reports up to the last 4,000 characters of each stream and whether either original stream exceeded that limit. The tracker redacts before slicing, including masking passwords in connection URLs. The tail is response-only: verified results and internal checks omit it, and the stored receipt never contains it.
 
@@ -196,6 +204,7 @@ When `run_claim_check` returns a blocked or contradicted result and command outp
 A receipt must match the run, target key, and current source fingerprint. A new-rules build also requires the environment digest to match its pin and that recipe to remain approved. The newest qualifying receipt decides: a newer blocked receipt is not rescued by an older verified receipt.
 
 - **Configured checks** (`runtime.checks`) run automatically when proof is missing. The tracker validates all missing configured checks against the run ceiling before starting a deployment, prewarms eligible checks per service, and writes a receipt for each claim. Independent services run concurrently, while claim checks within a service run in order. The tracker attempts to stop the deployment in `finally`.
+  For contract-clause credit, a configured check’s merge receipt must also match its service, command arguments, and expected line. For a structured check, the tracker compares the synthesized arguments, so a receipt for a different file list or pin does not count. See the [receipt credit tests](../../plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs#L127-L172).
 - **Manual procedures** are run by the operator rather than by automatic proof. A structured procedure only accepts a receipt matching its service, command, expected line, and observation; if it declares an artifact, the receipt must also bind that path and its digest. A procedure marked `phase: final` is not required at lane recording.
 - **Unprovable claims** with an operator reason saved at creation do not require a runtime receipt. For a Verification obligation, this waives only container proof: the host check must still pass.
 - **Replay** fills a gap in automation, not in proof. If a claim that needs proof has neither a configured check nor a manual procedure, the tracker can replay the command from a verified, non-repro receipt cited by a recorded iteration or merge in the same run. New-rules builds also require that receipt to match the still-approved pinned environment. The replay runs on the current snapshot and writes a fresh receipt whose `replayed_from` points to the earlier one; the earlier verdict does not carry forward. An uncited receipt is not a replay source, and a failed replay is a failed check on the current target, not a request to supply a missing receipt. See the [build replay logic](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2874-L2932).
