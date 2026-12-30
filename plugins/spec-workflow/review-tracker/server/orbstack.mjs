@@ -6,7 +6,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose, MOUNTED_SECRET_LIMIT } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
-import { classifyRun, evidenceDigest, reproClaim, nodeReportContainerScript } from "./repro-evidence.mjs";
+import { classifyRun, classifyStoredRun, evidenceDigest, reproClaim, nodeReportContainerScript } from "./repro-evidence.mjs";
 import { vitestReportFlags } from "./vitest-reporter.mjs";
 import { gitAbsent, GIT_ABSENT_REASON, COMPARATOR_VERSION } from "../bin/check-delta.mjs";
 import {
@@ -169,6 +169,7 @@ function* snapshotSteps(repos, destination, { setupOutput = false, pathEnv, setu
 }
 
 const SETUP_TIMEOUT_SEC = 900;
+export { SETUP_TIMEOUT_SEC };
 const SKIPPED_PARTS = [".git", ".spec-ralph", "review-run"];
 
 // The setup commands and secret files of the valid recipe in `dir`, or null when it has none or an invalid one.
@@ -1955,6 +1956,7 @@ export function deploymentStore(stateDir) {
         : result.class === "unresolved" ? "blocked" : "contradicted",
       ...(result.reason ? { reason: result.reason } : {}),
       repro: { task, id, oracle_path: oracle.path, oracle_sha256: oracle.sha256, phase, attempt, class: result.class, executed: result.executed,
+        ...(result.failed_tests !== undefined ? { failed_tests: result.failed_tests } : {}), ...(result.not_kept ? { not_kept: result.not_kept } : {}),
         ...(input.monotonic_gate === true && result.unresolved_kind ? { unresolved_kind: result.unresolved_kind } : {}) },
       finished_at: new Date().toISOString(),
     };
@@ -1972,6 +1974,7 @@ export function deploymentStore(stateDir) {
     if (info.status !== "ready" || !info.environment_sha256 || !Object.hasOwn(info.overlay ?? {}, oracle.path)
       || info.overlay[oracle.path] !== oracle.sha256) throw new Error("deployment has no approved reproduction overlay");
     const monotonicGate = input.monotonic_gate === true;
+    const isStoredTest = info.test_lifecycle === true;
     const blocked = (reason, execution) => writeRepro(run, input, { class: "unresolved", reason, executed: 0, ...(monotonicGate ? { unresolved_kind: "infra" } : {}) }, info, null, execution);
     const matching = await services(dir, info).catch(() => []);
     if (matching.filter((row) => row.service === service && healthy(row)).length !== 1
@@ -1990,7 +1993,7 @@ export function deploymentStore(stateDir) {
     // Vitest gets the tracker's own reporter too, and its report is read back in the same way.
     const reportDir = `/tmp/sr-node-report-${crypto.randomUUID()}`;
     const vitest = vitestReportFlags(cmd, reportDir);
-    const asked = nodeReportContainerScript(vitest?.cmd ?? cmd, reportDir, vitest?.files);
+    const asked = nodeReportContainerScript(vitest?.cmd ?? cmd, reportDir, vitest?.files, { named: isStoredTest });
     const { output, error, execution } = await launch(dir, info, service, ["sh", "-c", asked.script], timeout, { cmd, test: oracle.sha256 });
     const { stdout = "", stderr = "", code, killed: stopped } = output ?? error;
     const exit = output ? 0 : Number.isInteger(code) ? code : null, killed = !!stopped || exit === null;
@@ -2002,11 +2005,13 @@ export function deploymentStore(stateDir) {
       reportReadError = Boolean(err.killed) || err.code !== 1 || !absent.test(String(err.stderr ?? "").trim());
     }
     const vitestReport = vitest && await containerExec(dir, info, service, ["cat", "--", vitest.report], 20).then(({ stdout }) => stdout, () => null);
+    const testLines = isStoredTest ? await containerExec(dir, info, service, ["cat", "--", asked.lines], timeout).then(({ stdout }) => stdout, () => null) : null;
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${stdout}\n${stderr}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
     if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run", execution);
-    const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(stderr), report, reportReadError, monotonicGate, source, file, vitestReport });
+    const ran = { phase, cmd, exit, killed, text, stderr: String(stderr), report, reportReadError, monotonicGate, source, file, vitestReport, testLines };
+    const result = isStoredTest ? classifyStoredRun(ran, input.failed_tests) : classifyRun(ran);
     if (result.reason) result.reason = redact(result.reason, model);
     return writeRepro(run, input, result, info, exit, execution);
   };
