@@ -25,7 +25,7 @@ import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
-import { addsACase, declaresACase, hasNewAssertion, passedIn, ranEveryTest } from "../server/test-lifecycle.mjs";
+import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
@@ -702,11 +702,15 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
   return missing;
 }
 
-/** The test files of `commit` that `cmd` names and runs: those an [extends] check can extend. */
+const NAME_FILTER = String.raw`(?:--test-(?:name|skip)-pattern|--testNamePattern|-[tk])`;
+const NAME_FILTERS = new RegExp(String.raw`(?<=\s)(?:(["'])${NAME_FILTER}=.*?\1|${NAME_FILTER}(?:=|\s+)(?:"[^"]*"|'[^']*'|[^\s"';&|])+)`, "g");
+
+/** The test files of `commit` that `cmd` names and runs: those an [extends] check can extend. The value of a name filter names none. */
 export function namedTestsAt(wt, cmd, testGlobs, commit) {
   const isTest = testPathMatcher(testGlobs);
   const tracked = git(wt, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", `${commit}`], null).out.split("\0");
-  return tracked.filter((file) => isTest(file) && commandRunsFile(cmd, file));
+  const unfiltered = cmd.replace(NAME_FILTERS, "");
+  return tracked.filter((file) => isTest(file) && commandRunsFile(unfiltered, file));
 }
 
 // The missing test files of a [new] or [extends] test check that exited 0 (else []): exit 0 with files absent means the runner
@@ -790,16 +794,6 @@ function declaredTests(wt, from, to, file) {
   const changed = lines.slice(Math.max(0, lines.findIndex((line) => line.startsWith("@@"))));
   const count = (sign) => changed.filter((line) => line[0] === sign && declarations.some((declares) => declares.test(line.slice(1)))).length;
   return { added: count("+"), removed: count("-") };
-}
-
-/**
- * Whether `from..to` adds a test case to `file` or adds or changes an assertion there. `before` and `after` are the tests that the
- * reports of `cmd` name on the two commits. Without a usable report of `from`, the tests that the file declares count.
- */
-function extendsFile(wt, { cmd, from, to, file, before, after }) {
-  const [was, is] = [from, to].map((revision) => git(wt, ["show", `${revision}:${file}`], null).out);
-  const passed = after && passedIn(after, file);
-  return (addsACase(before, after, file) ?? declaresACase(was, is, file, passed)) || hasNewAssertion(was, is, file, passed, after && ranEveryTest(after, file, cmd));
 }
 
 /** What `from..to` added and removed: test files, the lines of tests and of code, and tests (null when a file's language is not read). */
@@ -1827,9 +1821,12 @@ async function laneIter(flags, outDir, partial) {
     if (row.behavior !== "extends" || !checkPassed(row)) return;
     const from = resolveDiffBase(wt, flags["diff-base"] || base_sha, to);
     const files = namedTestsAt(wt, check.cmd, testGlobs, from);
-    const changed = changedPathList(wt, from, to).filter((file) => files.includes(file));
-    const before = after && changed.length ? await testsOnBase(check, from, row) : null;
-    if (changed.some((file) => extendsFile(wt, { cmd: check.cmd, from, to, file, before, after }))) return;
+    const changed = changedPathList(wt, from, to).filter((file) => files.includes(file))
+      .map((file) => [...[from, to].map((revision) => git(wt, ["show", `${revision}:${file}`], null).out), file]);
+    if (changed.some((texts) => declaresACase(...texts) || hasNewAssertion(...texts))) return;
+    const withNewCode = changed.filter((texts) => changesCode(...texts));
+    const before = after && withNewCode.length ? await testsOnBase(check, from, row) : null;
+    if (withNewCode.some(([, , file]) => addsACase(before, after, file))) return;
     Object.assign(row, { acceptance_valid: false, acceptance_reason: `the check extends ${files.join(", ")}, and this step added or changed no test in it` });
   };
   const twinRows = async (allPassed, runOptions) => {

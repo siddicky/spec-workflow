@@ -179,10 +179,8 @@ Tag a check `[extends]`, beside or in place of `[new]`, when its step adds cases
 
 - The command names the test file to extend by its path from the folder the command runs in (`cd app && ...` is followed), and that file is on the base. Otherwise the plan is refused. A folder, a glob or a package script names no file.
 - The check may pass on the base. That is no plan defect, and the lane is told to add its cases to that file.
-- The lane's check counts only when the lane added a test case to that file that ran and passed, or added or changed an assertion there. A new row in a table of cases is a case. A comment, a blank line, a new layout, a new title, a test that is switched off, a case that the command filters out or a case in another file is not enough.
-- The harness compares the check's test report on the lane's base with the one on its head. Where the base gives no usable report, it counts the tests that the file declares: those that the head's report lists as passed, or, without that report too, those that are not switched off.
-- An assertion that the harness cannot place in a named test, because the title is computed (`test(name, ...)`) or no test is around it, counts only when the command has no name filter and the head's report shows no test of the file as skipped.
-- The wrong answers of the pins run against the check as for any criterion.
+- The lane's check counts only when the lane's own diff of that file adds a test case, a new row in a table of cases included, or adds or changes an assertion. A comment, a blank line, a new layout, text inside a string or a test marked as skipped is no such change.
+- The wrong answers of the pins run against the check as for any criterion. They show whether the added case checks the behaviour.
 
 `[new]` keeps its meaning for a file that exists: a pass on the base is a `passed_on_base` plan defect.
 
