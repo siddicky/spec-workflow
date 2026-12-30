@@ -99,7 +99,7 @@ function shellString(w) {
   }
   return null;
 }
-const TEST_FILE = /\.(test|spec)\.(m|c)?jsx?$|^.+\/test-.+\.mjs$/;
+const TEST_FILE = /\.(test|spec)\.(m|c)?[jt]sx?$|^.+\/test-.+\.mjs$/;
 export const MAX_FILES = 15;
 // the share rule needs this many files from one directory, so a small directory's two or three files stay allowed
 export const MIN_SHARE_FILES = 3;

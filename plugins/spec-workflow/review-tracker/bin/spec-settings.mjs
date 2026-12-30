@@ -9,6 +9,7 @@ import { jevAvailability } from "../server/jev.mjs";
 import {
   MODELS_JSON_PATH,
   checkExecutorHigh,
+  healthModelFor,
   loadModelsCatalog,
   modelFamilyEffortError,
   resolveStageRoleDefaults,
@@ -53,6 +54,7 @@ const USAGE = `usage: node spec-settings.mjs <command>
   set ralph-executor-high <model>[@<effort>]|off  the executor's model for work routing puts in the high tier (same provider; effort default high; needs routing live)
   set ralph-attester <provider>[:<model>]      set RALPH attester provider and model
   set ralph-visual <provider>[:<model>]        set RALPH browser/visual verification provider and model
+  set ralph-health <provider>[:<model>][@<effort>]  set the lane of the RALPH cycle health audit (effort default high)
   set ralph-gate <lane>:<role>=<model>[,...]   set RALPH wave-gate lanes (at least two)
   set stage-models <file.json|->               replace stage_models JSON object whole
   set hold-policy <ask|ask_timeout[:<seconds>]|auto_policy|always_back>  who answers a spec-ralph plan hold on a new build (ask: the operator; ask_timeout: back to the plan after 15 s, or <seconds>, with no answer; auto_policy: by rule; always_back: never asks, back to the plan unless rule 5 accepts: the task would close without the deviation, the reviewer's DEFECT-FILES line is a usable file list, every file on it is test or helper code, and nothing the tracker measured speaks against the close)
@@ -285,6 +287,20 @@ function parseProviderModelPair(spec, label) {
   return { provider, model };
 }
 
+function parseRalphHealth(spec) {
+  const cat = loadModelsCatalog();
+  const [left, effort, extraAt] = spec.split("@");
+  const [provider, model, extraColon] = left.split(":");
+  if (extraAt !== undefined || extraColon !== undefined || effort === "" || model === "" || !REVIEW_VENDORS.includes(provider)) {
+    throw new Error(`ralph-health: expected <provider>[:<model>][@<effort>] with provider in ${REVIEW_VENDORS.join("|")}, got ${show(spec)}`);
+  }
+  return {
+    provider,
+    model: model !== undefined ? validModelId(model, "ralph-health") : healthModelFor(provider, cat),
+    effort: effort ?? "high",
+  };
+}
+
 function parseRalplanModels(spec, currentStageModels) {
   const cat = loadModelsCatalog();
   const known = Object.keys(cat.providers);
@@ -453,6 +469,7 @@ function render(s) {
     row("RALPLAN models", Object.entries(sm.effective.ralplan).map(([p, mod]) => `${p}=${mod}`).join("  ")),
     row("RALPH roles", `executor=${sm.effective.ralph.executor.provider}:${sm.effective.ralph.executor.model}${highText(sm.effective.ralph.executor.high, r.mode)}  attester=${sm.effective.ralph.attester.provider}:${sm.effective.ralph.attester.model}  visual=${sm.effective.ralph.visual.provider}:${sm.effective.ralph.visual.model}`),
     row("RALPH gate", sm.effective.ralph.gate_lanes.map((g) => `${g.lane}(${g.role})=${g.model ?? sm.effective.ralph.providers[laneBase(g.lane)]}`).join("  ")),
+    row("RALPH health", `${sm.effective.health.provider}:${sm.effective.health.model}@${sm.effective.health.effort} (cycle health audit)`),
     row("Routing menu", m.source === "saved" ? "saved (effort-only)" : `shipped default (${SHIPPED_MENU})`),
   ];
   for (const cli of REVIEW_VENDORS) {
@@ -575,6 +592,12 @@ function main(argv) {
           return { ...s, stage_models: sm };
         });
         out(`${sub}: ${high ? `saved ${high.model}@${high.effort} for high-tier work` : "off"}; settings file ${savedIn(r)}\n`);
+        return 0;
+      }
+      if (sub === "ralph-health") {
+        const health = parseRalphHealth(arg);
+        const r = save((s) => ({ ...s, stage_models: { ...(s.stage_models ?? {}), health } }));
+        out(`ralph-health: saved ${health.provider}:${health.model}@${health.effort}; settings file ${savedIn(r)}\n`);
         return 0;
       }
       if (sub === "ralph-gate") {

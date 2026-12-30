@@ -89,11 +89,12 @@ test("the evidence names what a cycle did, the rules hold back tests that someth
 });
 
 test("a health run hands its lane the audit brief, takes its table without a structured review, and closes", async () => {
-  const start = (params) => tools.create_run.run({ name: "health", base_dir: path.join(env.root, "health"), lanes: [{ lane: "codex-health", role: "attack" }], mode: "advisory", skeleton_stage: "health", require_skeleton: true, cycle_cap: 1, ...params });
+  const start = (params) => tools.create_run.run({ name: "health", base_dir: path.join(env.root, "health"), lanes: [{ lane: "codex-health", role: "attack", model: "gpt-6-luna", effort: "high" }], mode: "advisory", skeleton_stage: "health", require_skeleton: true, cycle_cap: 1, ...params });
   await assert.rejects(async () => start({ mode: "adversary", lanes: ["codex-health"] }), /needs mode advisory/);
   const { run_id } = await start();
   const values = { EVIDENCE_PATH: "/e.md", PLAN_PATH: "/p.md", SNAPSHOT: "abc", DIFF_CMD: "git diff" };
   const task = await tools.assign_task.run({ run_id, lane: "codex-health", prompt_values: values });
+  for (const part of ["gpt-6-luna", "--effort high"]) assert.ok(task.command.includes(part), task.command);
   const prompt = fs.readFileSync(task.prompt_file, "utf8");
   for (const part of ["Cycle health audit", "/e.md", "remove (temporary)", "Do not call submit_review"]) assert.ok(prompt.includes(part), part);
   assert.doesNotMatch(prompt, /VERDICT: SHIP|at most 5|\{\{/);

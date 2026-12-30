@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Recovery and Holds
+title: Run Recovery and Holds
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish stale verdicts, invalid plans, failed checks, and operator holds from failures a retry can resolve.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
@@ -45,6 +45,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs
   - id: openwiki-source-ea57da556d8819aa6b4311b6
     resource: repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md
+  - id: openwiki-source-2791c59fa0612df59020bfee
+    resource: repo://plugins/spec-workflow/review-tracker/server/defect-files.mjs
   - id: openwiki-source-e579b167d76480c324eee9e3
     resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-2aa3f04b18c443c70a627a36
@@ -75,6 +77,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-container-fail-e2e.test.mjs
   - id: openwiki-source-9d9e79fb5f8c7b725c6e1ab2
     resource: repo://plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs
+  - id: openwiki-source-25ebbe1390460f9b35535671
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-hold-test-code.test.mjs
   - id: openwiki-source-bbe821fa652c790cde0e6813
     resource: repo://plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs
   - id: openwiki-source-05a7b04faeabeb025ae34d20
@@ -89,7 +93,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -103,7 +107,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.48.1** bundles tracker **1.47.1**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.51.0** bundles tracker **1.50.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -171,9 +175,14 @@ A lane plan hold is distinct from a held review gate (settle findings on the rev
 
 Unattended dispatch waits the configured interval plus one second, then makes the same timeout call without starting a decider. If the lane is no longer held, it rereads status. Other refusals fall back to the guarded pause path. If taking over manually, check whether the operator or dispatcher already answered before doing anything.
 
-**`always_back`: return to the plan immediately.** `record_lane_attest` answers the hold without asking or pausing, even for a fails-closed deviation. It returns the task to routing at the cap and logs that outcome in `plan_hold_known_issues`. Read `plan_hold_answer` and follow `next`.
+**`always_back` and `auto_policy`: inspect the recorded decision.** Both answer during `record_lane_attest`, without asking or pausing. Read `plan_hold_answer` and follow `next`.
 
-If the operator selected `hold_policy: auto_policy`, the tracker answers during `record_lane_attest` rather than leaving the lane held. Read `plan_hold_answer` and follow `next`. Below the cap it sends the lane back to plan. At the cap it accepts only a clean `FAILS-CLOSED` rating without an integrity problem or contradicted verdict; otherwise it returns the task. Both cap decisions appear in `plan_hold_known_issues`. Resume keeps the saved policy. Only the operator can choose a change with `set_hold_policy`: switching to `auto_policy` or `always_back` answers existing holds and lifts a plan-hold pause once no lane remains held. Switching to `ask_timeout` lifts a plan-hold pause but leaves the hold for a timed answer. Unrelated pauses remain in place. Re-read `impl_status` before resuming.
+- **Rule 5 runs first, even below the iteration cap.** Both policies accept an explicitly reported deviation when the task would otherwise close (`would: done`), the attester supplies a usable test/helper-only `DEFECT-FILES` list, and the tracker has no measured objection. The tracker applies the normal close work and records the deviation and file list in `plan_hold_known_issues`. A severity label alone neither qualifies nor disqualifies rule 5. `ask` and `ask_timeout` do not use it.
+- **Otherwise, both go back to the plan below the cap.** At the cap, `always_back` returns the task to routing. `auto_policy` accepts a `FAILS-CLOSED` deviation only if the tracker finds no reason to distrust that rating; otherwise it returns the task to routing. These cap decisions also appear in `plan_hold_known_issues`.
+
+To diagnose why rule 5 did not apply, check `plan_hold_answer.hold.defect_files` (`files`, `accepted`, `why`) and `would`. The review needs exactly one bare `DEFECT-FILES:` line with comma-separated backticked repo-relative paths. Each path must be a regular file tracked at the reviewed commit. The tracker recognizes test paths and narrowly recognizes helpers: a recorded non-reproduction check must show a positive test count and invoke the script with a recognized test runner behind it. A changed or unreadable plan disables helper recognition; a plan declaration of product code or an omitted product path named on the `PLAN` or `ATTEST` line can defeat the list. Even an accepted list does not override integrity flags, contradicted judgments or missing current evidence such as unconfirmed twins, claims or reproductions not run on this head. See the [rule 5 regression](../../plugins/spec-workflow/review-tracker/test/plan-hold-test-code.test.mjs#L160-L217).
+
+Resume keeps the saved policy. Only the operator can choose a change with `set_hold_policy`: switching to `auto_policy` or `always_back` answers existing holds and lifts a plan-hold pause once no lane remains held. A hold saved under `ask` or `ask_timeout` has no judged `DEFECT-FILES` list, so the switch uses the fallback rules, not rule 5. Switching to `ask_timeout` lifts a plan-hold pause but leaves the hold for a timed answer. Unrelated pauses remain in place. Re-read `impl_status` before resuming.
 
 ## Clear a contract evidence blocker
 
@@ -208,6 +217,11 @@ If an ADOPTED finding's fix landed and was verified in an earlier cycle but has 
 ```mermaid
 flowchart TD
     Status["Read tracker status and assigned artifacts"] --> Triage{"Which operation needs recovery?"}
+    Triage -->|Lane plan deviation| Policy{"Saved hold policy?"}
+    Policy -->|Ask or ask timeout| Held["Check the hold and follow the operator or timeout path"]
+    Policy -->|Always back or auto policy| Rule{"Rule 5 qualifies?"}
+    Rule -->|Yes| Accept["Record deviation and apply normal close work"]
+    Rule -->|No| Fallback["Follow the policy and iteration cap decision"]
     Triage -->|Stale plan verdict or lost cited lines| JudgePlan["Check gated revision and obtain a fresh judgment"]
     Triage -->|Oracle admission refused| Oracle["Correct the plan and preview it again"]
     Triage -->|Test-edit hold| FlagCheck["Inspect the flag and the test that actually runs"]
@@ -384,7 +398,7 @@ The [harness issue ledger](../../.claude/specs/harness-realign.known-issues.md) 
 | KI-47 | The generated rules-2 `## Proof` section lists reasons in a separate `Not shown locally:` block and uses `-`, not the plan-format example's `n/a`, in the revision column for an unproved criterion. Distinguish an explicit “not shown locally” reason from “no proof recorded”; read the actual receipt and revision rather than inferring failure from the layout. |
 | KI-49 | Handover moves reproductions to a replacement task but can keep duplicate files; handing one to a task already done does not guarantee it ran. Check the Reproductions section and make sure the intended regression is a verified merge check before relying on it. |
 | KI-52 | Manifest and marketplace text still advertise property pins, which rules-2 build plans reject. |
-| [KI-53 (fixed)](../../.claude/specs/harness-realign.known-issues.md#L59) | Recognized Node reports with zero executed tests are refused regardless of check tag, including `static_assertion`. A direct `node --test unit` file-only result also counts as zero even when `unit` has no extension. The [check parser](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1418-L1440) bases the zero-test verdict on recognized output, and the [check suite](../../plugins/spec-workflow/review-tracker/test/check-delta.test.mjs#L54-L64) exercises exit-0 TAP output. If a check reports a non-run, verify the selected files and name filters and rerun the actual tests; exit 0 is not evidence of execution. |
+| [KI-53 (fixed)](../../.claude/specs/harness-realign.known-issues.md#L59) | Recognized Node reports with zero executed tests are refused regardless of check tag, including `static_assertion`. A direct `node --test unit` file-only result also counts as zero even when `unit` has no extension. The [check parser](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1165-L1226) bases the zero-test verdict on recognized output, and the [check suite](../../plugins/spec-workflow/review-tracker/test/check-delta.test.mjs#L54-L64) exercises exit-0 TAP output. If a check reports a non-run, verify the selected files and name filters and rerun the actual tests; exit 0 is not evidence of execution. |
 | KI-54 | A genuine top-level Node TAP test titled like an absolute path (e.g. `/api/users`) can be treated as a file entry and wrongly refused. Rename the test title so it isn't a bare path. |
 
 **Historical entries now covered or narrowed.** KI-3's substring refusal is replaced by a checker-name boundary match (KI-38 remains). KI-13 canonicalizes secret paths and KI-18 requires `base_branch`. KI-23 remains open: ordinary lanes place secrets on a fresh worktree or iteration one, not on every later preparation (the checks-only path does place them). If a later iteration loses an unignored secret, inspect the ignore rules and the declared source path in the checkout without reading the secret; keep the file out of commits. For KI-14, build approval/preflight and the approval CLI now share the approval-directory resolver even on direct launch; the direct server's default **run index** directory still differs from the launcher, so explicitly align `REVIEW_TRACKER_STATE_DIR` when switching entrypoints. KI-50's untagged npm wrapper is inferred from recognized Node report output and the tested file-only TAP shape is refused. The ledger marks KI-29 (workspace gate environment hash), KI-30 (missing-proof report), KI-31 (invalid `Files:` warning rather than refusal), KI-40 (legacy resume test), KI-41 (test paths) and KI-51 (all rows sharing a reproduction command become strict) fixed. The old tracker reliability notes about *no* reproduction handover or *no* merge executed-count check are superseded; KI-2, KI-49 and KI-53 describe narrower limits.

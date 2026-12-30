@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Verification Maps and Deployment Checks
+title: Verification Maps
 description: Map plan claims to automated checks, manual receipts, or operator-approved reasons they cannot be proved locally. Distinguish build proof on a merged revision from credit for a reusable feature procedure.
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -25,6 +25,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/env-preflight.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-a30734f4e7a86e92bdb913fb
+    resource: repo://plugins/spec-workflow/review-tracker/server/obligations.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-5f65cecad6c2d6409248f953
@@ -37,13 +39,17 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-map.mjs
   - id: openwiki-source-a0a2376440d96bfb99d8de3a
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-run.mjs
+  - id: openwiki-source-f98e87fcd53172231f4f988d
+    resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs
+  - id: openwiki-source-c31adb2927d246b40e3f66c9
+    resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -216,7 +222,7 @@ The build path qualifies checks at the base and evaluates proof on the integrati
 
 If a deferred check's script already exists but needs a service a later step adds, an automatic probe can still run and fail with a connection refusal. Use a manual procedure at creation, or an operator reason when local proof is impossible. For checks that need the changed paths, read the file named by `SPEC_RALPH_CHANGED_FILES` instead of invoking `git diff`: the container snapshot has no `.git`, and the list is empty at preflight. See the [Verification plan format](../../docs/plan-format.md#verification).
 
-The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. Host and container checks use the same delta rule: compare failure signatures as a multiset, so an extra occurrence of an existing signature still counts as new. An incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit. A delta verdict is not a clean pass, and the shared comparison does not make host and container proof interchangeable: for example, a clean host result can pass while the container receipt is blocked because its expected assertion line is absent. See the [container receipt decision](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1819-L1849).
+The single-use pass is tied to the recipe, base commit, `path_env`, repo set, and probing policy. With probing enabled it also binds the plan, check definitions, and baseline digest. A bypassed preflight still binds the check inputs if any automatic or manual check declares prerequisites, but has no container baseline. `create_impl_run` copies captured container baselines into the build, so subsequent preflights cannot replace them. The host baseline is separate: the first merge runs the active commands on the base. Host and container checks use the same delta rule: compare failure signatures as a multiset, so an extra occurrence of an existing signature still counts as new. An incompatible, capped, truncated, or digest-mismatched baseline cannot earn delta credit. A delta verdict is not a clean pass, and the shared comparison does not make host and container proof interchangeable: for example, a clean host result can pass while the container receipt is blocked because its expected assertion line is absent. See the [container receipt decision](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1825-L1866).
 
 Leave `preflight_verification` unset for normal builds. Only at the operator's request, in an attended run, pass `preflight_verification: false` and the operator's own `preflight_bypass_reason` in both calls. This skips Verification probing, not environment or prerequisite checks. It leaves no container baseline, so a red-on-base command that needs one is refused with `no container baseline: preflight was bypassed`. Do not use bypass to work around a blocked item.
 
@@ -230,12 +236,20 @@ To complete, the tracker checks the merged proof, including claims recorded in t
 
 See the [preflight runner](../../plugins/spec-workflow/review-tracker/server/env-preflight.mjs#L108-L204) for disposition and prerequisite rules. The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
 
+### Check flags and obligation credit
+
+An open check-integrity flag can block an acceptance clause across repository boundaries. The hold follows the repository and file the check actually runs, not just the repository of the delivering task. For example, a flag in `web` can hold an `api` clause whose check runs the flagged file via `[web]`, `$SPEC_RALPH_WS/web`, or a sibling path. The same relative filename in `api` does not by itself trigger the hold. In a workspace, moving a check to a successor task or resolving its delivering task `on_base` does not clear the hold; a waived task's check no longer holds its clause. A still-blocked clause can prevent `close_impl_run` with outcome `complete`. See the [cross-repo flag cases](../../plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs#L165-L300).
+
+For a clause backed by a structured runtime check, the tracker matches the receipt against the effective command. A `php-assert` or `vitest` definition need not store `argv`: the receipt carries the synthesized vector. A verified receipt with a different command (including a different file list or pin), service, expected line, or environment is not credit for that clause. A check with no effective command matches no receipt. The tracker takes the latest matching merge receipt by `finished_at`, not the latest successful one. A matching receipt from an earlier head does not carry forward as clause credit. See [receipt selection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3612-L3655) and [the receipt head rule](../../plugins/spec-workflow/review-tracker/server/obligations.mjs#L396-L407). Within a proof batch, eligible claims can share one command execution, whether it passes or fails, but each gets its own receipt and is judged against its own expected line. See the [structured credit cases](../../plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs#L119-L191).
+
 ### Static and behavioral checks
 
 In the AC trace table, put witness-polarity tags in the `Verified by` cell outside code spans and Markdown links: `[required-behavior]` for what must still work, `[forbidden-behavior]` for what must not happen, and `[state-preservation]` for state that must stay unchanged. These tags are separate from the check kind. The parser stores them as `witness_polarity` on the AC check: one tag is a string, multiple distinct tags are an ordered array, and untagged checks omit the field. A forbidden-behavior tag without a required-behavior tag for the same AC produces a nonblocking warning about over-restrictive implementations. The tags describe the intended witness; they are not receipts. See the [AC trace table](../../docs/plan-format.md#ac-trace-table).
 
 A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unrecognized tool behind a variable-path shell wrapper is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. Behavioral proof requires a recognized report with a positive executed-test count; an unknown count is not proof. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [wrapper classification rules](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1041-L1068) and the [test suite](../testing/test-suite.md).
 
-Count executed tests, not selected tests or passing test files. Vitest's `Tests` summary counts passing and failing tests, not skips or todos; its separate `Test Files` row cannot prove a test ran. Node's report can likewise show a passing file when no test body matched. After file entries are subtracted, a recognized Node report with zero executed tests is a non-run even if a wrapper relays the report or the check is tagged static. The receipt evaluator also checks output independently of exit status: a reported non-run or test failure blocks an exit-zero deployment check. Deterministic unit proof additionally requires valid executed-test evidence before the expected stdout line can count. See [report counting](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1652-L1664) and [deployment receipt evaluation](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1789-L1822).
+Count executed tests, not selected tests or passing test files. Vitest's `Tests` summary counts passing and failing tests, not skips or todos; its separate `Test Files` row cannot prove a test ran. Node's report can likewise show a passing file when no test body matched. After file entries are subtracted, a recognized Node report with zero executed tests is a non-run even if a wrapper relays the report or the check is tagged static. The receipt evaluator also checks output independently of exit status: a reported non-run or test failure blocks an exit-zero deployment check. Deterministic unit proof additionally requires valid executed-test evidence before the expected stdout line can count. See [report counting](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1652-L1664) and [deployment receipt evaluation](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1792-L1823).
+
+For an ordinary successful check, `expected` is the exact line that must appear on stdout; `observation` describes what that line demonstrates. A blocked `run_claim_check` response can include a redacted `output_tail` for diagnosis. The stored receipt keeps the selected assertion, observation, outcome, and scrubbed facts, not that output tail. Finding checks (`F-NNN`) that only print when the defect holds can generate a warning: write the procedure to report both states so it can later be replayed on a fix. Acceptance and pin checks are pass-only. See [receipt recording](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1871-L1893).
 
 For implementation details, see [the Launch-to-snapshot handoff](../../plugins/spec-workflow/review-tracker/server/verification-run.mjs#L138-L162), [the credit guards](../../plugins/spec-workflow/review-tracker/server/verification-map.mjs#L685-L719), and [the cleanup ownership checks](../../plugins/spec-workflow/review-tracker/server/verification-cleanup.mjs#L59-L96).

@@ -1,11 +1,11 @@
 ---
 type: workflow concept
-title: Build Evidence and Receipt Credit
+title: Build Evidence
 description: Which runtime receipts count toward acceptance, which can settle a finding at a wave gate, and which appear in a build report.
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles, runtime-receipts]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -13,6 +13,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-5d92cc3f94124a65f41cba13
     resource: repo://plugins/spec-workflow/review-tracker/bin/contract-check.mjs
+  - id: openwiki-source-ecb40a95621b947935637bed
+    resource: repo://plugins/spec-workflow/review-tracker/bin/twin-run.mjs
   - id: openwiki-source-a2344b5bfe40624b6b651164
     resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-c3e0c7a16bccf268f4bf410d
@@ -43,14 +45,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/evidence-labels.test.mjs
   - id: openwiki-source-9d9e79fb5f8c7b725c6e1ab2
     resource: repo://plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs
+  - id: openwiki-source-388c3eedaf6b592d0e041bf9
+    resource: repo://plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs
   - id: openwiki-source-c31adb2927d246b40e3f66c9
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-6d689d0d727aaf0397237328
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
-# Build Evidence and Receipt Credit
+# Build Evidence
 
 A receipt records a check on a particular source. Whether it counts depends on what you want to establish: acceptance requires a matching check at the current integration head, a wave-gate finding requires a receipt recorded for that finding, and the report’s Proof table displays saved receipt IDs rather than searching for new evidence. Use `impl_status.contract_obligations` for clause status and `verification_obligations` for the separate dispositions of verification commands. See [Tracker Runtime](../architecture/tracker-runtime.md) for how runtime receipts are produced.
 
@@ -76,12 +80,20 @@ flowchart TD
     Ledger --> Classes[Evidence by class]
     Dispositions[Verification dispositions] --> Close
     Dispositions --> Verified[Conditional verified obligations list]
-    Runtime[Runtime receipts] --> Match[Match claim and check definition]
+    Auto[Automatic runtime checks and replays] --> Runtime[Runtime receipts]
+    Manual[Manual runtime procedures] --> Runtime
+    Runtime --> Match[Match claim and check definition]
     Match --> Ledger
-    MergeReceipt[Finding receipt recorded by a wave merge] --> Gate[Check finding and gated source for FIXED]
-    Receipts[Last merge receipt IDs and saved final manual receipt IDs] --> Proof[Criterion Proof table]
+    Runtime --> MergeReceipt[Receipt IDs recorded by a wave merge]
+    MergeReceipt --> Gate[Check finding and gated source for FIXED]
+    MergeReceipt --> Latest[Last merge receipt IDs]
+    Latest --> Proof[Criterion Proof table]
+    Runtime --> Final[Manual receipt IDs saved at complete close]
+    Final --> Proof
     Reasons[Explicit not-shown-locally reasons] --> Proof
 ```
+The diagram shows how the obligation ledger, wave gate, and report consume different evidence.
+
 The ledger, finding gate, and criterion Proof table use different rules: a receipt that exists is not automatically credited by any of them.
 
 ### Passing checks do not settle test integrity
@@ -102,13 +114,13 @@ For reproduction credit, a test summary is not enough to attribute a failure to 
 
 A check row passes only if it ran, its acceptance is valid, any attached oracle passed, and it either exited zero or earned delta credit against the baseline. Delta credit cannot rescue a failed oracle. See [check verdicts](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1963-L1966).
 
-Test integrity is a separate review of the lane’s test edits. The attester answers each flagged edit with `FLAG J-n: OK|PROBLEM`. The first missing answer triggers re-attestation without recording the verdict. A `PROBLEM` downgrades `FIXED` to `PARTIAL`; a flag still unanswered on the second attestation of the same head also downgrades `FIXED` when the task has an agreed review rule or the run uses `monotonic_gate`. Passing execution does not override those review decisions. See [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9538-L9612).
+Test integrity is a separate review of the lane’s test edits. The attester answers each flagged edit with `FLAG J-n: OK|PROBLEM`. The first missing answer triggers re-attestation without recording the verdict. A `PROBLEM` downgrades `FIXED` to `PARTIAL`; a flag still unanswered on the second attestation of the same head also downgrades `FIXED` when the task has an agreed review rule or the run uses `monotonic_gate`. Passing execution does not override those review decisions. See [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9546-L9695).
 
-An open flag from an earlier wave can also block linked clauses. A later attester reviewing changes to the flagged file is asked about the original edit under its full flag name, not just `J-n`. An `EARLIER` answer of `OK` for that exact flag clears it only when the reviewed repair is the lane’s final work and lands. A local `FIXED` verdict, an `OK` for the later lane’s own flag, or a repair dropped in a merge conflict does not clear the earlier flag. See the [earlier flag tests](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L332-L360) and [merge and answer cases](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L515-L590).
+An open flag from an earlier wave can also block linked clauses. A later attester reviewing changes to the flagged file is asked about the original edit under its full flag name, not just `J-n`. An `EARLIER` answer of `OK` for that exact flag clears it only when the reviewed repair is the lane’s final work and lands. Write `EARLIER <task>/<lane>/<flag>: OK — <why>` as a standalone line before the deciding `ATTEST` line. An OK quoted in code, an image description, link text, or a title is not an answer. The later task can still be `FIXED` while the original clause remains blocked and prevents complete close. See the [quoted-answer regression tests](../../plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs#L189-L214). An `OK` for the later lane’s own flag or a repair dropped in a merge conflict does not clear the earlier flag. See the [earlier flag tests](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L332-L360) and [merge and answer cases](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L515-L590).
 
 ### Check that the test can detect a wrong answer
 
-A must-fail twin applies one pin’s planned wrong answer to a copy of the lane’s committed code. The harness needs an assertion failure in a named test that passes without the edit; a crash or syntax error does not count. An owed twin that is not rejected fails the iteration. Attesters answer `TWIN <pin>: OK|WRONG`; an unconfirmed twin can turn `FIXED` into `PARTIAL`. See the [plan format](../../docs/plan-format.md#L170-L199), [twin verdicts](../../plugins/spec-workflow/review-tracker/server/twins.mjs#L75-L89), and [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9538-L9612).
+A must-fail twin applies one pin’s planned wrong answer in a throwaway worktree at the lane’s committed head, leaving the lane untouched. The [twin runner](../../plugins/spec-workflow/review-tracker/bin/twin-run.mjs#L450-L494) compares a passing unedited control, the patched run, and a fresh unedited confirmation. At least one named test must pass in both unedited runs and fail by assertion in the patched run; a crash or syntax error does not count. An owed twin that is not rejected fails the iteration. Attesters answer `TWIN <pin>: OK|WRONG`; an unconfirmed twin can turn `FIXED` into `PARTIAL`. See the [plan format](../../docs/plan-format.md#L170-L199), [twin verdicts](../../plugins/spec-workflow/review-tracker/server/twins.mjs#L75-L89), and [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9546-L9695).
 
 Mutation checks ask a different question: did any check notice a small change? Unnoticed changes can fail an iteration. An equivalence claim is reviewed separately, by an attester from a known model family different from the executor’s. An unconfirmed claim can also turn `FIXED` into `PARTIAL`. See [mutation verdicts](../../plugins/spec-workflow/review-tracker/server/mutation.mjs#L75-L133).
 
@@ -136,7 +148,7 @@ A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spe
 
 ## Distinguish dispositions from receipts
 
-A verified runtime receipt is not automatically acceptance evidence. For an automatic runtime check, nonempty explicit `argv` takes precedence. Otherwise the tracker [synthesizes the command](../../plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs#L89-L119) from a structured runner definition (`php-assert`, `vitest`, or `encore-vitest`) and its files. The [acceptance ledger](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3591-L3622) looks for receipts for that claim on a merge target, matching the effective argument vector exactly, along with the service, expected output, and environment fingerprint when available. A definition with no usable command cannot match even a receipt with no command. Changes to the synthesized file or pin list, service, expected output, or environment can leave the clause pending even when a verified receipt exists. See the [receipt-credit tests](../../plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs#L123-L167).
+A verified runtime receipt is not automatically acceptance evidence. For an automatic runtime check, nonempty explicit `argv` takes precedence. Otherwise the tracker [synthesizes the command](../../plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs#L89-L119) from a structured runner definition (`php-assert`, `vitest`, or `encore-vitest`) and its files. The [acceptance ledger](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3612-L3654) looks for receipts for that claim on a merge target, matching the effective argument vector exactly, along with the service, expected output, and environment fingerprint when available. A definition with no usable command cannot match even a receipt with no command. Changes to the synthesized file or pin list, service, expected output, or environment can leave the clause pending even when a verified receipt exists. See the [receipt-credit tests](../../plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs#L123-L167).
 
 A finding check (`F-NNN`) adopted through `record_wave_gate` can acquire its initial runtime receipt through `run_claim_check`. For claims without an automatic check or manual procedure, the tracker can replay the definition of a qualifying verified receipt cited by a recorded lane iteration or merge. The new target receives a fresh receipt on its own source; a stray receipt or a baseline showing the defect is not replayable proof. See [runtime replay](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2872-L2924).
 
@@ -146,11 +158,11 @@ A [verification disposition](../../plugins/spec-workflow/review-tracker/server/i
 
 ## Close the build and interpret the report
 
-<!-- The assigned seed plugins/spec-workflow/review-tracker/test/proof-report.test.mjs is absent from this checkout; the Proof table behavior below is verified against the report writer. -->
+A `no test` entry is an outside-scope classification in [Evidence by class](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs#L58-L101), not a manual check or a Proof result. A configured manual procedure can produce a verified runtime receipt; complete close saves required final manual receipt IDs separately. An explicit `unprovable` reason instead explains why a claim is not shown locally and takes precedence over a receipt in the Proof table. Without a saved receipt or explicit reason, the table says `no proof recorded`.
 
 A hold or a violated linked assumption blocks an obligation even when evidence is present. For `close_impl_run` with `outcome: complete`, the [contract gate](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3758-L3764) treats only `satisfied` and `operator_accepted` as settled. The latest merge must also pass its checks. Verification dispositions other than `verified` and `waived` are separate blockers. On runtime builds, close also rechecks required claims on the current merged target, including claims recorded in the latest merge's runtime evidence. An operator-supplied `unprovable` reason explains why evidence is not shown locally; it is not evidence. See the [completion checks](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6330-L6408) and [plan format](../../docs/plan-format.md#L267-L281).
 
-- **Proof** is the criterion-level view in a rules-2 report. [`proofSection`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13316-L13348) lists claims not shown locally and their reasons, then renders one row per AC in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. Criterion rows do not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (repository aliases and heads in a workspace); without a reason or receipt, the row says `no proof recorded`. If any verification disposition is waived, Proof also includes a **Verified obligations** list from the computed dispositions, with receipt IDs where present.
+- **Proof** is the criterion-level view in a rules-2 report. [`proofSection`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13444-L13477) lists claims not shown locally and their reasons, then renders one row per AC in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. Criterion rows do not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (repository aliases and heads in a workspace); without a reason or receipt, the row says `no proof recorded`. If any verification disposition is waived, Proof also includes a **Verified obligations** list from the computed dispositions, with receipt IDs where present.
 - **Evidence by class** is the [clause-level view](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs#L1-L119). The headings retain their labels even when empty: tracker-run checks are **Tested**; reviewer judgment, operator acceptance, and unverified environmental assumptions are **Trusted**; bounded models are **Checked within bounds**; outside scope is **Not applicable**; and unsettled obligations are **Not established**. These labels do not say **Proven** ([report regression tests](../../plugins/spec-workflow/review-tracker/test/evidence-labels.test.mjs#L9-L57)). It separates satisfied machine checks, satisfied reviewer judgments, and **Accepted by the operator**. An operator-accepted clause appears once, with its revision and ruling reason, not as reviewer proof or under **Not established**. Unsettled clauses show their status and reason. Unverified environmental assumptions are listed separately; waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries show case count, seed, and a reference digest prefix: evidence from a finite run, not a general proof.
 
 Read both views together. A Proof receipt does not establish every clause, and an obligation can remain satisfied through carried evidence without a new Proof receipt. At build close, **Checked within bounded models** says `none recorded`. After close, `/spec-guard` can update that section with checked and not-checked entries; it does not turn bounded results into tracker-run checks or change the build verdict. See the [guard report writer](../../plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs#L290-L344) and [Property Guards](property-guards.md).
