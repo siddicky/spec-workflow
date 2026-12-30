@@ -30,7 +30,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import {
-  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, holdsTest, mergeInProgress,
+  AS_SPEC_RALPH, InfraError, storedTestRow, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, holdsTest, mergeInProgress,
   otherFileResult, placeSecretFiles, readJson, readTestFile, refuseUnproven, REPRO_REPORTS, required, runCheck, runCheckRow, runMain, seconds, sourceThatRan, unprovenBody, writeChangedFiles,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
@@ -245,6 +245,7 @@ function readManifest(file) {
     repos: m.repos ?? null,
     verification,
     activated,
+    storedTests: checkList(checks.stored_tests, `manifest ${file} checks.stored_tests`),
     // {cmd: failure signatures on the run's base}, for the Verification commands that failed there
     attributionBaseline: m.attribution_baseline && typeof m.attribution_baseline === "object" ? m.attribution_baseline : {},
     merge,
@@ -271,10 +272,10 @@ function changedEvidence(file, wt, fromSha, toSha) {
 }
 const withDependencyChanges = (row, paths) => ({ ...row, dependency_changes: dependencyChangesOf(paths) });
 
-function environmentFor(manifest, cwd, pathEnv, alias = null) {
-  const setup = manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
-  return environmentReceipt(cwd, pathEnv, setup);
-}
+const setupOf = (manifest, alias = null) =>
+  manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
+
+const environmentFor = (manifest, cwd, pathEnv, alias = null) => environmentReceipt(cwd, pathEnv, setupOf(manifest, alias));
 
 function makeEnvCache(manifest, pathEnv) {
   const cache = new Map();
@@ -313,6 +314,23 @@ async function runActivated(list, { outcome, outDir, cwdOf, run }) {
     }
   }
   return rows;
+}
+
+// The reviewers' stored tests of the lanes that landed here, or did in an earlier merge (`carried`), each put in place, run by itself and
+// taken out again once every other list has run. A container_only row stays unrun, as in runMergeList.
+async function runStoredTests(manifest, { outcome, outDir, pathEnv, timeoutSec, cwdOf, envOf, revision }) {
+  const landed = new Set([...outcome.merged, ...outcome.already].map(({ lane }) => lane));
+  const due = manifest.storedTests.filter(({ carried, lane }) => carried || landed.has(lane));
+  return runMergeList(due, async (list) => {
+    const rows = [];
+    for (const [k, { test, carried, ...check }] of list.entries()) {
+      const alias = check.cmd.match(SR_REPO_RE)?.[1];
+      const row = await storedTestRow(check, test, revision, { setup: setupOf(manifest, alias), stage: "merge", dir: cwdOf(check.cmd), log: path.join(outDir, `tcheck-${k + 1}.log`),
+        pathEnv, extraEnv: envOf(check.cmd), timeoutSec, identify: (stage) => identifyIn(manifest, stage) });
+      rows.push({ ...row, commit: alias ? revision[alias] : revision });
+    }
+    return rows;
+  });
 }
 
 // Back to a clean HEAD: a run killed mid-merge (or a lane that just conflicted) leaves MERGE_HEAD and
@@ -599,6 +617,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     outcome, outDir, cwdOf,
     run: async (c, k) => withDependencyChanges({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }, merged(c.cmd).paths),
   });
+  const stored_tests = (await runStoredTests(manifest, { outcome, outDir, pathEnv, timeoutSec, cwdOf, envOf: (cmd) => ({ ...extraEnv, ...merged(cmd).env }), revision: heads }))
+    .map((row) => ({ ...row, repo: aliasOf(row.cmd) }));
   if (flags.attribute !== "0") {
     const changed = repos.filter((r) => heads[r.alias] !== bases[r.alias]).map((r) => r.alias);
     const partialMerge = outcome.conflicts.length + outcome.errors.length > 0;
@@ -670,14 +690,14 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     ...(baseline && { baseline }),
     ...outcome,
     verification,
-    merge_checks,
+    merge_checks: [...merge_checks, ...stored_tests],
     local_checks,
     activated_verification,
     assumption_checks,
     ...(manifest.changedSince && {
       changed_paths: repos.flatMap((r) => changedPathList(r.worktree, manifest.changedSince[r.alias], heads[r.alias]).map((p) => `${r.alias}:${p}`)).sort(),
     }),
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification, ...stored_tests].every(checkPassed),
   };
 }
 
@@ -787,6 +807,7 @@ async function waveMerge(flags, outDir, partial) {
     outcome, outDir, cwdOf: () => wt,
     run: async (c, k) => withDependencyChanges({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }, merged.paths),
   });
+  const stored_tests = await runStoredTests(manifest, { outcome, outDir, pathEnv, timeoutSec, cwdOf: () => wt, envOf: () => merged.env, revision: head_sha });
   return {
     wave: manifest.wave,
     base_sha,
@@ -798,13 +819,13 @@ async function waveMerge(flags, outDir, partial) {
     ...(baseline && { baseline }),
     ...outcome,
     verification,
-    merge_checks,
+    merge_checks: [...merge_checks, ...stored_tests],
     local_checks,
     activated_verification,
     assumption_checks,
     ...(manifest.changedSince && { changed_paths: changedPathList(wt, manifest.changedSince, head_sha) }),
     ...(manifest.referenceFiles && { reference_digests: referenceDigests(wt, head_sha, manifest.referenceFiles) }),
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification, ...stored_tests].every(checkPassed),
   };
 }
 

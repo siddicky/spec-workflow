@@ -48,6 +48,7 @@ import { twinRunner } from "./test-reports.mjs";
 import * as TW from "./twins.mjs";
 import * as MU from "./mutation.mjs";
 import * as LC from "./test-lifecycle.mjs";
+import { commitWithTest } from "./temporary-tests.mjs";
 import { familyOf } from "./model-family.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
@@ -2112,7 +2113,7 @@ export function reproCmdProblem(cmd, file) {
 
 // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones
 // with the command that was rejected, so the next reviewer sees what did not run).
-export function reproFactLines(task, lane, { monotonicGate = false } = {}) {
+export function reproFactLines(task, lane, { monotonicGate = false, storedOnly = false } = {}) {
   const clip = (t) => (String(t).length > 160 ? `${String(t).slice(0, 160)}…` : String(t));
   return (task.repros ?? []).flatMap((r) => {
     if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}`];
@@ -2120,7 +2121,8 @@ export function reproFactLines(task, lane, { monotonicGate = false } = {}) {
       return [`- Reproduction ${r.id} (${r.behaviour}) could not be confirmed or refuted in the container: ${r.unresolved_reason ?? "no reason was recorded"}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}${r.unresolved_kind === "command_shape" ? `. ${REPRO_DIRECT_RUNNER_HINT}` : ""}`];
     if (r.status !== "verified") return [];
     const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
-    return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
+    const file = storedOnly ? `stored at \`${r.content_file}\` (no commit holds it; it runs as \`${r.file}\`)` : `\`${r.file}\``;
+    return [`- Reproduction ${r.id} (${r.behaviour}): ${file}, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
   }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
 }
 
@@ -2144,6 +2146,16 @@ export const REPRO_PROMPT = [
   "- If you already ran a reproduction while reviewing, reuse it as the file.",
   `- At most ${REPRO_MAX}. A defect you could not demonstrate gets no block; if you cannot write any, write \`REPRO: none — <reason>\`.`,
   "Reproductions are optional: a verdict without them is recorded as it is.",
+  "",
+];
+
+// What the attester's prompt adds to those rules in a build with the test lifecycle on.
+const STORED_TEST_RULES = [
+  "### How the harness runs such a test",
+  "- It is never committed. The harness stores your file and runs it by itself: on this commit, where it has to fail, on the fixed code, and at the merge that lands the fix. A pass counts only when every test in it that failed on this commit has passed, by name.",
+  "- Give every test in the file a name of its own, the titles of its suites included. A file whose report names two tests alike is dropped.",
+  "- Node's test runner and Vitest name their tests to the harness. pytest and PHPUnit only count them: there, write one test with one case, which loops over the inputs when there are several. A file whose report shows more than one test, or one that was skipped, deselected or otherwise left out, is dropped, because nobody could tell later whether the failing case passed. So is a file for any other runner.",
+  "- The tests and their names must not depend on the product: write them out, and never make them from what the code under test returns.",
   "",
 ];
 
@@ -2971,10 +2983,13 @@ export function registerImplTools(tools, H) {
   // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
   // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
   const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
+  // Whether a reviewer's test has no container claim of a check: its own receipts judge it, or no commit holds the file it needs.
+  const hasOwnProof = (s) => s.repro_container?.on === true || LC.lifecycleOn(s);
   const laneRuntimeClaims = (s, task, checks = []) => {
     const kept = checks.filter((row) => !reproRetired(task, row));
-    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept.filter((row) => !s.repro_container?.on || !row.repro)]);
-    return ids.length || kept.length < checks.length ? ids : [task.id];
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept.filter((row) => !row.repro || !hasOwnProof(s))]);
+    const isCheckedByTest = LC.lifecycleOn(s) && (kept.some((row) => row.repro) || verifiedRepros(task).length > 0);
+    return ids.length || kept.length < checks.length || isCheckedByTest ? ids : [task.id];
   };
   // The claims of a lane's latest recorded iteration (D3): those of the row's own result checks, plus the receipts the row
   // holds. Not the task-level fallback alone: a row whose checks carry claims never needed a receipt for the task id.
@@ -5082,8 +5097,9 @@ export function registerImplTools(tools, H) {
   };
 
   const isActiveRepro = (rep) => ["verified", "proposed"].includes(rep.status);
+  const isSettledTest = (s, rep, retiring) => Boolean(LC.lifecycleOn(s) ? rep.merge_passed_wave : laneBehindMergeTest(s, rep, retiring));
   const openTests = (s, tasks, retiring = new Set()) => tasks.flatMap((task) =>
-    (task.repros ?? []).filter((rep) => isActiveRepro(rep) && !laneBehindMergeTest(s, rep, retiring)).map((rep) => ({ task, rep })));
+    (task.repros ?? []).filter((rep) => isActiveRepro(rep) && !isSettledTest(s, rep, retiring)).map((rep) => ({ task, rep })));
 
   function whyTestsWouldNotRun(s, task, by) {
     if (by.status === "done")
@@ -6699,6 +6715,14 @@ export function registerImplTools(tools, H) {
     const held = heldBranches(s);
     return s.lanes.filter((l) => l.status === "done" && !l.merged && !held.has(l.branch));
   };
+  // The first commit of the lane's branch since the build's base that has a file at the path of one of its task's stored tests.
+  const heldStoredTest = (s, lane) => {
+    const { path: repo, base_sha } = repoOf(s, laneRepo(s, lane));
+    const tests = (taskOf(s, lane.task_id).repros ?? []).filter(isActiveRepro);
+    const tip = tests.length ? git(repo, ["rev-parse", "-q", "--verify", lane.accepted_head ?? `refs/heads/${lane.branch}`], { allowFail: true }) : null;
+    const held = tip && commitWithTest(repo, base_sha, tip, tests);
+    return held ? [{ lane, ...held }] : [];
+  };
   const mergeOnlyCall = (s) => `route_wave {"run_id":"${s.run_id}","candidates":[]}`;
   const laneList = (ls) => ls.map((l) => `${l.id} (${l.task_id})`).join(", ");
   const acceptedLanding = (ls) => `accepted by the operator at ${ls.map((l) => String(l.accepted_head).slice(0, 10)).join(", ")}: it lands in the next merge`;
@@ -7321,6 +7345,13 @@ export function registerImplTools(tools, H) {
   const mutationDir = (s, lane) => od(s, "lanes", lane.id, "mutation");
   const claimsUnconfirmed = (lane, task) => MU.unconfirmedClaims({ lane, confirmed: task.confirmed_claims });
 
+  const storedTestsText = (task) => {
+    const tests = (task.repros ?? []).filter(isActiveRepro);
+    if (!tests.length) return null;
+    const unproven = tests.every(({ status }) => status === "proposed") ? ` If that section keeps none of them: ${LC.withoutCheckText(task)}` : "";
+    return `This task is checked by the reviewer's stored test ${tests.map(({ id }) => `${task.id}/${id}`).join(", ")}, listed below under "Stored tests of a reviewer". It has to pass.${unproven}`;
+  };
+
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
     const out = [];
     out.push(`# spec-ralph task ${task.id}: ${task.title}`);
@@ -7351,7 +7382,7 @@ export function registerImplTools(tools, H) {
     } else {
       out.push("## Acceptance");
       out.push(
-        LC.lifecycleOn(s) ? LC.withoutCheckText(task) : task.source === "gate-finding"
+        LC.lifecycleOn(s) ? storedTestsText(task) ?? LC.withoutCheckText(task) : task.source === "gate-finding"
           ? "This task has no automated check yet. Start with a test that reproduces the finding and fails on the current code, then make it pass. An independent reviewer attests from the diff."
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
@@ -7415,7 +7446,7 @@ export function registerImplTools(tools, H) {
           // a delta check lists only the failure lines that are new since the run's base, never the baseline noise
           if (Array.isArray(c.new_sigs) && c.new_sigs.length)
             out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
-          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
+          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), ...(c.note ? [`Note: ${c.note}.`] : []), "```", logTail(c.log), "```");
         for (const d of dropped) out.push(`### ${d.exit} \`${d.path}\``, `${d.reason}.`);
       }
       // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult
@@ -7533,16 +7564,26 @@ export function registerImplTools(tools, H) {
   // A run created before repro_handoff existed has none: it counts as on.
   const reproOn = (s) => s.repro_handoff !== false;
   const reproEnvironment = (s) => Orb.environmentHash(s.environment, multi(s));
-  const runRepros = (s, task, target, reps, phase, attempt, outDir) => RE.runSet({
-    s, task: task.id, target, reps, phase, attempt, outDir, store: H.runtimeStore, git, deploy: startDeployment,
-    environmentHash: reproEnvironment(s),
-  });
+  const runRepros = async (s, task, target, reps, phase, attempt, outDir) => {
+    const failedTestsOf = ({ id }) => reps.find((rep) => rep.id === id).verified_on?.failed_tests;
+    const store = !LC.lifecycleOn(s) ? H.runtimeStore : { ...H.runtimeStore,
+      runRepro: (run, input, ceiling) => H.runtimeStore.runRepro(run, { ...input, failed_tests: failedTestsOf(input) }, ceiling) };
+    const runs = await RE.runSet({
+      s, task: task.id, target, reps, phase, attempt, outDir, store, git, deploy: startDeployment,
+      environmentHash: reproEnvironment(s),
+    });
+    if (!LC.lifecycleOn(s)) return runs;
+    return runs.map((run) => {
+      const { environment_sha256, repro: { failed_tests, not_kept } } = H.runtimeStore.evidence(s.run_id, run.evidence_id);
+      return { ...run, environment_sha256, ...(failed_tests !== undefined ? { failed_tests } : {}), ...(not_kept ? { not_kept } : {}) };
+    });
+  };
   const reproCredit = (s, task, rep, target, phase, attempt, pass = true) =>
     RE.creditFor(s, rep, RE.expectFor(s, task.id, rep, target, phase, attempt, pass), H.runtimeStore);
   const fixAttempt = (lane, iter) => ({ lane: lane.id, iter, attempt_id: lane.attempt_id });
   const verifiedRepros = (task) => (task.repros ?? []).filter((rep) => rep.status === "verified");
   const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
-  const isConvergeableUnconfirmed = (rep) => rep.status === "rejected" ||
+  const isConvergeableUnconfirmed = (rep) => (rep.status === "rejected" && !rep.failed_on_review) ||
     (rep.status === "unresolved" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && !rep.cites_stakes && parseCite(rep.cites).id !== "STAKES");
   const creditOnHead = (s, lane, task) => {
     const target = implRuntimeTarget(s, lane.id);
@@ -7781,22 +7822,28 @@ export function registerImplTools(tools, H) {
     return checks.every((row, i) => row === r.checks[i]) ? r : { ...r, all_passed: false, checks };
   }
 
+  // The head of the lane's last recorded try, or what its first one starts from.
+  const headAtAssignment = (s, lane) =>
+    lane.last_head_sha ?? git(repoPath(s, laneRepo(s, lane)), ["rev-parse", "-q", "--verify", `${lane.start_from}^{commit}`], { allowFail: true }) ?? lane.start_from;
+
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
   // there, verified ones put back and run, rejected ones shown in prose. A workspace run's command carries its repo like a plan check.
   function writeReprosFile(s, task, lane, outDir) {
     if (!reproOn(s)) return null;
     const reps = (task.repros ?? []).filter((r) => ["verified", "rejected"].includes(r.status) || (!s.repro_container?.on && r.status === "proposed"));
     if (!reps.length) return null;
+    const isStored = LC.lifecycleOn(s);
     const lr = laneRepo(s, lane);
     const rows = reps.map((r) => ({
       id: r.id, name: `${task.id}/${r.id}`, file: r.file, cmd: withRepo(multi(s) ? (r.repo ?? lr) : null, r.cmd), behaviour: r.behaviour, status: r.status,
       reviewed_sha: r.reviewed_sha, from_lane: r.from_lane, content_file: r.content_file, ...testFileDigests(s, r),
       last_run: r.last_run ?? null, reject_reason: r.reject_reason ?? null,
+      ...(isStored ? { failed_tests: r.verified_on?.failed_tests ?? null, refuted: r.refuted === true } : {}),
     }));
     const file = path.join(outDir, "repros.json");
     // judge "container": the tracker reruns verified reproductions in the approved service (runRepros), so lane-iter never
     // runs them on the host, whose runtime may not be the recipe's (a host PHP 7.4 for a PHPUnit that needs 8.4)
-    fs.writeFileSync(file, JSON.stringify({ judge: s.repro_container?.on ? "container" : "host", repros: rows }, null, 2) + "\n");
+    fs.writeFileSync(file, JSON.stringify({ judge: s.repro_container?.on ? "container" : "host", ...(isStored ? { tracker: s.tracker_file } : {}), repros: rows }, null, 2) + "\n");
     const ids = (st) => reps.filter((r) => r.status === st).map((r) => r.id);
     return { file, to_verify: ids("proposed"), carried: ids("verified"), not_kept: ids("rejected") };
   }
@@ -7804,9 +7851,14 @@ export function registerImplTools(tools, H) {
   // record_lane_iteration: what lane-iter did with the reproductions (result.json `repros` and the `repro` check rows) goes onto
   // the task's repros: verified or rejected, how each check ended, and an edit or deletion of a verified file, which is held
   // for the attester until an attestation answers it (attestFlags). Returns {history, answer} or null when there is nothing to say.
+  const addTestResult = (rep, on, { commit, exit, run, log, started_at, environment_fingerprint }, passed) => {
+    (rep.results ??= []).push({ on, commit, cmd: rep.cmd, content_sha256: rep.content_sha256, exit, passed, run: run ?? null, environment_fingerprint: environment_fingerprint ?? null,
+      started_at: started_at ?? null, ...(log ? { log } : {}) });
+  };
   function applyReproResults(s, lane, task, r) {
     if (!reproOn(s) || !Array.isArray(r.repros) || !r.repros.length) return null;
-    const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], blocked: [], edited: [], deleted: [] };
+    const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], blocked: [], edited: [], deleted: [], lane_wrote: [] };
+    const isStored = LC.lifecycleOn(s);
     for (const x of r.repros) {
       const rep = (task.repros ?? []).find((q) => q.id === x.id);
       // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
@@ -7816,19 +7868,27 @@ export function registerImplTools(tools, H) {
         rep.status = "rejected";
         rep.reject_reason = x.reason ?? "rejected";
         rep.rejected_at = H.nowIso();
+        if (x.refuted) rep.refuted = true;
+        if (x.reviewed_run) addTestResult(rep, "reviewed commit", x.reviewed_run, x.refuted === true);
         out.rejected.push({ id: rep.id, reason: rep.reject_reason });
         H.pushEvent(s, `repro ${tag} rejected: ${rep.reject_reason}`);
         continue;
       }
       if (x.outcome === "verified" && !s.repro_container?.on) {
         rep.status = "verified";
-        rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
+        const sameCommit = isStored || x.same_commit === true;
+        rep.verified_on = { sha: isStored ? x.reviewed_sha : x.base_sha, lane: lane.id, iter: r.iter, same_commit: sameCommit, exit: (isStored ? x.reviewed_run : x).exit ?? null, at: H.nowIso(),
+          ...(isStored ? { failed_tests: x.failed_tests } : {}) };
+        if (isStored) addTestResult(rep, "reviewed commit", x.reviewed_run, false);
         out.verified.push(rep.id);
-        H.pushEvent(s, `repro ${tag} verified: it fails on ${String(x.base_sha).slice(0, 10)}${x.same_commit === true ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);
+        H.pushEvent(s, `repro ${tag} verified: it fails on ${String(rep.verified_on.sha).slice(0, 10)}${sameCommit ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);
       }
       if (rep.status !== "verified") continue;
       if (x.restored) out.restored.push(rep.id);
+      if (x.lane_wrote) out.lane_wrote.push(rep.id);
+      if (x.base_run) addTestResult(rep, "lane start", x.base_run, x.base_run.passed);
       const row = (r.checks ?? []).find((c) => c.repro === rep.id);
+      if (row && isStored) addTestResult(rep, "lane head", row, checkOk(row));
       if (row?.blocked && !s.repro_container?.on) {
         // it could not start on this machine: no test ran, so it neither passed nor failed (a passing credit stays withdrawn)
         rep.last_run = { lane: lane.id, iter: r.iter, head_sha: r.head_sha, passed: null, blocked: row.blocked };
@@ -7883,6 +7943,7 @@ export function registerImplTools(tools, H) {
   };
   const reproMergeRows = (s, mergingIds, existing) => {
     const rows = [];
+    if (LC.lifecycleOn(s)) return rows;
     for (const t of s.tasks) {
       if (t.status !== "done") continue;
       for (const rep of t.repros ?? []) {
@@ -7911,6 +7972,19 @@ export function registerImplTools(tools, H) {
     }
     return rows;
   };
+  /**
+   * assign_wave_merge, test lifecycle on: a row per stored test of a lane that lands in this wave, or landed before without a merge that
+   * passed the test. It runs by itself after every other check. One that passed at the merge of an earlier wave is due no more.
+   */
+  const storedTestRows = (s, wave, mergingIds) => !LC.lifecycleOn(s) ? [] : s.tasks.filter((task) => task.status === "done").flatMap((task) => (task.repros ?? []).flatMap((rep) => {
+    const lane = laneBehindMergeTest(s, rep, mergingIds);
+    if (!lane || ![undefined, wave.n].includes(rep.merge_passed_wave)) return [];
+    const id = `${task.id}/${rep.id}`;
+    const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
+    const { file, content_file, content_sha256 } = rep;
+    return [{ ac: null, cmd, repro: id, lane: lane.id, repros: [{ id, lane: lane.id }], carried: !mergingIds.has(lane.id),
+      ...(s.repro_container?.on ? { container_only: true } : { test: { id, file, cmd, content_file, content_sha256, failed_tests: rep.verified_on.failed_tests } }) }];
+  }));
   // assign_wave_merge: one entry per reproduction a merge row names ({task, id, lane, carried}); carried: its lane merged in
   // an earlier wave or was superseded, so its reproduction is on every merged head from now on
   const reproRowsOf = (s, rows) => {
@@ -7960,6 +8034,7 @@ export function registerImplTools(tools, H) {
         exit: 1, acceptance_valid: false, acceptance_reason: `assigned reproduction ${key} has no merge result` });
       if (rep) {
         rep.merge = { wave: wave.n, passed: false, at: H.nowIso() };
+        if (LC.lifecycleOn(s)) delete rep.merge_passed_wave;
         H.pushEvent(s, `repro ${key} FAILED on the merged head (wave ${wave.n}): assigned, but the merge has no result for it`);
       }
     }
@@ -7998,6 +8073,10 @@ export function registerImplTools(tools, H) {
         }
         const passed = hostPassed && !reason;
         rep.merge = { wave: wave.n, passed, at: H.nowIso() };
+        if (LC.lifecycleOn(s)) {
+          if (!proof) addTestResult(rep, "merged head", c, passed);
+          if (!passed) delete rep.merge_passed_wave;
+        }
         if (passed && !rep.merge_passed_wave) {
           rep.merge_passed_wave = wave.n;
           H.pushEvent(s, `repro ${x.id} passed on the merged head (wave ${wave.n})`);
@@ -8634,8 +8713,7 @@ export function registerImplTools(tools, H) {
       const mutationFile = s.mutation === true ? path.join(outDir, "mutation.json") : null;
       if (mutationFile) {
         fs.mkdirSync(mutationDir(s, lane), { recursive: true });
-        const laneHead = lane.last_head_sha ?? git(repoPath(s, lr), ["rev-parse", "-q", "--verify", `${lane.start_from}^{commit}`], { allowFail: true }) ?? lane.start_from;
-        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, laneHead), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: task.confirmed_claims ?? [], ...(LC.lifecycleOn(s) ? { test_lifecycle: true } : {}) };
+        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, headAtAssignment(s, lane)), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: task.confirmed_claims ?? [], ...(LC.lifecycleOn(s) ? { test_lifecycle: true } : {}) };
         fs.writeFileSync(mutationFile, JSON.stringify(mutationPlan, null, 2) + "\n");
       }
       fs.writeFileSync(setupFile, JSON.stringify(repoOf(s, lr).setup_cmds ?? [], null, 2) + "\n");
@@ -8739,7 +8817,7 @@ export function registerImplTools(tools, H) {
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         ...(twinsFile ? ["--twins-file", twinsFile] : []),
         ...(mutationFile ? ["--mutation-file", mutationFile] : []),
-        ...(LC.lifecycleOn(s) ? ["--test-lifecycle", "1"] : []),
+        ...(LC.lifecycleOn(s) ? ["--test-lifecycle", "1", "--try-base", headAtAssignment(s, lane)] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -9031,7 +9109,7 @@ export function registerImplTools(tools, H) {
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
       // change, and the usual cause is a step that is already on the base. A conflict lane whose branch was already
       // contained legitimately has an empty diff; it is attested as before.
-      const emptyDiff = r.committed === false && Array.isArray(effResult.changed_files) && effResult.changed_files.length === 0 && !lane.conflict_branch;
+      const emptyDiff = r.committed === false && !r.held_commit && Array.isArray(effResult.changed_files) && effResult.changed_files.length === 0 && !lane.conflict_branch;
       // an empty diff with a failing check is a different case from a step already on base: the executor did nothing
       // useful, so the lane iterates again (the next prompt says so); twice in a row it goes back to routing
       const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
@@ -9195,7 +9273,7 @@ export function registerImplTools(tools, H) {
   // itself leaves committed false but moves the head), else null. Only explicit fields count: an older result without
   // committed is judged by its checks alone. The exit code is reported in the reason, never judged.
   const executorRunFailure = (s, r, lane) => {
-    const noCommit = r.committed === false && typeof r.head_sha === "string" && r.head_sha === r.base_sha && !lane.conflict_branch;
+    const noCommit = r.committed === false && !r.held_commit && typeof r.head_sha === "string" && r.head_sha === r.base_sha && !lane.conflict_branch;
     if (!noCommit || TW.twinsAloneWereCorrected({ lane, owed: TW.owedTwins(s, taskOf(s, lane.task_id)), dir: twinsDir(s, lane) })) return null;
     if (s.mutation === true && MU.claimWasAdded({ lanes: s.lanes, lane, dir: mutationDir(s, lane), confirmed: taskOf(s, lane.task_id).confirmed_claims })) return null;
     const exit = Number.isInteger(r.executor_exit) ? `, executor exit ${r.executor_exit}` : "";
@@ -9236,7 +9314,7 @@ export function registerImplTools(tools, H) {
   ];
 
   // What the harness measured, stated as facts for the attester.
-  function harnessFacts(task, lane, { monotonicGate = false } = {}) {
+  function harnessFacts(task, lane, { monotonicGate = false, storedOnly = false } = {}) {
     const out = ["## Harness facts (measured by code, not reported by the implementer)", ...executionContext(lane)];
     const base = lane.base_checks;
     // A check that failed on the base says little: in one build it only ever meant "the test file does not exist
@@ -9260,7 +9338,7 @@ export function registerImplTools(tools, H) {
       // likely_weakened / test_disabled are listed with ids under "Test-integrity flags" for a FLAG answer each
       for (const x of fl.unclear ?? []) out.push(`- ${x.source === integrity.HEURISTIC_SOURCE ? "Heuristic" : "Jev"}: unclear, look closely at \`${x.file}\` (${x.why})`);
     }
-    out.push(...reproFacts(task, lane, { monotonicGate }));
+    out.push(...reproFacts(task, lane, { monotonicGate, storedOnly }));
     if (f.heuristic_review)
       out.push(`- Test edits were checked by the deterministic heuristic only (${f.jev_skipped ?? "TypeSafe did not run"}): it flags removed or loosened assertions and skip markers by their text and can miss subtler weakening, so read the changed tests yourself.`);
     out.push("");
@@ -9373,6 +9451,7 @@ export function registerImplTools(tools, H) {
       const outFile = path.join(dir, `attest-${n}.out.md`);
       const errFile = path.join(dir, `attest-${n}.err`);
       const propAcs = taskPropertyAcs(s, task);
+      const storedTests = LC.lifecycleOn(s) ? verifiedRepros(task) : [];
       const contract = reproOn(s) ? citeContract(s, task) : null;
       const listedParts = [
         contract?.some((x) => x.kind === "pin") && "pins",
@@ -9406,6 +9485,7 @@ export function registerImplTools(tools, H) {
               const hit = result?.checks?.find((x) => x.cmd === c.cmd);
               return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}${hit?.delta_ok ? ` (passes by delta: it already failed on the run's base and shows no failure line beyond the ${hit.baseline_count} baseline one(s))` : ""}`;
             })
+          : storedTests.length ? storedTests.map((rep) => `- the reviewer's stored test ${rep.id}, \`${rep.cmd}\` -> ${rep.last_run?.head_sha === lane.last_head_sha && rep.last_run.passed ? "passed" : "did not pass"} (stored at ${rep.content_file})`)
           : ["No automated check exists; judge the diff against the plan step."]),
         ...propAcs.flatMap((a) => {
           const hit = result?.checks?.find((x) => x.ac === a.ac && x.property);
@@ -9420,7 +9500,7 @@ export function registerImplTools(tools, H) {
         `QA receipts the implementer saved (screenshots/logs of the real run) are in ${lane.qa_dir}. Receipts are required only for a change to a UI a person sees or clicks (a web page, an app screen); for such a change, missing receipts mean NOT-FIXED. A library API, CLI output, config or docs change needs none, so do not count their absence against it.`,
         "",
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
-        ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
+        ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true, storedOnly: LC.lifecycleOn(s) }),
         ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, notRun: twinsNotRun, dir: twinsDir(s, lane), read: twinsRead, unanswered: twinReattest ?? [] }),
         ...MU.claimsSection({ claims, unanswered: claimReattest ?? [], unplainLine: prev?.unplain_line }),
         ...(flags.length
@@ -9445,7 +9525,7 @@ export function registerImplTools(tools, H) {
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
         `- ${SUPPRESSION_DEFECT} Name the directive, the check and the wrong behaviour it now accepts: NOT-FIXED. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a defect.`,
         "- A comment is not a defect by itself and needs no answer here. A comment that is the only evidence for an acceptance check means the behaviour is missing.",
-        ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
+        ...(task.local_checks.length || storedTests.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...(s.cheat_list === true ? [CHEAT_LIST_HEADING, laneCheatList(s, lane, result), ""] : []),
         ...priorSec.lines,
@@ -9464,7 +9544,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true })), ...(LC.lifecycleOn(s) ? STORED_TEST_RULES : [])] : []),
         ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         ...(earlier.length ? [`Write the ${earlier.length} EARLIER line(s) asked for above before the lines asked for next.`] : []),
         reproOn(s)
@@ -9944,12 +10024,15 @@ export function registerImplTools(tools, H) {
           const run = runs.find((item) => item.id === rep.id);
           appendReproRun(rep, run);
           const reason = reproCredit(s, task, rep, target, "validate", attempt, false);
-          if (!reason && run.class === "confirmed") {
+          if (!reason && run.not_kept) {
+            Object.assign(rep, { status: "rejected", reject_reason: run.not_kept, failed_on_review: true });
+          } else if (!reason && run.class === "confirmed") {
             rep.status = "verified";
-            rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id };
+            rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id, ...(LC.lifecycleOn(s) ? { failed_tests: run.failed_tests } : {}) };
           } else if (!reason && run.class === "refuted") {
             rep.status = "rejected";
             rep.reject_reason = "reproduction passed on the reviewed head";
+            if (LC.lifecycleOn(s)) rep.refuted = true;
           } else {
             rep.status = "unresolved";
             rep.unresolved_reason = reason ?? run.reason ?? "the reproduction could not be classified";
@@ -9994,6 +10077,8 @@ export function registerImplTools(tools, H) {
       if (staleMerge.length) {
         throw new ToolError(`cannot merge lane(s) with unverified or pre-upgrade divergent diff evidence: ${staleMerge.map(({ issue }) => issue.reason).join("; ")}`);
       }
+      const holders = LC.lifecycleOn(s) ? mergeable(s).flatMap((lane) => heldStoredTest(s, lane)) : [];
+      if (holders.length) throw new ToolError(`cannot merge ${holders.map(({ lane, commit, test }) => `${lane.id}: commit ${commit} of its branch ${lane.branch} holds ${test.file}, the path of the stored test ${lane.task_id}/${test.id}`).join("; ")}. No commit may hold it: reset_lane the lane and run its task again`);
       const moved = mergeable(s).filter((l) => l.accepted).map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) })).filter(({ l, tip }) => tip !== l.accepted_head);
       if (moved.length) throw new ToolError(`accepted lane(s) moved since the operator accepted them: ${moved.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip ?? "(missing)"}, accepted_head ${l.accepted_head}`).join("; ")} — reset the branch to its accepted_head, then assign_wave_merge again`);
       const drifted = H.git ? [] : mergeable(s)
@@ -10014,6 +10099,7 @@ export function registerImplTools(tools, H) {
       // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
       const landingApproved = lanes.flatMap((l) => approvedEditsAt(taskOf(s, l.task_id), waveBase(s, wave, taskRepo(s, taskOf(s, l.task_id)))));
       const mergeRows = (() => { const rows = mergeRun.map((c) => ({ ...withOracle(s, withProperty(s, c), landingApproved) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })();
+      const storedRows = storedTestRows(s, wave, new Set(lanes.map((l) => l.id)));
       const since = changedSince(s);
       const assumptionChecks = assumptionCheckRows(s);
       const manifest = {
@@ -10039,6 +10125,7 @@ export function registerImplTools(tools, H) {
           verification: s.verification,
           ...(obligations.activated.length ? { activated_verification: obligations.activated } : {}),
           merge: mergeRows,
+          ...(storedRows.length ? { stored_tests: storedRows } : {}),
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
           // handed to it when a task was closed in its favour) and those the run holds (a task resolved on_base).
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
@@ -10062,7 +10149,7 @@ export function registerImplTools(tools, H) {
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
       // repro_rows: every reproduction a merge row of this manifest names, kept in run state (the worker writes only its
       // result): record_wave_merge requires a result for each, whatever the result or an edited manifest says
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, mergeRows), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, [...mergeRows, ...storedRows]), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -10174,7 +10261,7 @@ export function registerImplTools(tools, H) {
   function mergeRuntimeProof(s, wave, result) {
     if (!s.runtime || result.errors?.length || result.conflicts?.length) return { claims: [], passing: false };
     const manifest = readJson(wave.merge_assigned.manifest_file, "merge manifest");
-    const rows = Object.values(manifest.checks).flat().filter((row) => !s.repro_container?.on || !row.repro || row.ac);
+    const rows = Object.values(manifest.checks).flat().filter((row) => !hasOwnProof(s) || !row.repro || row.ac);
     const deferred = new Set(wave.merge_assigned.deferred_merge_checks?.map((check) => check.ac));
     const completed = liveAcs(s).filter((ac) => !deferred.has(ac.ac) && !openTasks(s).some((task) => deliversAcs(task).includes(ac.ac)));
     const claims = withoutFinalManual(s, [
@@ -10237,6 +10324,24 @@ export function registerImplTools(tools, H) {
     }
     for (const n of notes) H.pushEvent(s, n);
     return notes;
+  }
+
+  /** Opens the repair task of a stored test that failed at the last attempt of its merge. The test moves there with its record and is the task's only check. */
+  function repairStoredTest(s, wave, row, hostSecrets) {
+    const [holderId, id] = row.repro.split("/");
+    const holder = taskOf(s, holderId);
+    const rep = holder.repros.find((test) => test.id === id);
+    const task = addTask(s, {
+      title: `Make the reviewer's stored test ${row.repro} pass: ${rep.behaviour.slice(0, 80)}`,
+      plan_step: null,
+      step_text: `The reviewer's stored test ${row.repro} does not pass on the merged integration branch (wave ${wave.n}): ${row.acceptance_reason ?? `exit ${row.exit}`}. It shows: ${rep.behaviour}. Make it pass without breaking the other checks.\n\nLast output:\n${redactedLogTail(row.log, hostSecrets)}`,
+      source: "verification",
+      ...(multi(s) ? { repo: checkRepo(row.cmd) } : {}),
+    });
+    holder.repros = holder.repros.filter((test) => test !== rep);
+    task.repros = [{ ...rep, passed: null, moved_from: row.repro }];
+    note(task, wave.n, `the stored test ${row.repro} failed on the merged head in wave ${wave.n} and is now ${task.id}/${rep.id}`);
+    return task;
   }
 
   tools.record_wave_merge = {
@@ -10500,7 +10605,9 @@ export function registerImplTools(tools, H) {
       const deterministic = Boolean(failureSignature && priorMerge?.failure_signature === failureSignature && priorMerge.head_sha === mergedHead);
       if (deterministic) H.pushEvent(s, `wave ${wave.n} verification failed again on ${String(mergedHead).slice(0, 12)} with the same failure lines: repair task now, no further retry`);
       wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2 && !deterministic;
-      const unownedFailures = failing.filter(({ cmd }) => !s.tasks.some((t) =>
+      const isStoredTest = ({ repro }) => LC.lifecycleOn(s) && Boolean(repro);
+      if (!wave.verification_retry) newTasks.push(...failing.filter(isStoredTest).map((row) => repairStoredTest(s, wave, row, hostSecrets).id));
+      const unownedFailures = failing.filter((row) => !isStoredTest(row)).filter(({ cmd }) => !s.tasks.some((t) =>
         t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks.some((check) => check.cmd === cmd)));
       for (const group of wave.verification_retry ? [] : groupVerificationFailures(unownedFailures, deltas, wave.merge_assigned.out_dir)) {
         const repairs = group.map(([cmd, rows]) => {
@@ -13298,6 +13405,12 @@ export function registerImplTools(tools, H) {
     const containerFailed = new Set((row.container_failures ?? []).map((f) => f.claim));
     const foreign = [...containerFailed].find((claim) => !reproIds.has(claim));
     if (foreign) throw new ToolError(`lane ${lane.id}: the recorded iteration failed ${foreign} in the container`);
+    const passedInLastTry = (rep) => rep.passed?.lane === lane.id && rep.passed.head_sha === lane.last_head_sha && (s.repro_container?.on
+      ? !reproCredit(s, task, rep, implRuntimeTarget(s, lane.id), "fix", fixAttempt(lane, row.iter))
+      : checks.some((c) => c.repro === rep.id && checkOk(c)));
+    const notShown = LC.lifecycleOn(s) ? verifiedRepros(task).filter((rep) => !passedInLastTry(rep)) : [];
+    if (notShown.length)
+      throw new ToolError(`lane ${lane.id}: the stored test ${notShown.map((rep) => `${task.id}/${rep.id}`).join(", ")} has no pass in the recorded iteration on ${lane.last_head_sha.slice(0, 10)}, so the fix is not shown; re-run the lane, or retire the test with disposition_repro`);
     const hostRedRepro = checks.find((c) => c.repro && !checkOk(c) && !hostReproSkipped(s, c));
     if (s.runtime && hostRedRepro)
       throw new ToolError(`lane ${lane.id}: reproduction ${hostRedRepro.repro} failed on the host in the recorded iteration (${hostFailure(hostRedRepro)}), so its container checks never ran; re-run the lane`);
@@ -13307,6 +13420,7 @@ export function registerImplTools(tools, H) {
       return receipt?.outcome === "verified" && receipt.claim === claim;
     };
     const kept = (rep) => {
+      if (LC.lifecycleOn(s)) return rep.status === "verified";
       const host = checks.find((c) => c.repro === rep.id);
       return rep.status === "verified" && rep.passed?.lane === lane.id && rep.passed?.head_sha === lane.last_head_sha &&
         !!host && checkOk(host) && (s.repro_container?.on

@@ -22,7 +22,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { nodeReportFlags } from "../server/repro-evidence.mjs";
+import { failedOnReview, nodeReportFlags, whyNotFixed } from "../server/repro-evidence.mjs";
+import { NotPlaced, commitWithTest, pathIn, quoted, refuseCommitsWith, storedBytes, takeOut, takingTheirPath, whilePlaced } from "../server/temporary-tests.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
@@ -80,8 +81,11 @@ const FLAGS = [
   // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
   // passes_with after the executor, and to fail with fails_with before it unless a recorded try already saw that (failed_before)
   "review-rule-file",
-  // "1": the build has the test lifecycle on, so each check row names its run, its stage and the files it ran on
+  // "1": the build has the test lifecycle on, so each check row names its run, its stage and the files it ran on, and no commit holds a
+  // reviewer's stored test
   "test-lifecycle",
+  // the commit that the lane's branch was at when its last recorded try ended, or that it starts from
+  "try-base",
 ];
 
 export class InfraError extends Error {}
@@ -370,6 +374,7 @@ const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 // is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
 // With `keepIn` (a path that does not exist yet) the report is written there and kept; the other options are nodeReportFlags's.
+// With `named`, collectLines(), called before collect(), returns the text of the report that names each test.
 export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}) {
   if (keepIn) fs.mkdirSync(keepIn);
   const dir = keepIn ?? fs.mkdtempSync(path.join(os.tmpdir(), "sr-node-report-"));
@@ -377,13 +382,15 @@ export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}
   const plan = nodeReportFlags(dir, cmd, (p) => pathToFileURL(p).href, path.join, original, reportOptions);
   for (const file of plan.files) fs.writeFileSync(file.path, file.source, { mode: 0o600 });
   const out = { ...env, NODE_OPTIONS: [original, plan.flags].filter(Boolean).join(" "), SR_NODE_REPORT_RESTORE: original === undefined ? "" : `=${original}` };
+  const textOf = (file) => {
+    try { return fs.readFileSync(file, "utf8") || null; } catch { return null; }
+  };
   const collect = () => {
-    let text = null;
-    try { text = fs.readFileSync(plan.report, "utf8") || null; } catch {}
+    const text = textOf(plan.report);
     if (!keepIn) fs.rmSync(dir, { recursive: true, force: true });
     return text;
   };
-  return { env: out, dir, collect };
+  return { env: out, dir, collect, collectLines: () => textOf(plan.lines) };
 }
 
 const NEEDS_NO_QUOTING = /^[\w./+@%:,=-]+$/;
@@ -423,7 +430,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
       const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail, reportPath: report.dir, identify });
-      return { ...run, report: report.collect() };
+      return { ...run, ...(nodeReport.named && { testLines: report.collectLines() }), report: report.collect() };
     } catch (e) { report.collect(); throw e; }
   }
   const env = { ...process.env, ...extraEnv, PATH: pathEnv };
@@ -441,7 +448,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
 
 // SIGTERM/SIGINT/SIGHUP: stop every group we started (TERM, KILL after the grace period), release
 // the pidfile, exit 128+n.
-function stopOnSignals(release, extraStop) {
+export function stopOnSignals(release, extraStop) {
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     process.on(sig, async () => {
       if (stopping) return;
@@ -995,20 +1002,8 @@ export function readRepros(file) {
 // Where a reproduction file is written, or why it may not be: a plain path under the worktree (also once the symlinks
 // of its directories are followed) that git would not ignore.
 function reproTarget(wt, rel) {
-  if (!rel || rel.startsWith("/") || rel.includes("\0") || rel.split("/").some((p) => !p || p === ".." || p === "."))
-    return { problem: `FILE ${JSON.stringify(rel)} is not a plain path relative to the repo root` };
-  const abs = path.join(wt, rel);
-  let dir = path.dirname(abs);
-  while (!fs.existsSync(dir) && dir !== wt) dir = path.dirname(dir);
-  let real;
-  let root;
-  try {
-    real = fs.realpathSync(dir);
-    root = fs.realpathSync(wt);
-  } catch (e) {
-    return { problem: `FILE ${rel} cannot be resolved: ${e.message}` };
-  }
-  if (real !== root && !real.startsWith(root + path.sep)) return { problem: `FILE ${rel} resolves outside the worktree (a symlinked directory)` };
+  const { abs, problem } = pathIn(wt, rel);
+  if (problem) return { problem };
   if (gitOk(wt, ["check-ignore", "-q", "--", rel])) return { problem: `FILE ${rel} is ignored by git, so it could not be committed with the lane's work` };
   return { abs };
 }
@@ -1453,8 +1448,160 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
   return rows;
 }
 
+// ---- stored tests (a build with the test lifecycle on)
+// A reviewer's test lies in the run folder. It is in a checkout only while it runs, by itself (whilePlaced), so no commit holds it.
+
+const STORED_REPORTS = { nodeReport: { named: true }, vitestReport: true };
+
+/** Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. */
+async function runStoredTest(test, { dir, log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
+  try {
+    return await whilePlaced(dir, test, async () => {
+      const run = await runCheck(test.cmd, { cwd: dir, pathEnv, extraEnv, timeoutSec, log, ...STORED_REPORTS, identify: identify(stage) });
+      await haltIfStopping();
+      const { testLines, vitestReport } = run;
+      return judge(run, { text: logText(log), testLines, vitestReport, file: realPath(path.join(dir, test.file)) });
+    });
+  } catch (e) {
+    if (e instanceof NotPlaced) return { notPlaced: e.message };
+    throw e;
+  }
+}
+
+const judgedTest = (test) => ({ id: test.id, file: test.file, source: storedBytes(test).toString("utf8") });
+const recordAt = (commit, cmd, { exit, ...run }) => ({ commit, cmd, exit, ...recordOf(run) });
+
+/** The run on the reviewed commit, where the test has to fail: `failed_tests`, or `not_kept` with the reason; `passes` when it demonstrates nothing. */
+async function runOnReviewedCommit(test, commit, testGlobs, options) {
+  const judged = await runStoredTest(test, { ...options, stage: "reviewer test" }, (run, evidence) => {
+    const { ok, reason } = reproVerdict(run, options.log, options.dir, test.cmd, testGlobs, judgedTest(test));
+    return { run: recordAt(commit, test.cmd, run), passes: run.exit === 0 && !run.timed_out, tail: outputTail(options.log), ...(ok ? failedOnReview(evidence) : { not_kept: reason }) };
+  });
+  return judged.notPlaced ? { not_kept: judged.notPlaced } : judged;
+}
+
+/**
+ * The row of a run of a stored test on `commit`, on a lane and at a merge: accepted only when every test that failed on the reviewed
+ * commit has passed. `check` names the row; `options` are those of the run, with `setup`, the commands that prepared the checkout.
+ */
+export async function storedTestRow(check, test, commit, { setup, stage = "reviewer test", ...options }) {
+  const { dir, log, pathEnv } = options;
+  const own = { ...check, cmd: test.cmd, commit, check_kind: "static_assertion" };
+  const refuse = (row, reason) => ({ ...row, acceptance_valid: false, acceptance_reason: reason });
+  const row = await runStoredTest(test, { ...options, stage }, (run, evidence) => {
+    const { report, vitestReport, testLines, ...ran } = run;
+    const result = applyDelta(own, checkResult(own, recordedRow(ran), { revision: commit, cwd: dir, environment: environmentReceipt(dir, pathEnv, setup) }));
+    const text = evidence.text.replace(ANSI_STRIP, "");
+    const blocked = reproCannotStart(run, text);
+    if (blocked) return refuse({ ...result, blocked, execution_status: "did_not_run" }, `not run: ${blocked}`);
+    if (run.exit !== 0 || run.timed_out) return result;
+    const nonRun = nonRunReason(text);
+    if (nonRun) return refuse({ ...result, non_run: nonRun }, `exits without running a test: ${nonRun}`);
+    const unproven = unprovenBody(run, { cmd: test.cmd, root: dir, test: judgedTest(test), phase: "fix" });
+    return refuseUnproven(result, unproven ?? whyNotFixed(evidence, test.failed_tests));
+  });
+  return row.notPlaced ? refuse({ ...own, exit: 1, timed_out: false, log: null, execution_status: "did_not_run" }, `not run: ${row.notPlaced}`) : row;
+}
+
+const stateOn = (row, log) => {
+  if (checkPassed(row)) return { state: "passes", exit: row.exit };
+  if (row.blocked || !row.log || row.exit === 0) return { state: "not credited", exit: row.exit, reason: row.acceptance_reason };
+  return { state: "fails", exit: row.exit, tail: outputTail(log) };
+};
+
+/**
+ * Before the executor: each proposed test runs on the commit that its reviewer examined, where it has to fail, and each kept one on the
+ * commit that the lane starts from. `treeAt(commit, use)` calls `use(tree)` with a checkout of that commit.
+ */
+async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, treeAt, holdsAMerge, optionsFor }) {
+  const kept = [];
+  const outcomes = [];
+  const rejected = [];
+  const reviews = new Map();
+  const proposed = tests.filter(({ status }) => status === "proposed");
+  const isFree = new Set(takingTheirPath(wt, baseSha, proposed));
+  const logOf = (test, at) => path.join(outDir, `repro-${test.id}${at}.log`);
+  for (const commit of new Set([...isFree].map(({ reviewed_sha }) => reviewed_sha))) {
+    await treeAt(commit, async (tree) => {
+      for (const test of [...isFree].filter(({ reviewed_sha }) => reviewed_sha === commit)) {
+        await tree.ready();
+        reviews.set(test, await runOnReviewedCommit(test, commit, testGlobs, { ...optionsFor(commit), dir: tree.dir, log: logOf(test, "") }));
+      }
+    });
+  }
+  for (const test of tests) {
+    const { id, file, cmd, behaviour = "", reviewed_sha, content_sha256, status } = test;
+    if (status === "rejected") {
+      if (!test.refuted) rejected.push({ id, behaviour, reason: test.reject_reason });
+      continue;
+    }
+    const outcome = { id, file, cmd, behaviour, reviewed_sha, content_sha256, was: status, base_sha: baseSha };
+    outcomes.push(outcome);
+    const review = status === "proposed" ? reviews.get(test) ?? { not_kept: `${file} already exists on ${baseSha.slice(0, 10)}: a reproduction must be a new file` } : null;
+    if (review?.run) Object.assign(outcome, { start_run: review.run, reviewed_run: review.run });
+    if (review?.not_kept) {
+      Object.assign(outcome, { outcome: "rejected", reason: review.not_kept, ...(review.passes && { refuted: true }) });
+      if (!review.passes) rejected.push({ id, behaviour, reason: review.not_kept });
+      continue;
+    }
+    const own = { ...test, ...(review && { failed_tests: review.failed_tests, tail: review.tail }) };
+    Object.assign(outcome, { outcome: review ? "verified" : "carried", ...(review && { failed_tests: review.failed_tests, same_commit: reviewed_sha === baseSha }) });
+    if (judge === "container") own.now = { state: "container" };
+    else if (holdsAMerge) own.now = { state: "not run", reason: "the worktree holds a merge that is not finished" };
+    else if (review && reviewed_sha === baseSha) own.now = { state: "fails", exit: review.run.exit, tail: review.tail };
+    else {
+      const log = logOf(test, "-base");
+      const row = await storedTestRow({ ac: `repro ${id}`, repro: id }, own, baseSha, { ...optionsFor(baseSha), dir: wt, log });
+      own.now = stateOn(row, log);
+      own.base_run = { ...recordAt(baseSha, cmd, row), passed: checkPassed(row) };
+      outcome.base_run = own.base_run;
+    }
+    outcome.now = own.now.state;
+    kept.push(own);
+  }
+  return { kept, outcomes, rejected };
+}
+
+/** The stored tests in the executor's prompt: where each can be read, and the one command that runs it in the lane's worktree. */
+function storedTestSection({ kept, rejected }, baseSha, tracker) {
+  const lines = [];
+  if (kept.length) {
+    lines.push("", "## Stored tests of a reviewer (the harness runs each after you finish, and each must pass)",
+      "Each shows a defect: fix the code, not the test. The files are not in your worktree, and no commit may hold them. The harness puts one in place only to run it, and git refuses a commit with a file at its path. That path is taken: whatever you leave there is removed, so a test you want to keep needs another path. A test passes only when every case of it that failed on the commit the reviewer examined has passed.");
+    for (const { name, behaviour, content_file, file, reviewed_sha, now } of kept) {
+      const here = baseSha.slice(0, 10);
+      const states = {
+        fails: `fails (exit ${now.exit})`,
+        passes: "passes already, and has to keep passing",
+        container: "the tracker runs it in the approved environment's container after you finish; this machine may lack what it needs",
+      };
+      lines.push("", `- ${name}: ${behaviour || "(no description)"}`,
+        `  stored file, to read: \`${content_file}\``,
+        `  its path while it runs: \`${file}\``,
+        `  run it here: \`node ${quoted(TEMPORARY_RUN)} ${quoted(tracker)} ${name} --here\` (puts it in place, runs it and takes it out again)`,
+        `  it failed on ${String(reviewed_sha).slice(0, 10)}, the commit the reviewer examined`,
+        `  on ${here}, where you start: ${states[now.state] ?? `${now.state} (${now.reason})`}`);
+      if (now.tail) lines.push("  output:", "```", now.tail, "```");
+    }
+  }
+  return `${lines.join("\n")}${lines.length ? "\n" : ""}${reproSection({ kept: [], rejected }, baseSha)}`;
+}
+
+/**
+ * Moves the lane's branch back to `start`, because a commit since then holds a stored test: only an executor that switched the git hooks
+ * off can make one. The worktree of a conflict lane is removed, so that its merge starts again.
+ */
+function moveBranchBack({ repo, wt, branch, start, conflictBranch }) {
+  if (conflictBranch) fs.rmSync(wt, { recursive: true, force: true });
+  git(repo, ["update-ref", `refs/heads/${branch}`, start]);
+  if (fs.existsSync(wt)) git(wt, ["reset", "--hard"]);
+}
+
 // ---- lane iteration
 
+/** In the output folder of a try: per stored test the names that failed on the reviewed commit, which the tracker has only after the first try. */
+export const FAILED_ON_REVIEW = "failed-on-review.json";
+const TEMPORARY_RUN = fileURLToPath(new URL("temporary-run.mjs", import.meta.url));
 const TWIN_PIN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 function readTwinsFile(file) {
   if (!file) return null;
@@ -1830,19 +1977,26 @@ async function laneIter(flags, outDir, partial) {
   };
   const checkEnv = { ...qaEnv, PYTHONDONTWRITEBYTECODE: "1" };
   const childPidfile = path.join(outDir, "child.pid");
-  const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
 
-  // a writer orphaned by a killed earlier run must not keep editing the worktree we are about to reset
+  // a writer orphaned by a killed earlier run must not keep editing the worktree we are about to reset, nor commit while its hooks are staged anew
   await stopRecorded(childPidfile);
   fs.rmSync(childPidfile, { force: true });
   fs.rmSync(tagFileFor(childPidfile), { force: true });
+  const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
+
+  const testLifecycle = flags["test-lifecycle"] === "1";
+  const reproList = readRepros(abs("repros-file"));
+  const judge = reproJudge(abs("repros-file"));
+  const storedTests = testLifecycle ? reproList.filter(({ status }) => status !== "rejected") : [];
+  if (storedTests.length && branchExists(repo, branch) && commitWithTest(repo, flags["try-base"], branch, storedTests))
+    moveBranchBack({ repo, wt, branch, start: flags["try-base"], conflictBranch });
 
   const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch });
+  takeOut(wt, storedTests);
   const base_sha = (partial.base_sha = headSha(wt));
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
-  const testLifecycle = flags["test-lifecycle"] === "1";
   const identify = (stage) => (testLifecycle ? launchIdentity(stage, setup) : undefined);
   const runRow = async (stage, c, options) =>
     recordedRow(await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec: checkTimeout, ...options, identify: identify(stage) }));
@@ -2046,13 +2200,24 @@ async function laneIter(flags, outDir, partial) {
     partial.placed = placeModelFiles(placeList, wt);
     prompt += placedSection(partial.placed);
   }
-  const reproList = readRepros(abs("repros-file"));
-  const judge = reproJudge(abs("repros-file"));
-  const repro = reproList.length
-    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify })
-    : null;
+  const storedOptions = (extraEnv) => ({ setup, pathEnv, extraEnv, timeoutSec: checkTimeout, identify });
+  const holdsAMerge = Boolean(conflict) || mergeInProgress(wt);
+  const treeAt = async (commit, use) => {
+    if (commit === base_sha && !holdsAMerge) return use({ dir: wt, ready: () => {} });
+    const { withThrowawayWorktree } = await import("./twin-run.mjs");
+    const runDir = fs.mkdtempSync(path.join(outDir, "reviewed-run-"));
+    return withThrowawayWorktree({ repo, worktree: wt, suffix: "reviewed", holds: "commit a reviewer examined", headSha: commit, setup, secretFiles, pathEnv, extraEnv: checkEnv, setupTimeoutSec: setupTimeout, runDir, onStep: () => {} }, use);
+  };
+  const startTests = () => (testLifecycle
+    ? startStoredTests({ tests: reproList, wt, outDir, baseSha: base_sha, judge, testGlobs, treeAt, holdsAMerge,
+      optionsFor: (commit) => storedOptions(changedEnv(commit, `changed-files-${commit.slice(0, 10)}.txt`)) })
+    : startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify }));
+  const repro = reproList.length ? await startTests() : null;
   if (repro) partial.repros = repro.outcomes;
-  const reproText = repro ? reproSection(repro, base_sha) : "";
+  const reproText = !repro ? "" : testLifecycle ? storedTestSection(repro, base_sha, readJson(abs("repros-file"), "repros file").tracker) : reproSection(repro, base_sha);
+  const keptTests = testLifecycle ? takingTheirPath(wt, base_sha, repro?.kept ?? []) : [];
+  refuseCommitsWith(laneHooks, { worktree: wt, from: base_sha, tests: keptTests });
+  if (keptTests.length) writeJsonAtomic(path.join(outDir, FAILED_ON_REVIEW), Object.fromEntries(keptTests.map(({ id, failed_tests }) => [id, failed_tests ?? null])));
   prompt += reproText;
   const counterexamples = readCounterexamples(abs("counterexamples-file"));
   if (counterexamples.length) partial.counterexamples_restored = restoreCounterexamples(counterexamples, wt);
@@ -2110,6 +2275,18 @@ async function laneIter(flags, outDir, partial) {
     executor_exit: run.exit,
     executor_timed_out: executorTimedOut,
   };
+  const held = commitWithTest(repo, base_sha, branch, keptTests);
+  if (held) {
+    const facts = factsAt(base_sha);
+    moveBranchBack({ repo, wt, branch, start: base_sha, conflictBranch });
+    const reason = `commit ${held.commit} held ${held.test.file}, the path of the stored test ${held.test.name}, and no commit may hold it. The branch was moved back to ${base_sha}, where this try started, so what the try wrote is lost`;
+    return {
+      ...executorFields, committed: false, base_sha, head_sha: base_sha, setup: setupResults, held_commit: held.commit, repros: repro.outcomes,
+      checks: [{ ac: "stored test", cmd: "git commit", exit: 1, timed_out: false, log: null, acceptance_valid: false, acceptance_reason: reason }], all_passed: false,
+      ...facts, qa_dir: qaDir ?? null,
+    };
+  }
+  for (const { id } of takeOut(wt, keptTests)) repro.outcomes.find((outcome) => outcome.id === id).lane_wrote = true;
   if (conflict) {
     // checked before commitWork: its `git add -A` and commit would conclude the merge with the markers in it
     const post = conflictState(wt, scanBase);
@@ -2165,7 +2342,15 @@ async function laneIter(flags, outDir, partial) {
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
-  if (repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge, identify }));
+  if (testLifecycle && judge === "host") {
+    for (const test of repro?.kept ?? []) {
+      const { lane_wrote } = repro.outcomes.find(({ id }) => id === test.id);
+      const row = await storedTestRow({ ac: `repro ${test.id}`, repro: test.id, ...(test.base_run && { base_run: test.base_run }) }, test, head_sha,
+        { ...storedOptions(headCheckEnv), dir: wt, log: path.join(outDir, `repro-check-${test.id}.log`) });
+      results.push({ ...row, ...(lane_wrote && { note: `the lane had written a file at ${test.file}; it was removed, and the stored test ran` }) });
+    }
+  }
+  if (!testLifecycle && repro?.kept.length) results.push(...await finishRepros({ kept: repro.kept, outcomes: repro.outcomes, wt, headSha: head_sha, pathEnv, extraEnv: headCheckEnv, timeoutSec: checkTimeout, outDir, setup, judge, identify }));
   const counterexampleFailures = droppedCounterexamples(counterexamples, wt, head_sha);
   // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
   // a reproduction that could not start on this machine is blocked, not failed: the tracker holds it as an open risk
