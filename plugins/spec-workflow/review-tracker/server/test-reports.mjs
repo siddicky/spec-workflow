@@ -2,7 +2,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { DOMParser } from "@xmldom/xmldom";
 import { INSPECT_ONLY } from "../bin/check-delta.mjs";
-import { isLoadFailure } from "./repro-evidence.mjs";
+import { isAssertion, isLoadFailure } from "./repro-evidence.mjs";
 
 const shellSyntax = createRequire(import.meta.url)("sh-syntax/sync");
 
@@ -151,7 +151,38 @@ export function twinRunner(cmd) {
   return calls.some((call) => runsScript(call) || runsNodeTests(call)) ? { kind: "node" } : null;
 }
 
+const PACKAGE_RUNNER_WORD = /^(?:exec|run|dlx|-y|--yes|--no|--no-install|--bun|-s|--silent)$/;
+const MOVES_TEST_ROOT = /^(?:--root|--dir|-r)(?:=|$)/;
+
+/**
+ * What a command names to its test runner when it is one call of the runner itself, after at most one `cd <folder> &&`; null for
+ * every other command, since a script or a wrapper can run more than it names. `operands`: the words that are no option, and the
+ * options that move the folder in which the runner looks for tests. `byPart`: the runner also takes other files whose path holds the operand.
+ * @returns {{folder: string, operands: string[], byPart: boolean} | null}
+ */
+export function namedToRunner(cmd) {
+  const shell = parseShell(cmd);
+  const words = shell && appendableWords(cmd, shell);
+  const command = words && unwrapped(words);
+  if (!command || !words.slice(1, words.length - command.length).every((word) => PACKAGE_RUNNER_WORD.test(word))) return null;
+  const [program, first] = command.map((word) => path.basename(word));
+  if (!junitFlags(command) && !/^node(?:js)?$/.test(program)) return null;
+  const subcommands = { vitest: first === "run" ? 1 : 0, encore: 1, php: 2 }[program] ?? 0;
+  const { type, x } = shell.tree.stmts[0].cmd;
+  return {
+    folder: type === "BinaryCmd" ? argWords(x.cmd)[1] : ".",
+    operands: command.slice(1 + subcommands).filter((word) => !word.startsWith("-") || MOVES_TEST_ROOT.test(word)),
+    byPart: program === "vitest" || program === "encore",
+  };
+}
+
 const hasName = (testcase) => Boolean(testcase.getAttribute("name")?.trim());
+
+function failedByAssertion(failure) {
+  const type = failure.getAttribute("type");
+  const message = failure.getAttribute("message") ?? "";
+  return type ? isAssertion(type) : isAssertion(message.split(":")[0]) || /^assert\s/.test(message);
+}
 
 function testcaseResult(testcase) {
   const children = Array.from(testcase.childNodes);
@@ -160,7 +191,7 @@ function testcaseResult(testcase) {
   const failures = children.filter(({ nodeName }) => nodeName === "failure");
   if (!failures.length) return { result: has("error") ? "error" : "passed" };
   const didNotLoad = failures.some((failure) => isLoadFailure({ type: failure.getAttribute("type") ?? "", message: failure.getAttribute("message") ?? "", text: failure.textContent }));
-  if (!didNotLoad) return { result: "failed" };
+  if (!didNotLoad) return { result: "failed", ...(failures.every(failedByAssertion) ? { assertion: true } : {}) };
   // Vitest reports a test file that did not load as a testcase named like the file
   const isTestFile = hasName(testcase) && testcase.getAttribute("name") === testcase.getAttribute("classname");
   return isTestFile ? { result: "failed", file_failure: true } : { result: "error" };
@@ -248,8 +279,8 @@ function testcaseName(testcase) {
  * around the testcase stands more than once in the report, so the name does not say which one the test is in.
  * A root `testsuite` without name, file and package is left out of `name`: every test of the report is inside it.
  * `error`: the testcase has an `error`, or its `failure` is code that did not load. `file_failure`: the entry is no test but
- * a test file that did not load. `unidentified`: the testcase has no name.
- * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unclear_suite?: true, unidentified?: true}[] | null}
+ * a test file that did not load. `unidentified`: the testcase has no name. `assertion`: the test failed by assertions alone.
+ * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unclear_suite?: true, unidentified?: true, assertion?: true}[] | null}
  */
 export function readJUnit(xml) {
   const text = String(xml ?? "").replace(/^\uFEFF/, "");

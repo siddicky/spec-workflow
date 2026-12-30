@@ -1,11 +1,13 @@
 import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { initGitRepo, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
+import { TRACKER_ROOT, cleanChildEnv, initGitRepo, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
 import { runMutations } from "../bin/mutation-run.mjs";
 import { claimWasAdded, claimsPath, claimsToConfirm, judgeMutation, mutationFailures, mutationSections } from "../server/mutation.mjs";
+import { namedToRunner } from "../server/test-reports.mjs";
 
 let T;
 // Node reads NODE_TEST_CONTEXT when a file registers its first hook or test, and setupTestEnv deletes it.
@@ -34,13 +36,13 @@ const claimOn = (name, answer) => ({ file: sourceOf(name), change: CHANGE, ...an
 const refusal = (caught_by, why) => `the answer \`caught_by\` ${JSON.stringify(caught_by)} does not count: ${why}`;
 
 let lanes = 0;
-/** A lane whose commit added one source file per name of `tests`, whose tests were there before; its own check runs only `checked`. */
-function makeLane(tests, added = {}, checked = "") {
+/** A lane whose commit added one source file per name of `tests`, whose tests were there before, and the tests of `added`; `extra` was there too. */
+function makeLane(tests, added = {}, { checked = "", extra = {} } = {}) {
   const root = path.join(T.root, `lane-${++lanes}`);
   const names = Object.keys(tests);
   const textOf = (files) => Object.fromEntries(Object.entries(files).map(([name, body]) => [testOf(name), header(name) + body]));
   const weak = `import test from "node:test";\n${names.map((name) => `import "../${sourceOf(name)}";`).join("\n")}\ntest("loads", () => {});\n${checked}`;
-  const repo = initGitRepo(path.join(root, "repo"), { [testOf("weak")]: weak, ...textOf(tests) });
+  const repo = initGitRepo(path.join(root, "repo"), { [testOf("weak")]: weak, ...extra, ...textOf(tests) });
   const base = repo.head();
   const sources = Object.fromEntries(names.map((name) => [sourceOf(name), "export const on = () => false;\n"]));
   for (const [file, text] of Object.entries({ ...sources, ...textOf(added) })) write(path.join(repo.dir, file), text);
@@ -60,11 +62,24 @@ async function rowsOf(lane, options, unproven = null) {
 }
 
 // A stand-in Vitest, whose report has a test without a name, one inside a suite and one whose name holds the report's own separator.
+// Both named tests fail with the failures that `REPORTED` has for the test file.
+const ASSERTION = '<failure type="AssertionError" message="expected true to be false"/>';
+const REPORTED = {
+  junit: ASSERTION,
+  bareAssert: '<failure message="assert True is False"/>',
+  bareName: '<failure message="AssertionError: no: it is on"/>',
+  typeError: '<failure type="TypeError" message="AssertionError: no"/>',
+  bareError: '<failure message="TypeError: assert is no function"/>',
+  noText: "<failure/>",
+  twoErrors: `${ASSERTION}<failure type="TypeError" message="no"/>`,
+};
 write(path.join(BIN, "vitest"), `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
 const args = process.argv.slice(2);
-const on = fs.readFileSync("src/junit.mjs", "utf8").includes("true");
-const failure = on ? '<failure type="AssertionError" message="expected true to be false"/>' : "";
+const [file, name] = args.map((arg) => /^(.*\\/)?(\\w+)\\.test\\.mjs/.exec(arg)).filter(Boolean).map(([, folder = "", base]) => [path.join(folder || ".", "../src", base + ".mjs"), base])[0];
+const on = fs.readFileSync(fs.existsSync(file) ? file : "src/" + name + ".mjs", "utf8").includes("true");
+const failure = on ? ${JSON.stringify(REPORTED)}[name] : "";
 const cases = '<testcase classname="a"/><testcase file="junit" classname="a" name="switch &gt; is off">' + failure + '</testcase><testcase classname="a" name="off | on">' + failure + "</testcase>";
 fs.writeFileSync(args.map((arg) => arg.match(/^--outputFile\\.junit=(.+)$/)?.[1]).find(Boolean), '<testsuites><testsuite name="s {&quot;} > ">' + cases + "</testsuite></testsuites>");
 process.stdout.write(on ? " Test Files  1 failed (1)\\n      Tests  2 failed | 1 passed (3)\\n" : " Test Files  1 passed (1)\\n      Tests  3 passed (3)\\n");
@@ -123,7 +138,7 @@ test("P-7.3 with the switch the prompt also offers to name an existing test, and
   const byReason = "An iteration that only adds a claim with a reason for one of these changes that has none in the claims file yet";
   assert.deepEqual(onlyIn(off, on), [`${byReason} needs no commit.`]);
   assert.deepEqual(onlyIn(on, off), [
-    `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(DIR)}\`. The command runs from the repo root (\`cd <folder> && <command>\` is fine) and names one test file, which was there before this step. The harness runs it without the change, with it and without it again: the test with that title must pass, fail by an assertion and pass again. Leave the entries that the file already has.`,
+    `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(DIR)}\`. The command is one call of the test runner from the repo root (\`cd <folder> && <command>\` is fine). It names one test file, which was there when this lane started, and nothing else beside options written as \`--option=value\`. The title is the whole title as the runner reports it, or the suites and the title joined by \` > \`. The harness runs the command without the change, with it and without it again: that test must pass, fail by an assertion and pass again. Another error is no catch, and neither is a test that this lane added. Leave the entries that the file already has.`,
     "The same with a named test in place of the reason:",
     JSON.stringify({ claims: [claimOn("a", { caught_by: { command: "<a command that names one test file>", test: "<the test's title>" } })] }),
     "A named test is no claim: it does not count toward this limit, and no reviewer has to confirm it.",
@@ -171,10 +186,21 @@ describe("with real runs", { concurrency: true }, () => {
     const lane = makeLane({
       node: `fs.appendFileSync(${JSON.stringify(counter)}, on() ? "changed " : "unchanged ");\ndescribe("switch", () => { ${IS_OFF} });`,
       junit: "",
-    });
-    const inVitest = (title) => caughtBy("junit", title, `vitest run ${testOf("junit")}`);
+      bareAssert: "",
+      bareName: "def test_is():",
+      kept: `describe("switch", () => { ${IS_OFF.replace("is off", "record > is off (now)?")} });`,
+      helper: `describe("in a helper", () => { ${IS_OFF} });`,
+      entry: `import "./helper.test.mjs";\n${IS_OFF}`,
+    }, {
+      kept: `describe("switch", () => { ${IS_OFF.replace("is off", "record > is off (now)?")} });\ntest("is new", () => {});`,
+    }, { extra: { "elsewhere/junit.test.mjs": "" } });
+    const inVitest = (title) => caughtBy("junit", title, "cd test && vitest run junit.test.mjs");
     const claims = [null, claimOn("node", { reason: "nobody calls it" }), claimOn("node", { caught_by: caughtBy("node", "is on") }),
-      claimOn("node", { caught_by: caughtBy("node") }), claimOn("junit", { caught_by: inVitest("is off") })];
+      claimOn("node", { caught_by: caughtBy("node") }), claimOn("junit", { caught_by: inVitest("switch > is off") }),
+      claimOn("bareAssert", { caught_by: caughtBy("bareAssert", "off | on", `vitest run ${testOf("bareAssert")}:6:1`) }),
+      claimOn("bareName", { caught_by: caughtBy("bareName", "off | on", `vitest --silent ${testOf("bareName")}::off::on`) }),
+      claimOn("kept", { caught_by: caughtBy("kept", "record > is off (now)?") }),
+      claimOn("helper", { caught_by: caughtBy("entry", "in a helper > is off") }), claimOn("entry", { caught_by: caughtBy("entry") })];
     const { result, rows } = await rowsOf(lane, { claims });
 
     assert.equal(fs.readFileSync(counter, "utf8"), "unchanged changed unchanged ");
@@ -188,7 +214,7 @@ describe("with real runs", { concurrency: true }, () => {
     assert.deepEqual(caught_by_logs, ["named-before.log", "named-changed.log", "named-after.log"].map(besideItsRuns));
     assert.deepEqual(caught_by_logs.map((log) => /not ok|✖/.test(fs.readFileSync(log, "utf8"))), [false, true, false]);
     assert.equal(result.runs.filter(({ cmd }) => cmd === caught_by.command).length, 3);
-    assert.equal(rows.junit.outcome, "caught", rows.junit.reason);
+    for (const name of ["junit", "bareAssert", "bareName", "kept", "helper", "entry"]) assert.equal(rows[name].outcome, "caught", rows[name].reason);
     const piped = await rowsOf({ ...lane, outDir: `${lane.outDir}-piped` }, { claims: [claimOn("junit", { caught_by: inVitest("off | on") })] });
     assert.equal(piped.rows.junit.outcome, "caught", piped.rows.junit.reason);
 
@@ -205,11 +231,42 @@ describe("with real runs", { concurrency: true }, () => {
     }
   });
 
+  test("P-7.1 lane-iter takes the switch from the mutation file, and the commit that the lane started from out of --base", () => {
+    const lane = makeLane({ started: IS_OFF });
+    const root = path.dirname(lane.worktree);
+    const git = (...args) => spawnSync("git", ["-C", lane.repo, ...args], { encoding: "utf8" }).stdout.trim();
+    const withoutTheTest = git("commit-tree", git("hash-object", "-t", "tree", "-w", "/dev/null"), "-m", "an older wave");
+    const claims_file = path.join(root, "claims.json");
+    write(claims_file, { claims: [claimOn("started", { caught_by: caughtBy("started") })] });
+    write(path.join(root, "checks.json"), lane.checks);
+    write(path.join(root, "prompt.md"), "do it");
+    const rowOf = (name, inFile, flag) => {
+      const outDir = path.join(root, name);
+      write(path.join(root, `${name}.json`), { base: withoutTheTest, claims_file, ...inFile });
+      const run = spawnSync(process.execPath, [path.join(TRACKER_ROOT, "bin", "lane-iter.mjs"), "--repo", lane.repo, "--worktree", lane.worktree, "--branch", "lane", "--base", lane.base,
+        "--iter", "1", "--path-env", PATH_ENV, "--hooks-dir", path.join(TRACKER_ROOT, "hooks", "no-push"), "--prompt-file", path.join(root, "prompt.md"), "--checks-file", path.join(root, "checks.json"),
+        "--out-dir", outDir, "--mutation-file", path.join(root, `${name}.json`), "--checks-only", "1", "--expect-head", lane.headSha, ...flag],
+      { encoding: "utf8", env: cleanChildEnv({ SPEC_RALPH_EXECUTOR_CMD: "true" }) });
+      assert.equal(run.status, 0, run.stderr);
+      const { mutation } = read(path.join(outDir, "result.json"));
+      assert.equal(mutation.ran, true, mutation.why);
+      return mutation.rows.find(({ file }) => file === sourceOf("started"));
+    };
+    const on = rowOf("on", { test_lifecycle: true }, []);
+    assert.equal(on.outcome, "caught", on.reason);
+    const off = rowOf("off", {}, ["--test-lifecycle", "1"]);
+    assert.deepEqual([off.outcome, Object.hasOwn(off, "caught_by")], ["survived", false]);
+  });
+
   test("P-7.2 a named test that does not catch the change leaves it open and says why", async () => {
     const counterOf = (name) => JSON.stringify(path.join(T.root, `${name}-runs`));
     const thirdRun = (name) => `fs.appendFileSync(${counterOf(name)}, "x");\nconst isThird = fs.readFileSync(${counterOf(name)}, "utf8") === "xxx";`;
     const SAME = 'test("is a function", () => assert.equal(typeof on, "function"));';
-    const cases = {
+    const BY_AN_ERROR = "the test fails with the change by an error and not by an assertion";
+    const ONE_FILE = "beside options written as `--option=value` the command must name one test file alone, and it names";
+    const notThere = (file) => `${file} is no test file of the commit that the lane started from`;
+    const addedIn = (name) => `the lane added this test: ${testOf(name)} did not have it at the commit that the lane started from`;
+    const outcomes = {
       passes: { body: SAME, title: "is a function", why: "the check passes with the change" },
       failsWithout: { body: 'test("is off", () => assert.fail());', why: "the command does not pass without the change: it exits 1" },
       failsAgain: { body: `${thirdRun("failsAgain")}\ntest("is off", () => assert.equal(on() || isThird, false));`, why: "the command does not pass again without the change: it exits 1" },
@@ -223,18 +280,46 @@ describe("with real runs", { concurrency: true }, () => {
       noReport: { body: `if (on()) process.exit(0);\n${IS_OFF}`, command: `node ${testOf("noReport")}`, why: "with the change, it left no readable report that names its tests" },
       noTitle: { body: IS_OFF, title: "off", why: "no test with this title passed without the change" },
       skipped: { body: `${SAME}\ntest("is off", { skip: !on() }, () => assert.fail());`, why: "no test with this title passed without the change" },
-      added: { body: "", command: `node --test ${testOf("own")}`, why: `${testOf("own")} is not in the commit that the lane started from` },
-      twoFiles: { body: IS_OFF, command: `node --test ${testOf("twoFiles")} ${testOf("weak")}`, why: "the command must name one test file, and it names 2" },
-      noTestFile: { body: IS_OFF, command: `node --test ${sourceOf("noTestFile")}`, why: "the command must name one test file, and it names 0" },
+      runtimeError: { body: 'test("is off", () => assert.equal((on() ? undefined : { id: 1 }).id, 1));', why: BY_AN_ERROR },
+      sameName: { body: 'for (const read of [on, () => on() && undefined.id]) test("is off", () => assert.equal(read(), false));', why: BY_AN_ERROR },
+      typeError: { body: "", title: "switch > is off", command: `vitest run ${testOf("typeError")}`, why: BY_AN_ERROR },
+      bareError: { body: "", title: "switch > is off", command: `vitest run ${testOf("bareError")}`, why: BY_AN_ERROR },
+      noText: { body: "", title: "switch > is off", command: `vitest run ${testOf("noText")}`, why: BY_AN_ERROR },
+      twoErrors: { body: "", title: "switch > is off", command: `vitest run ${testOf("twoErrors")}`, why: BY_AN_ERROR },
+    };
+    const titlesAndCommands = {
+      endOfTitle: { body: IS_OFF.replace("is off", "record > is off"), why: "no test with this title passed without the change" },
+      endOfPath: { body: `describe("outer", () => describe("inner", () => { ${IS_OFF} }));`, title: "inner > is off", why: "no test with this title passed without the change" },
+      endInVitest: { body: "", command: `vitest run ${testOf("endInVitest")}`, why: "no test with this title passed without the change" },
+      addedTest: { body: SAME, now: `${SAME}\n${IS_OFF}`, why: addedIn("addedTest") },
+      addedSuite: { body: `describe("old", () => { ${IS_OFF} });`, now: `for (const name of ["old", "new"]) describe(name, () => { ${IS_OFF} });`,
+        title: "new > is off", why: addedIn("addedSuite") },
+      addedInHelper: { body: SAME, now: `${SAME}\n${IS_OFF}`, command: `node --test ${testOf("importer")}`, why: addedIn("addedInHelper") },
+      importer: { body: 'import "./addedInHelper.test.mjs";', title: "is on", why: "no test with this title passed without the change" },
+      added: { body: "", command: `node --test ${testOf("own")}`, why: notThere(testOf("own")) },
+      twoFiles: { body: IS_OFF, command: `node --test ${testOf("twoFiles")} test/own*.mjs`, why: `${ONE_FILE} 2: ${testOf("twoFiles")}, test/own*.mjs` },
+      noFile: { body: IS_OFF, command: "node --test", why: `${ONE_FILE} 0: ` },
+      wildcard: { body: IS_OFF, command: "node --test test/wild*.test.mjs", why: "test/wild*.test.mjs is a wildcard, which can also run tests of another file" },
+      folder: { body: IS_OFF, command: "node --test test/", why: notThere("test/") },
+      noTestFile: { body: IS_OFF, command: "node --test other/plain.mjs", why: notThere("other/plain.mjs") },
+      inShell: { body: IS_OFF, command: `sh -c 'node --test ${testOf("inShell")}'`,
+        why: "the command must be one call of the test runner, after at most `cd <folder> &&`: a script or a wrapper can also run tests of another file" },
+      part: { body: "", title: "switch > is off", command: "cd test && vitest run part.test.mjs", why: "the command can also run test/apart.test.mjs" },
+      partOfName: { body: "", title: "switch > is off", command: `vitest run ${testOf("partOfName")}`, why: `the command can also run ${testOf("partOfName")}x` },
       unnamed: { body: IS_OFF, command: "go test ./...", why: "the command has no report that names its tests" },
       blank: { body: IS_OFF, title: " ", why: "it needs the texts `command` and `test`" },
       noCommand: { body: IS_OFF, command: 7, why: "it needs the texts `command` and `test`" },
     };
+    const cases = { ...outcomes, ...titlesAndCommands };
     const answers = Object.fromEntries(Object.entries(cases).map(([name, { title, command }]) => [name, caughtBy(name, title, command)]));
-    const lane = makeLane(Object.fromEntries(Object.entries(cases).map(([name, { body }]) => [name, body])), { own: "" });
+    const laneOf = (some) => makeLane(Object.fromEntries(Object.entries(some).map(([name, { body }]) => [name, body])),
+      { own: "", apart: "", ...Object.fromEntries(Object.entries(some).filter(([, { now }]) => now).map(([name, { now }]) => [name, now])) },
+      { extra: { "other/plain.mjs": "", [`${testOf("partOfName")}x`]: "" } });
     const claims = [...Object.entries(answers).map(([name, caught_by]) => claimOn(name, { caught_by, reason: "not read beside a named test" })),
       claimOn("passes", { reason: "nobody calls it" })];
-    const { result, rows } = await rowsOf(lane, { claims });
+    const lane = laneOf(outcomes);
+    const [{ result, rows: ofOutcomes }, { rows: ofOthers }] = await Promise.all([lane, laneOf(titlesAndCommands)].map((each) => rowsOf(each, { claims })));
+    const rows = { ...ofOutcomes, ...ofOthers };
     for (const [name, { why }] of Object.entries(cases)) {
       const { outcome, reason, caught_by, failed_tests, claim } = rows[name];
       assert.deepEqual({ outcome, reason, caught_by, failed_tests, claim }, { outcome: "survived", reason: refusal(answers[name], why), caught_by: answers[name],
@@ -242,13 +327,30 @@ describe("with real runs", { concurrency: true }, () => {
     }
     assert.deepEqual([rows.failsAgain, rows.passes, rows.failsWithout, rows.added].map(({ caught_by_logs }) => caught_by_logs.length), [3, 2, 1, 0]);
 
+    const direct = (operands, folder = ".", byPart = false) => ({ folder, operands, byPart });
+    const commands = {
+      "node --test --test-reporter=tap a.test.mjs": direct(["a.test.mjs"]),
+      "cd web && npx --yes vitest run a.test.ts": direct(["a.test.ts"], "web", true),
+      "vitest a.test.ts run": direct(["a.test.ts", "run"], ".", true),
+      "vitest run --root=web a.test.ts": direct(["--root=web", "a.test.ts"], ".", true),
+      "encore test a.test.ts": direct(["a.test.ts"], ".", true),
+      "php artisan test tests/ATest.php": direct(["tests/ATest.php"]),
+      "pytest run test_a.py": direct(["run", "test_a.py"]),
+      "pnpm -C web vitest run a.test.ts": null,
+      "npm test a.test.mjs": null,
+      "npx c8 node --test a.test.mjs": null,
+      "node --test a.test.mjs && node --test b.test.mjs": null,
+      "node --test 'a.test.mjs": null,
+    };
+    for (const [command, expected] of Object.entries(commands)) assert.deepEqual(namedToRunner(command), expected, command);
+
     const judged = judgeMutation({ raw: { ...result, rows: [rows.passes, { ...rows.noTitle, column: undefined }] }, headSha: lane.headSha, models: () => ({ executors: [], attester: {} }) });
     assert.equal(mutationFailures(judged)[0].reason,
       `no test noticed a change of src/noTitle.mjs:1 (${CHANGE}): \`false\` becomes \`true\`; ${rows.noTitle.reason}`);
     assert.equal(judged.rows[1].column, 1);
 
-    const partly = makeLane({ alone: IS_OFF, slow: "" }, {}, `import { on } from "../${sourceOf("slow")}";
-test("ends", { timeout: 300 }, () => on() && new Promise((resolve) => setTimeout(resolve, 2000)));\n`);
+    const partly = makeLane({ alone: IS_OFF, slow: "" }, {}, { checked: `import { on } from "../${sourceOf("slow")}";
+test("ends", { timeout: 300 }, () => on() && new Promise((resolve) => setTimeout(resolve, 2000)));\n` });
     const failingAt = async (failed, nth, unproven) => {
       let count = 0;
       const onStep = (step) => { if (step === failed && ++count === nth) throw new Error("the disk is full"); };

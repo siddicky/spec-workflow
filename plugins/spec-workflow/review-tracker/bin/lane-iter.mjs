@@ -69,7 +69,7 @@ const FLAGS = [
   // the wrong answers the lane's checks must reject ({"dir", "twins": [{pin, ac, wrong_answer, cmd, files}]}), run by twin-run.mjs
   // on the committed head once every check passed; their rows are result.json's "twins"
   "twins-file",
-  // the small changes of the task's code that the lane's checks must notice ({"base", "claims_file", "confirmed"}), run by
+  // the small changes of the task's code that the lane's checks must notice ({"base", "claims_file", "confirmed", "test_lifecycle"}), run by
   // mutation-run.mjs on the committed head once every check passed and every twin was rejected; result.json's "mutation"
   "mutation-file",
   // the task's agreed review rule ({"rule", "command", "fails_with", "passes_with", "failed_before"?}): its check has to print
@@ -1384,7 +1384,7 @@ function readMutationFile(file) {
   const j = readJson(path.resolve(file), "mutation file");
   if (typeof j?.base !== "string" || !j.base || !["string", "undefined"].includes(typeof j.claims_file) || !Array.isArray(j.confirmed ?? []))
     throw new InfraError(`mutation file ${file}: want {"base", "claims_file", "confirmed": []}`);
-  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [] };
+  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [], testLifecycle: j.test_lifecycle === true };
 }
 
 function readSetup(file) {
@@ -1777,7 +1777,7 @@ async function laneIter(flags, outDir, partial) {
     const { readClaims, runMutations } = await import("./mutation-run.mjs");
     const { claimsFile, ...plan } = mutationPlan;
     const { claims, problem } = readClaims(claimsFile);
-    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch), testLifecycle });
+    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch), startedFrom: base });
     return { mutation: { ...mutation, ...(problem && { claims_problem: problem }) } };
   };
   const wrongCodeRows = async (allPassed, revision, extraEnv) => {

@@ -37,9 +37,13 @@ const TAP_OUTPUT = `export default async function* (source) {
   yield* tap(marked(source));
 }
 `;
+/** Whether an error of this name is a failed assertion. The Node reporter runs this function from its source text too. */
+export function isAssertion(name) {
+  return /(?:^|[.\\])(?:AssertionError|AssertionFailedError|ExpectationFailedException)$/.test(name);
+}
 /**
  * Whether the failure of a test says that code did not load (a syntax error, a missing import), so no assertion judged a value.
- * Both report readers decide it here. The Node reporter runs this function from its source text, so it may use nothing outside itself.
+ * Both report readers decide it here. The Node reporter runs this function from its source text, so it may use nothing outside itself but `isAssertion`.
  * An assertion's own message is not searched for load phrases; an error it quotes on a line of its own is.
  * @param {{type?: string, code?: string, message?: string, text?: string}} failure `text`: what the runner printed for the failure
  */
@@ -56,7 +60,6 @@ export function isLoadFailure({ type = "", code = "", message = "", text = "" })
     "error loading dynamically imported module", "Importing a module script failed", "does not provide an export named", "is not exported by [\"']",
     "Unknown file extension", "is not defined by \"exports\"", "Missing \"[^\"]*\" specifier in", "No module named\\b", "cannot import name\\b",
     "(?:Class|Interface|Trait|Enum) \"[^\"]*\" not found", "Failed opening required", "syntax error, unexpected"].join("|"));
-  const isAssertion = (name) => /(?:^|[.\\])(?:AssertionError|AssertionFailedError|ExpectationFailedException)$/.test(name);
   const errorHead = /^(?:E\s+|Caused by: )?([\w.\\$]*(?:Error|Exception))(?: \[(\w+)\])?(?::|\s*$)/;
   if (loadType.test(type) || loadCodes.has(code)) return true;
   let asserting = isAssertion(type) || /^assert\s/.test(message);
@@ -71,6 +74,7 @@ export function isLoadFailure({ type = "", code = "", message = "", text = "" })
   return false;
 }
 const testLinesOutput = (timeoutsFail) => `import path from "node:path";
+${isAssertion}
 ${isLoadFailure}
 function isLoadError(thrown) {
   const errors = new Set([thrown]);
@@ -119,7 +123,7 @@ export default async function* (source) {
     if (event.type === "test:start") { started.splice(nesting, Infinity, place); continue; }
     if (details?.type === "file") { if (event.type === "test:fail") fileFailures++; yield closeGroup(); continue; }
     const suites = JSON.stringify(started[nesting]) === JSON.stringify(place) ? started.slice(0, nesting) : null;
-    group.push({ ...place, entry_file: entryFile, suites, result: details?.type === "suite" ? "suite" : resultOf(event) });
+    group.push({ ...place, entry_file: entryFile, suites, result: details?.type === "suite" ? "suite" : resultOf(event), assertion: isAssertion(String(details?.error?.cause?.name)) });
   }
   yield closeGroup() + JSON.stringify({ end: true, file_failures: fileFailures, main_file: mainFile, test_files: [...testFiles] }) + "\\n";
 }
@@ -206,8 +210,9 @@ const isLocated = ({ file, line, column }) => Boolean(file && line && column);
  * in, because the suites are unknown or one of them occurs more than once. `unknown_entry`: it does not say which test file ran the
  * test. `unidentified`: it does not say where the test or a suite around it was registered. `error` is a failure that is no
  * failing test body (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a
- * module. Null when the report is missing or was cut off before its closing line.
- * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true, unidentified?: true}[], file_failures: number} | null}
+ * module. `assertion`: the test failed by an assertion. `title`: the test's own title, when it holds the ` > ` that joins the path.
+ * Null when the report is missing or was cut off before its closing line.
+ * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true, unidentified?: true, assertion?: true, title?: string}[], file_failures: number} | null}
  */
 export function readTestLines(text) {
   const lines = String(text ?? "").split("\n");
@@ -222,7 +227,8 @@ export function readTestLines(text) {
     const isUnclear = ({ entry_file, suites }) => !suites
       || suites.some((suite, depth) => timesReported.get(testLineName({ ...suite, entry_file, suites: suites.slice(0, depth) })) !== 1);
     const tests = entries.filter(({ result }) => result !== "suite")
-      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(isUnclear(entry) ? { unclear_suite: true } : {}),
+      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(entry.assertion ? { assertion: true } : {}),
+        ...(entry.title.includes(" > ") ? { title: entry.title } : {}), ...(isUnclear(entry) ? { unclear_suite: true } : {}),
         ...(entry.entry_file ? {} : { unknown_entry: true }), ...([entry, ...(entry.suites ?? [])].every(isLocated) ? {} : { unidentified: true }) }));
     return { tests, file_failures: end.file_failures };
   } catch {
