@@ -66,12 +66,13 @@ describe("cases", () => {
 });
 ` });
 const pytest = (name, decorator = "") => ({ name, file: `test/${name}.py`, cmd: `pytest test/${name}.py`, text: `def ${name}():\n    assert False\n${decorator}` });
-/** A test of Node that wants the file to hold the text. */
-const fileTest = (name, file, wanted) => ({ name, file: `test/${name}.test.mjs`, cmd: `node --test test/${name}.test.mjs`, text: `import test from "node:test";
+/** A test of Node with a case per path: a file has to hold the text, and a folder, whose path ends in "/", has to be there. */
+const filesTest = (name, wanted) => ({ name, file: `test/${name}.test.mjs`, cmd: `node --test test/${name}.test.mjs`, text: `import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-test("${file} is right", () => assert.equal(fs.existsSync("${file}") && fs.readFileSync("${file}", "utf8"), ${JSON.stringify(wanted)}));
-` });
+${Object.entries(wanted).map(([file, text]) => `test("${file} is right", () => assert.equal(fs.existsSync("${file}") && ${file.endsWith("/") ? '"there"' : `fs.readFileSync("${file}", "utf8")`}, ${JSON.stringify(text)}));\n`).join("")}` });
+/** A test of Node that wants the file to hold the text. */
+const fileTest = (name, file, wanted) => filesTest(name, { [file]: wanted });
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // ---- builds
@@ -737,17 +738,28 @@ for (const [place, scenario] of Object.entries(settling)) {
 }
 
 test("P-5.3 a stored test judges the committed code, also when an earlier check has changed a tracked file", async (t) => {
-  const stored = fileTest("committed", "README.md", "fixed");
-  const check = { ac: "AC-1", cmd: "printf fixed > README.md", check_kind: "static_assertion" };
+  const setup = "mkdir -p node_modules/dep empty && printf setup > node_modules/dep/index.js";
+  const check = { ac: "AC-1", cmd: "printf fixed > README.md; mkdir -p left/deep left/none; printf left > left/deep/file.txt", check_kind: "static_assertion" };
+  const ofTheCheck = { "left/deep/file.txt": "left", "left/": "there" };
+  const ofTheSetup = { "node_modules/dep/index.js": "setup", "empty/": "there" };
+  const stored = [fileTest("committed", "README.md", "fixed"), filesTest("left", ofTheCheck), filesTest("set-up", ofTheSetup),
+    ...["here", "elsewhere"].map((name) => filesTest(name, { ...ofTheCheck, ...ofTheSetup }))];
+  const titlesOf = (wanted) => Object.keys(wanted).map((file) => `${file} is right`);
+  const isAccepted = (row) => row.exit === 0 && row.acceptance_valid !== false;
   for (const stage of ["lane", "merge"]) {
     await t.test(stage, async () => {
       const folder = path.join(T.root, `committed-${stage}`);
-      const [prompt, checks, repros, manifest, content_file] = ["prompt.md", "checks.json", "repros.json", "manifest.json", "R-1.src"].map((name) => path.join(folder, name));
+      const [prompt, checks, repros, manifest, setups, model, places] = ["prompt.md", "checks.json", "repros.json", "manifest.json", "setup.json", "model.tla", "places.json"].map((name) => path.join(folder, name));
       const repo = makeRepo(folder, "repo", { recipe: "none" });
       const base = git(repo, "rev-parse", "HEAD");
-      write(content_file, stored.text);
-      const held = { id: "R-1", name: "T-1/R-1", status: "verified", behaviour: "the README is wrong", file: stored.file, cmd: stored.cmd, reviewed_sha: base,
-        content_file, content_sha256: sha256(stored.text), failed_tests: ["README.md is right"], tracker: path.join(folder, "tracker.json") };
+      const sameFiles = git(repo, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "reviewed");
+      const tests = stored.map(({ name, file, cmd, text }, i) => {
+        const content_file = path.join(folder, `R-${i + 1}.src`);
+        write(content_file, text);
+        return { id: `R-${i + 1}`, name: `T-1/R-${i + 1}`, behaviour: `${name} is wrong`, file, cmd, content_file, content_sha256: sha256(text), tracker: path.join(folder, "tracker.json") };
+      });
+      const held = [["README.md is right"], titlesOf(ofTheCheck), titlesOf(ofTheSetup)].map((failed_tests, i) => ({ ...tests[i], status: "verified", reviewed_sha: base, failed_tests }));
+      const proposed = [base, sameFiles].map((reviewed_sha, i) => ({ ...tests[held.length + i], status: "proposed", reviewed_sha }));
       const runWorker = async (worker, ...flags) => {
         const out = path.join(folder, "out");
         await promisify(execFile)(process.execPath, [path.join(TRACKER_ROOT, "bin", worker), "--repo", repo, "--worktree", path.join(folder, "worktree"), "--out-dir", out, "--path-env", process.env.PATH, ...flags],
@@ -758,10 +770,18 @@ test("P-5.3 a stored test judges the committed code, also when an earlier check 
         lane: async () => {
           write(prompt, "Make the fix.\n");
           write(checks, [check]);
-          write(repros, { judge: "host", repros: [held] });
+          write(repros, { judge: "host", repros: [...held, ...proposed] });
+          write(setups, [setup]);
+          write(model, "approved");
+          write(places, { files: [{ src: model, dest: "models/model.tla" }] });
           const result = await runWorker("lane-iter.mjs", "--branch", "lane", "--base", base, "--try-base", base, "--iter", "1", "--prompt-file", prompt, "--checks-file", checks,
-            "--repros-file", repros, "--test-lifecycle", "1", "--hooks-dir", path.join(TRACKER_ROOT, "hooks", "no-push"));
-          return { result, row: rowOf({ result }) };
+            "--setup-file", setups, "--place-file", places, "--baseline", "1", "--repros-file", repros, "--test-lifecycle", "1", "--hooks-dir", path.join(TRACKER_ROOT, "hooks", "no-push"));
+          assert.deepEqual(result.repros.map(({ outcome, failed_tests, base_run }) => [outcome, failed_tests, base_run?.passed]), [
+            ["carried", undefined, false], ["carried", undefined, false], ["carried", undefined, true],
+            ["verified", titlesOf(ofTheCheck), undefined], ["verified", titlesOf(ofTheCheck), false],
+          ]);
+          assert.equal(git(repo, "show", `${result.head_sha}:models/model.tla`), "approved");
+          return { result, rows: held.map(({ id }) => rowOf({ result }, id)) };
         },
         merge: async () => {
           git(repo, "branch", "integration", base);
@@ -770,16 +790,15 @@ test("P-5.3 a stored test judges the committed code, also when an earlier check 
           git(repo, "add", "src");
           git(repo, "commit", "-qm", "an unrelated change");
           git(repo, "checkout", "-q", "main");
-          write(manifest, { wave: 1, test_lifecycle: true, lanes: [{ id: "L-1", branch: "lane" }],
-            checks: { local: [check], stored_tests: [{ cmd: held.cmd, lane: "L-1", repro: held.name, test: held }] } });
+          write(manifest, { wave: 1, test_lifecycle: true, setup: [{ cmd: setup }], lanes: [{ id: "L-1", branch: "lane" }],
+            checks: { local: [check], stored_tests: held.map((test) => ({ cmd: test.cmd, lane: "L-1", repro: test.name, test })) } });
           const result = await runWorker("wave-merge.mjs", "--branch", "integration", "--manifest", manifest, "--attribute", "0");
-          return { result, row: result.merge_checks.find(({ repro }) => repro === held.name) };
+          return { result, rows: held.map(({ name }) => result.merge_checks.find(({ repro }) => repro === name)) };
         },
       };
-      const { result, row } = await runStage[stage]();
+      const { result, rows } = await runStage[stage]();
       assert.equal(git(repo, "show", `${result.head_sha}:README.md`), "base");
-      assert.equal(row.commit, result.head_sha);
-      assert.notEqual(row.exit === 0 && row.acceptance_valid !== false, true);
+      assert.deepEqual(rows.map((row) => [row.commit, isAccepted(row)]), [false, false, true].map((accepted) => [result.head_sha, accepted]), JSON.stringify(rows));
     });
   }
 });

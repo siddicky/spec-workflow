@@ -1453,12 +1453,37 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
 
 const STORED_REPORTS = { ...REPRO_REPORTS, nodeReport: { named: true } };
 
+function pathsNotTracked(dir, ...options) {
+  const { status, err, paths } = gitPathList(dir, ["ls-files", "-z", "--others", "--exclude-standard", ...options]);
+  if (status !== 0) throw new InfraError(`git ls-files --others in ${dir} exited ${status}: ${err}`);
+  return paths.map((p) => p.toString("latin1"));
+}
+
+/** The files and folders of the checkout `dir` that git neither tracks nor ignores, by their path with one character per byte. */
+export const untrackedIn = (dir) => new Set([...pathsNotTracked(dir), ...pathsNotTracked(dir, "--directory")]);
+
+function removeEmptyFolders(folder) {
+  for (const entry of fs.readdirSync(folder, { encoding: "buffer", withFileTypes: true })) {
+    if (entry.isDirectory()) removeEmptyFolders(Buffer.concat([folder, Buffer.from("/"), entry.name]));
+  }
+  if (!fs.readdirSync(folder).length) fs.rmdirSync(folder);
+}
+
+/** Brings the checkout `dir` back to `commit`. Of what git neither tracks nor ignores, only `untracked` stays. */
+function backToCommit(dir, commit, untracked) {
+  git(dir, ["read-tree", "--reset", "-u", commit]);
+  const leftBehind = (...options) => pathsNotTracked(dir, ...options).filter((p) => !untracked.has(p)).map((p) => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(p, "latin1")]));
+  for (const file of leftBehind()) fs.rmSync(file, { recursive: true });
+  for (const folder of leftBehind("--directory")) removeEmptyFolders(folder);
+}
+
 /**
  * Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. Before
- * that the tracked files go back to the commit `tracked`, whatever a command changed in them; null leaves them as they are.
+ * that the checkout goes back to the commit `tracked`, whatever a command changed or left there; null leaves it as it is. `untracked` is
+ * what `untrackedIn` found there before the first check, and stays.
  */
-async function runStoredTest(test, { dir, tracked, log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
-  if (tracked) git(dir, ["read-tree", "--reset", "-u", tracked]);
+async function runStoredTest(test, { dir, tracked, untracked = new Set(), log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
+  if (tracked) backToCommit(dir, tracked, untracked);
   try {
     return await whilePlaced(dir, test, async () => {
       const run = await runCheck(test.cmd, { cwd: dir, pathEnv, extraEnv, timeoutSec, log, ...STORED_REPORTS, identify: identify(stage) });
@@ -1487,7 +1512,8 @@ async function runOnReviewedCommit(test, commit, testGlobs, options) {
 /**
  * The row of a run of a stored test on `commit`, on a lane and at a merge: accepted only when every test that failed on the reviewed
  * commit has passed. `check` names the row; `options` are those of the run, with `environment`, the receipt of the checkout. `tracked` is
- * the commit of this checkout when `commit` names those of several repos, or null to run on files that are not committed yet.
+ * the commit of this checkout when `commit` names those of several repos, or null to run on files that are not committed yet. `untracked`, what `untrackedIn`
+ * found in the checkout before the first check, stays; without it, whatever git neither tracks nor ignores is removed.
  */
 export async function storedTestRow(check, test, commit, { environment, stage = "reviewer test", tracked = commit, ...options }) {
   const { dir, log } = options;
@@ -1516,9 +1542,10 @@ const stateOn = (row, log) => {
 
 /**
  * Before the executor: each proposed test runs on the commit that its reviewer examined, where it has to fail, and each kept one on the
- * commit that the lane starts from. `treeAt(commit, use)` calls `use(tree)` with a checkout of that commit.
+ * commit that the lane starts from. `treeAt(commit, use)` calls `use(tree)` with a checkout of that commit. `untracked` is what
+ * `untrackedIn` found in the lane's worktree before the first check.
  */
-async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, treeAt, holdsAMerge, optionsFor }) {
+async function startStoredTests({ tests, wt, untracked, outDir, baseSha, judge, testGlobs, treeAt, holdsAMerge, optionsFor }) {
   const kept = [];
   const outcomes = [];
   const rejected = [];
@@ -1530,7 +1557,7 @@ async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, 
     await treeAt(commit, async (tree) => {
       for (const test of [...isFree].filter(({ reviewed_sha }) => reviewed_sha === commit)) {
         await tree.ready();
-        reviews.set(test, await runOnReviewedCommit(test, commit, testGlobs, { ...optionsFor(commit), dir: tree.dir, log: logOf(test, "") }));
+        reviews.set(test, await runOnReviewedCommit(test, commit, testGlobs, { ...optionsFor(commit), dir: tree.dir, untracked: tree.untracked ?? untrackedIn(tree.dir), log: logOf(test, "") }));
       }
     });
   }
@@ -1556,7 +1583,7 @@ async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, 
     else if (review && reviewed_sha === baseSha) own.now = { state: "fails", exit: review.run.exit, tail: review.tail };
     else {
       const log = logOf(test, "-base");
-      const row = await storedTestRow({ ac: `repro ${id}`, repro: id }, own, baseSha, { ...optionsFor(baseSha), dir: wt, log });
+      const row = await storedTestRow({ ac: `repro ${id}`, repro: id }, own, baseSha, { ...optionsFor(baseSha), dir: wt, untracked, log });
       own.now = stateOn(row, log);
       own.base_run = { ...recordAt(baseSha, cmd, row), passed: checkPassed(row) };
       outcome.base_run = own.base_run;
@@ -2159,6 +2186,7 @@ async function laneIter(flags, outDir, partial) {
   }
 
   if (setupFailed(setupResults)) throw new InfraError("environment setup failed; baseline and executor were not run");
+  const untrackedAtStart = untrackedIn(wt);
   const environment = conflict ? null : environmentReceipt(wt, pathEnv, setup);
   const baseCheckEnv = changedEnv(base_sha, "changed-files-base.txt");
   const reviewRule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
@@ -2203,18 +2231,19 @@ async function laneIter(flags, outDir, partial) {
   const placeList = readPlaceFile(abs("place-file"));
   if (placeList.length) {
     partial.placed = placeModelFiles(placeList, wt);
+    for (const { dest } of partial.placed) untrackedAtStart.add(Buffer.from(dest).toString("latin1"));
     prompt += placedSection(partial.placed);
   }
   const storedOptions = (extraEnv) => ({ environment: environmentReceipt(wt, pathEnv, setup), pathEnv, extraEnv, timeoutSec: checkTimeout, identify });
   const holdsAMerge = mergeInProgress(wt);
   const treeAt = async (commit, use) => {
-    if (commit === base_sha && !holdsAMerge) return use({ dir: wt, ready: () => {} });
+    if (commit === base_sha && !holdsAMerge) return use({ dir: wt, untracked: untrackedAtStart, ready: () => {} });
     const { withThrowawayWorktree } = await import("./twin-run.mjs");
     const runDir = fs.mkdtempSync(path.join(outDir, "reviewed-run-"));
     return withThrowawayWorktree({ repo, worktree: wt, suffix: "reviewed", holds: "commit a reviewer examined", headSha: commit, setup, secretFiles, pathEnv, extraEnv: checkEnv, setupTimeoutSec: setupTimeout, runDir, onStep: () => {} }, use);
   };
   const startTests = () => (testLifecycle
-    ? startStoredTests({ tests: reproList, wt, outDir, baseSha: base_sha, judge, testGlobs, treeAt, holdsAMerge,
+    ? startStoredTests({ tests: reproList, wt, untracked: untrackedAtStart, outDir, baseSha: base_sha, judge, testGlobs, treeAt, holdsAMerge,
       optionsFor: (commit) => storedOptions(changedEnv(commit, `changed-files-${commit}.txt`)) })
     : startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify }));
   const repro = reproList.length ? await startTests() : null;
@@ -2325,6 +2354,7 @@ async function laneIter(flags, outDir, partial) {
       ...factsAt(head_sha), qa_dir: qaDir ?? null,
     };
   }
+  const untracked = untrackedIn(wt);
   const facts = factsAt(head_sha);
   const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
@@ -2352,7 +2382,7 @@ async function laneIter(flags, outDir, partial) {
     for (const test of repro?.kept ?? []) {
       const { lane_wrote } = repro.outcomes.find(({ id }) => id === test.id);
       const row = await storedTestRow({ ac: `repro ${test.id}`, repro: test.id, ...(test.base_run && { base_run: test.base_run }) }, test, head_sha,
-        { ...storedOptions(headCheckEnv), dir: wt, log: path.join(outDir, `repro-check-${test.id}.log`) });
+        { ...storedOptions(headCheckEnv), dir: wt, untracked, log: path.join(outDir, `repro-check-${test.id}.log`) });
       results.push({ ...row, ...(lane_wrote && { note: `the lane had written a file at ${test.file}; it was removed, and the stored test ran` }) });
     }
   }
