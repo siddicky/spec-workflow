@@ -34,12 +34,12 @@ const claimOn = (name, answer) => ({ file: sourceOf(name), change: CHANGE, ...an
 const refusal = (caught_by, why) => `the answer \`caught_by\` ${JSON.stringify(caught_by)} does not count: ${why}`;
 
 let lanes = 0;
-/** A lane whose commit added one source file per name of `tests`, whose tests were there before; its own check notices no change. */
-function makeLane(tests, added = {}) {
+/** A lane whose commit added one source file per name of `tests`, whose tests were there before; its own check runs only `checked`. */
+function makeLane(tests, added = {}, checked = "") {
   const root = path.join(T.root, `lane-${++lanes}`);
   const names = Object.keys(tests);
   const textOf = (files) => Object.fromEntries(Object.entries(files).map(([name, body]) => [testOf(name), header(name) + body]));
-  const weak = `import test from "node:test";\n${names.map((name) => `import "../${sourceOf(name)}";`).join("\n")}\ntest("loads", () => {});\n`;
+  const weak = `import test from "node:test";\n${names.map((name) => `import "../${sourceOf(name)}";`).join("\n")}\ntest("loads", () => {});\n${checked}`;
   const repo = initGitRepo(path.join(root, "repo"), { [testOf("weak")]: weak, ...textOf(tests) });
   const base = repo.head();
   const sources = Object.fromEntries(names.map((name) => [sourceOf(name), "export const on = () => false;\n"]));
@@ -52,10 +52,10 @@ function makeLane(tests, added = {}) {
     checks: [{ ac: "AC-1", cmd: `node --test ${testOf("weak")}`, check_kind: "behavioral_test" }] };
 }
 
-async function rowsOf(lane, options) {
+async function rowsOf(lane, options, unproven = null) {
   const result = await runMutations({ ...lane, pathEnv: PATH_ENV, checkTimeoutSec: 60, setupTimeoutSec: 60, testLifecycle: true, ...options });
   assert.equal(result.ran, true, result.why);
-  assert.equal(result.unproven, null);
+  assert.equal(result.unproven, unproven);
   return { result, rows: Object.fromEntries(result.rows.map((row) => [path.basename(row.file, ".mjs"), row])) };
 }
 
@@ -65,7 +65,7 @@ const fs = require("node:fs");
 const args = process.argv.slice(2);
 const on = fs.readFileSync("src/junit.mjs", "utf8").includes("true");
 const failure = on ? '<failure type="AssertionError" message="expected true to be false"/>' : "";
-const cases = '<testcase classname="a"/><testcase classname="a" name="switch &gt; is off">' + failure + '</testcase><testcase classname="a" name="off | on">' + failure + "</testcase>";
+const cases = '<testcase classname="a"/><testcase file="junit" classname="a" name="switch &gt; is off">' + failure + '</testcase><testcase classname="a" name="off | on">' + failure + "</testcase>";
 fs.writeFileSync(args.map((arg) => arg.match(/^--outputFile\\.junit=(.+)$/)?.[1]).find(Boolean), '<testsuites><testsuite name="s {&quot;} > ">' + cases + "</testsuite></testsuites>");
 process.stdout.write(on ? " Test Files  1 failed (1)\\n      Tests  2 failed | 1 passed (3)\\n" : " Test Files  1 passed (1)\\n      Tests  3 passed (3)\\n");
 process.exitCode = on ? 1 : 0;
@@ -184,7 +184,8 @@ describe("with real runs", { concurrency: true }, () => {
     assert.equal(failed_tests.length, 1);
     assert.match(failed_tests[0], /^test\/node\.test\.mjs:6:\d+ switch \(.*\) > is off$/);
     assert.equal(reason, `the named test passes without the change, fails with it and passes again: ${failed_tests[0]}`);
-    assert.deepEqual(caught_by_logs.map((log) => path.basename(log)), ["named-before.log", "named-changed.log", "named-after.log"]);
+    const besideItsRuns = (name) => path.join(path.dirname(rows.node.runs[0].log), name);
+    assert.deepEqual(caught_by_logs, ["named-before.log", "named-changed.log", "named-after.log"].map(besideItsRuns));
     assert.deepEqual(caught_by_logs.map((log) => /not ok|✖/.test(fs.readFileSync(log, "utf8"))), [false, true, false]);
     assert.equal(result.runs.filter(({ cmd }) => cmd === caught_by.command).length, 3);
     assert.equal(rows.junit.outcome, "caught", rows.junit.reason);
@@ -241,14 +242,26 @@ describe("with real runs", { concurrency: true }, () => {
     }
     assert.deepEqual([rows.failsAgain, rows.passes, rows.failsWithout, rows.added].map(({ caught_by_logs }) => caught_by_logs.length), [3, 2, 1, 0]);
 
-    const judged = judgeMutation({ raw: { ...result, rows: [rows.passes, rows.noTitle] }, headSha: lane.headSha, models: () => ({ executors: [], attester: {} }) });
+    const judged = judgeMutation({ raw: { ...result, rows: [rows.passes, { ...rows.noTitle, column: undefined }] }, headSha: lane.headSha, models: () => ({ executors: [], attester: {} }) });
     assert.equal(mutationFailures(judged)[0].reason,
       `no test noticed a change of src/noTitle.mjs:1 (${CHANGE}): \`false\` becomes \`true\`; ${rows.noTitle.reason}`);
+    assert.equal(judged.rows[1].column, 1);
 
-    let applied = 0;
-    const onStep = (step) => { if (step === "apply" && ++applied === 2) throw new Error("the disk is full"); };
-    const broken = await rowsOf(makeLane({ alone: IS_OFF }), { claims: [claimOn("alone", { caught_by: caughtBy("alone") })], onStep });
-    assert.deepEqual([broken.rows.alone.outcome, broken.rows.alone.reason], ["survived", refusal(caughtBy("alone"), "the disk is full")]);
+    const partly = makeLane({ alone: IS_OFF, slow: "" }, {}, `import { on } from "../${sourceOf("slow")}";
+test("ends", { timeout: 300 }, () => on() && new Promise((resolve) => setTimeout(resolve, 2000)));\n`);
+    const failingAt = async (failed, nth, unproven) => {
+      let count = 0;
+      const onStep = (step) => { if (step === failed && ++count === nth) throw new Error("the disk is full"); };
+      const options = { claims: [claimOn("alone", { caught_by: caughtBy("alone") })], onStep };
+      const { rows: { alone, slow } } = await rowsOf({ ...partly, outDir: `${partly.outDir}-${failed}` }, options, unproven);
+      return { alone, slow };
+    };
+    const broken = await failingAt("apply", 3);
+    assert.deepEqual([broken.alone.outcome, broken.alone.reason], ["survived", refusal(caughtBy("alone"), "the disk is full")]);
+    assert.equal(broken.slow.outcome, "caught", `${broken.slow.reason}`);
+    const notAgain = "the checks do not pass again on the unchanged code: the disk is full";
+    const unsure = await failingAt("control", 2, notAgain);
+    assert.deepEqual([unsure.slow.outcome, unsure.slow.reason, unsure.alone.outcome], ["unproven", notAgain, "caught"]);
   });
 
   test("P-7.3 a try without a commit that only names a test is judged, and one without a new answer is refused", async () => {
