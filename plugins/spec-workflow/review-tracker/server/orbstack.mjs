@@ -1339,7 +1339,7 @@ export function deploymentStore(stateDir) {
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
   // Every command run (probe and check alike) goes through `execute`, which keeps three boundaries apart:
-  //   1. `observeRaw`: the raw output (written to a private temp log that is removed at once, or a retained exit-0
+  //   1. `observeRaw`: the raw output (written to a private temp log that is removed at once, or a retained
   //      output, in which case no command ran: `ran: false`) is the only input to check-delta's observationOf. Every
   //      classification (infrastructure error, execution error, non-run), every signature and every delta comparison is
   //      made on that raw observation; masked text never decides a verdict or a probe disposition (R-10).
@@ -1445,9 +1445,10 @@ export function deploymentStore(stateDir) {
   };
   const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
     const delta = await import("../bin/check-delta.mjs");
-    const ran = !retained?.output;
+    const ran = !retained;
     let output, exit, killed = false, error = null;
     try {
+      if (retained?.error) throw retained.error;
       output = ran ? await containerExec(dir, info, service, argv, timeout_sec) : retained.output;
       exit = 0;
     } catch (err) {
@@ -1729,7 +1730,9 @@ export function deploymentStore(stateDir) {
       }
     }
 
-    const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
+    // Claims of one batch that name the same command share its one run, passed or failed. Each is judged on its own expected line.
+    const isUnitProof = reuse === "deterministic" && level === "unit";
+    const key = batch && !artifact_path && verdict === "verified" && strategy !== "baseline-delta"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
     const retained = key ? batch.get(key) ?? null : null;
     async function hashArtifact() {
@@ -1798,7 +1801,7 @@ export function deploymentStore(stateDir) {
       exitCode = 0;
       if (nonRunReason(text)) reason = "runner reported that no tests executed";
       else if (reportedTestFailure(text)) reason = "runner reported a test failure";
-      else if (key && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
+      else if (key && isUnitProof && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
         reason = "deterministic unit proof has no valid executed-test evidence";
       else if (stdout.split(/\r?\n/).includes(expected)) {
         let digestAfter = digestBefore;
@@ -1880,8 +1883,7 @@ export function deploymentStore(stateDir) {
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
       ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline, info.dependency_changes?.[service]) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-    // Only an executed exit-zero run that verified may stand in for a later identical check.
-    if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });
+    if (key && ran && seen) batch.set(key, { output: seen.output, error: seen.error, evidenceId });
     // run_claim_check only (return_output): a check that did not verify answers with the end of what the command printed,
     // redacted like a stored reason, so a blocked or contradicted diagnostic says why. It is never written to the receipt.
     if (return_output && outcome !== "verified" && seen?.output) {

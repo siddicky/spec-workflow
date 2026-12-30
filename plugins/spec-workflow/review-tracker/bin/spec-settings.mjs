@@ -16,7 +16,7 @@ import {
   validateStageModels,
 } from "../server/model-config.mjs";
 import { effortError } from "../server/prompts.mjs";
-import { MODEL_ID_RE, REVIEW_VENDORS, VENDORS, show } from "../server/router-schema.mjs";
+import { LEGACY_VENDORS, MODEL_ID_RE, REVIEW_VENDORS, VENDORS, VISUAL_VENDORS, show } from "../server/router-schema.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_DEFAULT_SEC, holdPolicyError, holdPolicyLabel } from "../server/hold-policy.mjs";
 import { MODES, TIERS, defaultMenu, effectiveMode, migrateLegacyMenu, resolveMode, validateMenu } from "../server/router.mjs";
 
@@ -147,7 +147,7 @@ function migrateLegacySettings(raw) {
     if (isObj(ev)) {
       const vals = TIERS.map((t) => ev[t]).filter(Boolean);
       const unique = [...new Set(vals)];
-      if (unique.length === 1 && VENDORS.includes(unique[0]) && !next.stage_models?.ralph?.executor) {
+      if (unique.length === 1 && LEGACY_VENDORS.includes(unique[0]) && !next.stage_models?.ralph?.executor) {
         const prov = unique[0];
         const cat = loadModelsCatalog();
         const model = cat.stages?.build?.providers?.[prov] ?? cat.providers[prov]?.default_model;
@@ -274,8 +274,9 @@ function updateEffortTier(spec, savedMenu) {
 function parseProviderModelPair(spec, label) {
   const cat = loadModelsCatalog();
   const [provider, modelPart, extra] = spec.split(":");
-  if (extra !== undefined || !VENDORS.includes(provider)) {
-    throw new Error(`${label}: expected <provider>[:<model>] with provider in ${VENDORS.join("|")}, got ${show(spec)}`);
+  const allowed = label === "ralph-visual" ? VISUAL_VENDORS : VENDORS;
+  if (extra !== undefined || !allowed.includes(provider)) {
+    throw new Error(`${label}: expected <provider>[:<model>] with provider in ${allowed.join("|")}, got ${show(spec)}`);
   }
   const fallback = label === "ralph-visual"
     ? (cat.stages?.visual?.providers?.[provider] ?? cat.stages?.build?.providers?.[provider] ?? cat.providers[provider]?.default_model)

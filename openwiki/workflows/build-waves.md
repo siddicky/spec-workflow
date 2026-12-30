@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Worktree Builds and Wave Gates
+title: Gated Build Waves
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -31,13 +31,15 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
+  - id: openwiki-source-388c3eedaf6b592d0e041bf9
+    resource: repo://plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-fce4728ddc5e02abc2e2e380
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -83,6 +85,7 @@ sequenceDiagram
                 O->>A: Review the lane revision
                 A-->>O: Verdict and evidence
                 O->>T: Record attestation
+                Note over T,A: Earlier flag answers do not change the current verdict
                 opt First missing PLAN line or integrity answer
                     T-->>O: Request re-attestation on the same head
                     O->>A: Ask for the missing line or answers
@@ -111,6 +114,7 @@ sequenceDiagram
         M-->>O: Merged revision and check results
         O->>T: Record merge and collect applicable proof
         Note over O,T: Replay eligible cited checks on the merged target
+        Note over T,M: Eligible landed EARLIER answers can clear contract holds
         opt First receipt or manual procedure required
             O->>T: Check deployed merge snapshot and retry record
         end
@@ -184,7 +188,11 @@ The recorder hard-fails unauthorized changes to a check's own inputs or protecte
 
 ### How open test-edit flags affect contract evidence
 
-This is not Verification scheduling. The tracker attributes a still-open weakening or disabling flag to the source task's ACs and to same-repo tasks that declare the file or name it in an AC check command. A matching `OK` answer for the latest reviewed iteration clears that flag from this calculation. Otherwise the flag can hold evidence for contract obligations linked to those ACs. See [tracker implementation](../../plugins/spec-workflow/review-tracker/server/impl.mjs).
+This is not Verification scheduling. An open weakening or disabling flag can block contract clauses linked to the source task's ACs, ACs of tasks that declare the file in the same repo, and ACs whose checks name the file in that repo. A matching `FLAG …: OK` on the source lane's latest iteration clears the flag. Accepting the task with `resolve_task` does not clear it: `open_flags` lists what remains, and blocked clauses in `impl_status` identify the flags by full name, for example `T-1/L-1/J-1`.
+
+**Independent review after a repair.** `assign_lane_attest` asks about an earlier flag from another done or skipped task only if the new lane is in the same repo, contains the flagged head, changes the same file, and Git can show the original diff. Answer a requested flag with `EARLIER T-1/L-1/J-1: OK — <reason>` or `PROBLEM` as a standalone line before the deciding `ATTEST`. An `OK` must be in normal text: quoted examples in code, links, images, or their titles do not count. A recognized `PROBLEM` takes precedence over `OK`. An omitted answer does not trigger re-attestation or change the current task's verdict. A qualifying `OK` only clears the hold once the reviewed lane lands, not if it lands only through a conflict lane. A `PROBLEM` in the newest wave with eligible landed answers keeps the flag open even if that wave also contains an `OK`. See [earlier-flag tests](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs) and [quoted-answer tests](../../plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs).
+
+**Explicit operator ruling.** Show the operator the flag and the reviewer's answer and words. On their ruling only, call `accept_test_flags` with the build `run_id`, the full names in `flags`, and their words as `reason`. All named flags must be open and belong to done or skipped tasks; an invalid name rejects the entire request. This removes only those flags' holds for their recorded iterations. It does not verify a clause or replace a receipt. The report lists the rulings under **Test flags accepted by the operator (not checked)**. See [operator acceptance tests](../../plugins/spec-workflow/review-tracker/test/accepted-test-flags.test.mjs).
 
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/flagged-check-shell-entry.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/flagged-check-selector-quoted-path.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
@@ -238,7 +246,7 @@ The [tracker's `closeTask` handover](../../plugins/spec-workflow/review-tracker/
 
 **Read the test count, not the file count.** For paired Vitest summary rows, the host adapter counts passed and failed tests from `Tests`, not passed files from `Test Files`. Skipped and todo tests do not count as executed. A behavioral or regression check with an unrecognized count cannot earn acceptance; a successful shell exit does not override a reported test failure. This output adapter is separate from structured deployment evidence, which checks each named file in JSON.
 
-**Zero tests is not acceptance.** A recognized zero-test Node report is rejected regardless of the check kind, including `static_assertion` and `manual_evidence`. The decision is based on the report text, so wrapping or relaying the report does not change the result. Static assertions that do not run tests do not normally need a test count; behavioral test rows do.
+**Zero tests is not acceptance.** Without a qualifying reference-oracle report, a recognized zero-test Node report is rejected regardless of the check kind, including `static_assertion` and `manual_evidence`. The decision is based on the report text, so wrapping or relaying the report does not change the result. Static assertions that do not run tests do not normally need a test count; behavioral test rows do.
 
 ## Merge and review the landed revision
 
@@ -298,7 +306,7 @@ For the original-base route, use `start_deployment` with the **build run ID** an
 
 See [Build Evidence](build-evidence.md) for how the tracker classifies proof. The checks below determine whether the workflow can close.
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6585-L6655) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6726-L6777) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. An earlier test-edit flag can still block a required contract clause at close even when the merge and gate passed; accepting the task is not a ruling on the flag. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 

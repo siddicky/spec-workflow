@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Run Recovery and Troubleshooting
+title: Recovery and Holds
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish stale verdicts, invalid plans, failed checks, and operator holds from failures a retry can resolve.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
@@ -75,6 +75,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-container-fail-e2e.test.mjs
   - id: openwiki-source-9d9e79fb5f8c7b725c6e1ab2
     resource: repo://plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs
+  - id: openwiki-source-bbe821fa652c790cde0e6813
+    resource: repo://plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs
+  - id: openwiki-source-05a7b04faeabeb025ae34d20
+    resource: repo://plugins/spec-workflow/review-tracker/test/remote-restoration-newly-readable.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
@@ -85,7 +89,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -99,7 +103,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.48.0** bundles tracker **1.47.0**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.48.1** bundles tracker **1.47.1**. The stage 2 and 3 skills still check for tracker **1.29.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.29.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -275,9 +279,19 @@ Pause, reset, retry, abort and cleanup are different operations: none grants mis
 
 ## Remote holds and cleanup
 
-The tracker observes every ref at fetch URLs and distinct push URLs; it does not fetch to make the attribution. In 1.26.0, a diff unrelated to the run is recorded as `external_movement`, reported, and does **not** hold the wave. A run-namespace match, an old or new run commit, or a new commit already in this clone and outside the run base can produce `possible_publication`. That last rule can catch a previously fetched commit or a local side branch. An unreadable remote (`verification_unavailable`) or an uncertain change without a per-ref diff still holds. Neither the pre-push safeguards nor remote observations prove that a full-shell worker never published.
+The tracker uses `git ls-remote` to compare all refs at each fetch address and each distinct push URL without fetching. A diff unrelated to the run is recorded as `external_movement` and does **not** hold the wave. A run-namespace match, an old or new run commit, or a new commit already in this clone and outside the run base can produce `possible_publication`. That last rule can catch a previously fetched commit or a local side branch. An uncertain change without a usable diff or an unreadable watched address still holds. Push prevention and remote readings do not prove that a full-shell worker never published.
 
-Inspect `remote_incidents`, the before/after evidence in `remote-refs/<sha256>.txt`, and the actual repo/ref. An operator resolves an incident with `resolve_remote_hold {run_id, incident_id, resolution, evidence}`: use `external_movement` for supported attribution, `verification_restored` for a readable remote consistent with the pre-outage evidence, or `acknowledged_publication` to retain publication risk explicitly. Then continue the same run. Only older builds that were **closed solely for remote-ref movement** use `resume_remote_held_run {run_id, evidence}`; it preserves closure history and refuses a conflicting open build or an independently closed linked gate.
+**Check whether the address is watched.** At creation the tracker warns about unreadable local addresses that are definitely not repositories (for example, a `no-push` path with no `.git` directory, `HEAD`, or sibling `.git` path). The report lists them under `Addresses not watched`. The exemption lasts only while the recorded address is unchanged, has no readable observation and still definitely leads nowhere. A repository appearing there makes the next merge check it again. Once a merge records a readable address, it no longer qualifies for the exemption if it disappears before restoration. The [last-reading regression](../../plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs#L66-L88) covers this refusal. Network addresses, newly added unreadable addresses and older runs without an exemption record still hold. See [Remote observations](../../docs/reliability.md#remote-observations).
+
+Inspect `impl_status.remote_incidents` and the before/after evidence in `remote-refs/<sha256>.txt` for the incident's repo and address. The operator calls `resolve_remote_hold {run_id, incident_id, resolution, evidence}` on the open build with nonempty attribution evidence:
+
+| Resolution | When to use it |
+| --- | --- |
+| `external_movement` | You have evidence attributing the change outside the run. |
+| `verification_restored` | The incident address and all currently watched addresses in that repo are readable. If the incident has a pre-outage snapshot, the incident address must match it; if there was no readable snapshot, a new reading can establish one. A mismatch requires attribution or explicit risk acceptance, not another restoration attempt. |
+| `acknowledged_publication` | The operator explicitly retains the publication risk rather than claiming a clean check. |
+
+The resolution and evidence are immutable once recorded. Restoration updates the last reading **only for the incident address** so a change at a sibling fetch or push address can still be detected at the next merge, including a [newly readable push address](../../plugins/spec-workflow/review-tracker/test/remote-restoration-newly-readable.test.mjs#L66-L93). It does not erase the incident. Follow `next` on the same build. Only builds **closed solely for remote-ref movement** use `resume_remote_held_run {run_id, evidence}`; it preserves closure history and refuses a conflicting open build or an independently closed linked gate.
 
 **Keep cleanup bounded to this run.** `close_impl_run` writes the report, attempts linked-gate closure, closes run-owned Rex tabs and cleans up tracked runtime deployments; check `runtime_cleanup` for failures and use `stop_deployment` on the reported run/deployment. `aborted` stops the recorded live lane groups, not arbitrary shell processes. Close does not publish or remove the integration branch or lane worktrees. It does clean up run-owned temporary base worktrees, preserving ones used by live deployments. A new build can refuse on earlier same-plan worktrees and report their paths and dirty state. Inspect those exact paths, preserve needed work and evidence, and leave removal to the operator. Do not prune unrelated worktrees or delete tracker artifacts to clear a refusal. For a dead review index entry whose tracker is genuinely missing (`ENOENT`), `close_run` has a special index-only cleanup; it is not a way to reconstruct state. Preflight removes its own temporary worktrees and stops its temporary deployment. If that stop fails, keep the reported run/deployment IDs and retry `stop_deployment`; don't tear down an entire Compose host.
 
@@ -298,7 +312,13 @@ flowchart TD
     HoldPause -->|Hold already answered| Read
     HoldPause -->|Pause recorded| Operator["Wait for an operator decision"]
     HoldPause -->|Pause failed| Stop
-    Human -->|Remote hold or non-complete close| Operator
+    Human -->|Remote hold| RemoteInspect["Stop dispatch and inspect the incident"]
+    RemoteInspect --> RemoteResolve{"Supported operator resolution?"}
+    RemoteResolve -->|Readable addresses and matching prior evidence| RemoteRecord["Record the resolution and evidence on the same build"]
+    RemoteResolve -->|External attribution or explicit risk acceptance| RemoteRecord
+    RemoteResolve -->|No| Operator
+    RemoteRecord --> RemoteResume["Re-read status before resuming"]
+    Human -->|Non-complete close| Operator
     Human -->|No| Judge{"Other decision pending?"}
     Judge -->|Yes| Enabled
     Judge -->|No| Ready{"Mechanical action ready?"}

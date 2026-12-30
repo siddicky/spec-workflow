@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Companions
+title: Model Lanes
 description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -61,6 +61,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/mutation.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
+  - id: openwiki-source-939c9b54d2b6526967de4edd
+    resource: repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs
   - id: openwiki-source-c83c0c761a4bb47ab4a27be8
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
@@ -81,11 +83,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs
   - id: openwiki-source-38573771e1a1d9125f966e9a
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/mutation-review.mjs
+  - id: openwiki-source-8b189db4d3651f20a30b25df
+    resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -261,6 +265,10 @@ Use `set_run_executor` with `run_id`, `executor` (`claude`, `codex`, or `agy`), 
 - **Move idle lanes in place:** Pass `repin_lanes: true` on the switch or on a later call with the current settings. For ordinary `interrupted` or `checking` lanes, it moves those on a different executor or pinned to old settings. For a reference lane in either status, it instead updates the author to the current run attester and its model, if either differs. Visual lanes are excluded. Repinning clears the old pin and retains the same lane and worktree. The next dispatch uses the settings for the updated role. It does not move `running` or `attesting` lanes. To move a running lane after an outage, first use `reset_lane` to interrupt it, then repin before re-dispatching.
 - **Audit:** `impl_status` shows current `executor_settings`, each lane’s executor, and `executor_changes` with before/after settings, reason, operator, and pinned or repinned lane IDs. A repin records the previous executor and iteration count in `lane.executor_repins`, without adding or rewriting iteration history. The event log and report retain the change; resuming with `create_impl_run` keeps the switched settings.
 
+### Replan signals do not switch providers
+
+The tracker counts consecutive defect verdicts for the task across lanes; returning a lane and starting a new one does not reset the streak. When `replan_after` is reached (default 2), the tracker surfaces the findings. It does not decide whether they describe the same behavior. The orchestrator groups the findings and supplies the shared rule as `operator_note` for the next iteration rather than treating the latest finding as an isolated fix. See [the replan signal](../../plugins/spec-workflow/review-tracker/server/orchestration.mjs#L3-L24) and [the build procedure](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L190-L196).
+
 ## Visual verification selects a target before routing effort
 
 Build runs save `visual_provider` and `visual_model` (bundled: Codex and `gpt-6.1-terra`). Configure the preset through `stage_models.ralph.visual`, use `SPEC_WORKFLOW_VISUAL_MODEL` for the visual model, or supply explicit run inputs. General `CODEX_COMPANION_MODEL` does not select the visual preset. Resume keeps the saved visual target; changing it requires a new run.
@@ -314,13 +322,19 @@ sequenceDiagram
         O->>A: Launch cross-vendor attester
         A-->>O: Attestation output file
         O->>T: record_lane_attest reads answer and checks head
+        alt Required answer missing for the first time
+            T-->>O: Request a new attestation on the same head
+        else Attestation ready to record
+            T->>T: Apply integrity and plan hold rules
+            T-->>O: Recorded verdict and next action
+        end
     end
 ```
 *Figure: The runner receipt and the attester answer are separate tracker inputs tied to the build lane.*
 
 ### What the build attester sees
 
-The prompt uses the effective diff base and the recorded lane head, not revision claims from the runner's prose. It includes measured baseline checks, changed test files, integrity flags, and relevant operator guidance and timeout notes. It asks the attester to inspect the code or run checks rather than trust those summaries. The tracker reads the task's `ATTEST` line outside reproduction code blocks.
+The prompt uses the effective diff base and the recorded lane head, not revision claims from the runner's prose. It includes measured baseline checks, changed test files, integrity flags, and relevant operator guidance and timeout notes. It asks the attester to inspect the code or run checks rather than trust those summaries. The tracker reads the task's `ATTEST` line outside reproduction code blocks. The line is the attester’s proposed verdict, not the recorded outcome: for example, an explicit `FLAG … PROBLEM` or an unconfirmed must-fail twin or equivalence claim can turn `FIXED` into `PARTIAL`. The first missing required twin or claim answer requests a new attestation on the same head; it does not rerun the executor.
 
 ### Model-family separation for equivalence claims
 
@@ -328,7 +342,7 @@ Every build attestation requires a different vendor. If the attester must also j
 
 ### Plan adherence is a build-run contract
 
-On a build created with `plan_adherence: true`, the task attester writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>` before its `ATTEST` line. The PLAN line checks the implementation against the step’s named design and pinned expected values; it does not replace the task verdict. A missing line requests one re-attestation on the same head. A second omission or a `DEVIATES` answer triggers a hold even if the task verdict is `FIXED`. With `hold_policy: ask`, the operator uses `answer_plan_hold` to send the task back to the plan, accept the deviation, or return the task. `--auto` alone does not answer the hold. A run explicitly configured with `hold_policy: auto_policy` applies tracker rules instead: request an in-budget correction, accept a qualifying fail-closed deviation at the cap, or return the task when it cannot be shown to fail closed.
+On a build created with `plan_adherence: true`, the task attester writes `PLAN: FOLLOWS` or `PLAN: DEVIATES — <what>` before its `ATTEST` line. The PLAN line checks the implementation against the step’s named design and pinned expected values; it does not replace the task verdict. A missing line requests one re-attestation on the same head. A second omission or a `DEVIATES` answer triggers hold handling even if the task verdict is `FIXED`. With `hold_policy: ask`, the lane stays held until the operator uses `answer_plan_hold` to send the task back to the plan, accept the deviation, or return the task. `--auto` alone does not answer the hold. With `ask_timeout`, the operator has `hold_timeout_sec` (default 15 seconds) to answer before a timed-out call sends it back to the plan. With `always_back`, the tracker sends it back immediately while iterations remain and returns the task at the cap. With `auto_policy`, the tracker requests an in-budget correction, accepts a qualifying fail-closed deviation at the cap, or returns the task. The last two policies resolve the hold inside `record_lane_attest` rather than leaving the lane held. See [the build skill’s hold procedure](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L252-L286).
 
 The flag also controls two distinct uses of `EDGE`:
 

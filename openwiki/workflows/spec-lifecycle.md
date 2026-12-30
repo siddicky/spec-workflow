@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle
+title: Spec Workflow Lifecycle
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -41,7 +41,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -87,7 +87,12 @@ flowchart TD
     Trial -->|Other blockers| Repair["Resolve blockers before creation"]
     Repair --> Trial
     Trial -->|Matching unused pass| Build["3 · Build in waves"]
-    Build -->|Any closed outcome| Brief["Final build brief"]
+    Build -->|Attended user-visible work| BuildQA["Verify changed flows on the merged revision"]
+    BuildQA -->|Product defect| Build
+    BuildQA -->|Ready to close| Close["Tracker checks completion requirements"]
+    Build -->|Otherwise ready to close| Close
+    Close -->|Complete| Brief["Final build brief"]
+    Build -->|Closed without completion| Brief
     Brief -->|Local result| Delivery["Operator decides delivery"]
     Brief -->|Complete and operator Go on selected issues| Guard["4 · Optional guard"]
     Guard --> GuardRecord["Guards file, selected issue statuses and bounded-model report update"]
@@ -132,7 +137,7 @@ The stage 3 brief also identifies test-edit review coverage. If the preview repo
 
 Resolve auto once per invocation: `--auto` forces on, `--no-auto` forces off even when settings say `auto: true`, and otherwise `spec-settings.mjs args --stage flow` supplies the saved value (default off). Forward the resolved flag to planning, environment setup (including verification and maintenance), and builds, including resumes. Deep dive and interview remain interactive; initial spec approval always comes from the operator.
 
-After spec approval, auto mode still prints the full brief and, at build handoff, the preview. It logs `[auto] Selected recommended: Go` for an unblocked planning or build handoff, except when HELD-gate residue calls for **Patch plan first**. If a missing or unapproved recipe is the sole blocker, it can log **Create the recipe**, invoke `spec-environment --auto` with the plan, and recheck build readiness after trial and approval. Auto can also select **Write it** inside that skill, approve a plan with an OPEN gate (the status line records auto approval), and defer eligible edge findings as known issues. The tracker persists the auto setting for audit; it does not relax review gates.
+After spec approval, auto mode still prints the full brief and, at build handoff, the preview. It logs `[auto] Selected recommended: Go` for an unblocked planning or build handoff, except when HELD-gate residue calls for **Patch plan first**. If a missing or unapproved recipe is the sole blocker, it can log **Create the recipe**, invoke `spec-environment --auto` with the plan, and recheck build readiness after trial and approval. Auto can also select **Write it** inside that skill, approve a plan with an OPEN gate (in advisory mode, only if no blockers remain; the status line records auto approval), and defer eligible edge findings as known issues. The tracker persists the auto setting for audit; it does not relax review gates.
 
 **Auto stops for human decisions.** Do not auto-answer remaining blockers, HELD overrides, **Patch plan first**, paused runs, `unprovable` or `preflight_bypass_reason`, substantive `user_decision` rejections, `accept_fix`, waived or accepted task resolutions, held contract changes, operator answers to plan holds, or optional guards. A separately selected timed hold policy can send work back after the timeout; this is not an auto approval. Auto does not authorize pushing or opening a PR. Auto and unattended are separate: auto Go selects **Unattended: No** unless the operator explicitly passed `--unattended`. An unattended dispatcher stops for a pause, a remote hold, a plan hold under `ask`, the wave cap, or a close other than `complete`. It pauses the run and stops if two headless sessions in a row leave the same decision pending.
 
@@ -190,7 +195,7 @@ Run `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>` before the b
 - **`Builds on:` grounds each step.** Name repo-relative paths the step relies on, or use `Builds on: nothing (new)`. The preview reports the commit checked: the tip of the readable recipe's `base_branch`, or the checked-out commit if there is no readable recipe. A path must exist in that commit in the step's repo or be declared under `Files:` by a direct or transitive dependency in the same repo. These are read dependencies: a shared citation alone does not keep two steps out of the same wave. A missing line is a warning; an invalid or unavailable path is a problem. Planning withholds plan approval until both are corrected. If either appears at the build preview, send the plan back to stage 2 before build Go, though `create_impl_run` itself refuses problems, not missing-line warnings.
 - **Environment recipe.** Every changed repo needs a valid, [approved environment recipe](../architecture/approved-environments.md) at `<repo>/.spec-ralph/environment.json`. Name the reason if approval is missing or invalid, withhold build Go, and offer **Create the recipe / Stop**. Invoke [`spec-environment`](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) outside the build after the operator chooses **Create the recipe**, or through the sole-blocker auto exception above, then recheck readiness. That skill shows the recipe before writing, writes on **Write it** (operator-selected or logged by auto), and approves only the exact hash that passes the full trial. Host mounts always require explicit operator consent, even in auto mode. Later edits invalidate approval. For a workspace trial, approval is all or nothing across the repos being trialled. Recipe approval does not produce the build's preflight pass. Neither spec-flow nor the build writes, edits, or approves the recipe. For a hand-written recipe, show the tracker-provided approval command as `! <command>`; don't run it on the operator's behalf.
 - **Local proof setup.** Before creation, provide coverage for every acceptance criterion, pin, approved Verification command, and step without its own criterion, including steps covered only by a shared criterion. Use `runtime.checks`, `runtime.manual_checks`, or an `unprovable` reason in the operator's own words at creation. A `[manual:name]` Verification item requires a manual procedure and cannot use an automatic check. An `unprovable` claim cannot also have a check, and an unattended build cannot start with one. Missing coverage blocks creation. Vitest and Encore Vitest runtime checks use the structured form so the tracker can confirm that each named file ran tests and that any named pin passed. If the tracker lacks `strict_structured_checks`, stop before creation rather than relying on a check the server cannot enforce.
-- **Local proof at close.** `complete` requires the latest receipt for each checked claim on the merged revision to be verified and to come from an approved-recipe deployment. An older pass cannot substitute for a later failure. The report lists `unprovable` claims as not shown locally, with their reasons. An open run created before 1.26.0 resumes under its original rules, without the recipe or local proof gate. See [Build Waves](build-waves.md) for receipt collection and runtime details.
+- **Local proof at close.** `complete` requires the latest receipt for each checked claim on the merged revision to be verified and to come from an approved-recipe deployment. An older pass cannot substitute for a later failure. The tracker also rechecks the claims recorded in the latest wave’s merge evidence. The report lists `unprovable` claims as not shown locally, with their reasons. An open run created before 1.26.0 resumes under its original rules, without the recipe or local proof gate. See [Build Waves](build-waves.md) for receipt collection and runtime details.
 
 **Verification maps are advisory at the build checkpoint.** For each changed repo, run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs status <repo>` and list credited features beside the user-visible acceptance criteria they cover, or say there is no map. A missing map does not block Go. Build QA runs credited features that cover changed flows. After a `complete` build, report their execution records and any uncovered changed flows. Offer `/spec-environment <repo> --verification` to add coverage, or `--verification --maintain` for a run classified `procedure_drift`. This requires separate Go and is not a shipping condition.
 
@@ -208,7 +213,9 @@ The interview puts a fenced `contract` block under each numbered acceptance crit
 
 An assumption check runs on the merged head at each wave. A violation blocks only the obligations that depend on it, not the merge; an unverified or undefined assumption does not block completion. Passing evidence can carry across merges that leave its tracked dependencies unchanged. Receipts and reference-oracle checks still require current-head evidence. A stale review obligation needs a new task to re-judge its acceptance criterion. See [Build Evidence](build-evidence.md) and the [spec and plan format](../../docs/plan-format.md).
 
-## Final build brief and local delivery
+## Close the build, then brief local delivery
+
+For attended builds with user-visible changes, verify the changed flows on the merged revision before closing `complete`. Run credited verification-map features first; use the browser pass for uncovered flows or when a mapped procedure cannot establish the result. Save the QA evidence and route product defects back into the build. An unattended run can close when the tracker offers `complete`, but its close reason and final message must say `QA pass not run (unattended)` and name the user-visible flows to try before merging. Tracker completion is not a substitute for that QA.
 
 Summarize `## Evidence by class` without treating `complete` as proof of everything: distinguish tracker-run checks, reviewer judgment, operator acceptance (with the associated tasks and the operator’s words), bounded-model evidence (none at build close), unverified assumptions and the obligations they affect, items outside verification scope, and obligations not established. Optional guard results are recorded separately. After a guard recording keeps an attempt, `guard-report.mjs` refreshes only the build report’s **Checked within bounds** entry; a pass earns credit only when it applies to the build’s final revision (or a later revision changing only spec artifacts) and replay evidence does not contradict it.
 

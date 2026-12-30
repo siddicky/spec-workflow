@@ -23,6 +23,30 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 - **`Product files:`.** A plan step can name scripts and folders that are the product, so they never count as helpers. A plan needs the line when the repo's own product is a program that runs tests and a check runs tests through it. See [plan format](../../docs/plan-format.md).
 - **Open builds** under one of these two policies use the rule from their next review. `ask` and `ask_timeout` are unchanged.
 
+## 0.50.1 - the unchanged code runs once per check (review-tracker 1.49.1)
+
+- **Must-fail twins share their first run.** Every twin started with its own run of the check on the unchanged code. Now the twins of one check in a try share the first such run that passes. In one build, 24 tries made 131 of these runs where 24 would have been enough. When a wrong answer makes a test fail, the check still runs once more on the unchanged code for that twin, and the wrong answer counts as rejected only when a failed test passes again.
+- **What changes in the output.** Several rows can name the same `control_log`, and the reviewer's prompt says so. A first run that does not pass is not shared: the next twin makes its own.
+- **Open builds.** This also holds for builds that were open before the update.
+
+## 0.50.0 - less that asks for one more test (review-tracker 1.49.0)
+
+- **A reviewer's test goes once its fix has landed.** It used to stay in the repo and run at every later merge. Now it stays only when it covers a pin that no other test covers, when a check of the build runs it, or when it is the only test that catches a recorded wrong change. `cycle-health.mjs collect` marks each one `GOES` or `STAYS` by that rule, without a model. The ones that go are in the list that you approve once per wave. `prune` also works without an audit, so this holds with `--health off`.
+- **Findings about tests and wording open no work.** At a wave gate, a finding that a test is missing, weak or a duplicate, or that a text could read better, is `MINOR` and becomes a known issue. A gate defect, a test or check that was changed so that something passes falsely, a plan pin without any test, a check that is the only evidence for a criterion and would pass without it, wording that leads a user to a wrong result, and damage named in the plan's Stakes are rated as before. This is a rule for the reviewers and for `/spec-ralph`; the tracker does not enforce it.
+- **One run credits every claim with the same command.** The container checks ran the same suite once per pin. Claims that the tracker checks together on one deployment now share one run when they name the same service, command and time limit. This also holds for a failed run, so one failure blocks every claim with that command. Each claim is still judged on its own expected line and gets its own receipt, with `reused_from` naming the one that ran.
+- **A task without a check is asked for a test only when behaviour changes.** A refactoring, a rename, removed dead code, tooling, config, docs or text needs none: the lane writes `No test: <reason>` in its final message. `/spec-ralph` tells the reviewer of such a step with an `operator_note`, because a reviewer does not see the lane's message.
+- **Open builds.** All four also hold for builds that were open before the update. The rule for test and wording findings needs a build with `monotonic_gate`, which every new build has.
+
+## 0.49.0 - fewer tests, and a look at every cycle (review-tracker 1.48.0)
+
+- **Test discipline for every lane.** Builds ended with more test code than code, because every test that a lane wrote stayed. The executor's prompt now says: commit only the tests the plan asks for and the fewest more that show the change works; write no test about another test and none that pins wording; keep a test that served one step outside the repo and delete it; run no mutation sweep of your own; no check or test run over 5 minutes; and end with how many tests were added and removed and how long the checks took.
+- **A health audit after every wave.** One read-only lane looks at how the agents behaved: tests that outgrow the code, slow checks, temporary work that was committed, a lane's own sweep, hung runs, repeated tries, work outside the plan. It gives every added test a verdict: keep, merge into another test, or remove, with a reason and the evidence. It works from what the build recorded and runs no test. It never holds a wave.
+- **The numbers come from a script.** `cycle-health.mjs collect` reads the tracker file, receipts, logs and git: test lines against code lines, check times and their growth, which tests caught which wrong change, files outside the step, leftover folders and processes. It is free.
+- **Some tests never go.** A test named after a plan pin or an acceptance criterion, the last test that catches a must-fail twin or a small wrong change, and a reviewer's test that no other test covers. `cycle-health.mjs check` refuses such a row. It also lists the tests that the auditor keeps without naming what in the plan or a finding asks for them.
+- **Pruning is one small task.** You approve the list once per wave. `cycle-health.mjs prune` turns it into the calls for the tracker, and the task runs in the next wave beside the other work.
+- **What it costs.** One paid lane per wave that landed something. `--health off` on `/spec-ralph` leaves it out.
+- **Open builds.** The prompt section and the audit also work for builds that were open before the update.
+
 ## 0.48.1 - a finished build can close as complete (review-tracker 1.47.1)
 
 - **A structured check's receipt counts.** A check written as `{runner, files}` has no command of its own, so its verified merge receipt was never credited and its clause stayed `pending`. The receipt is now compared with the command that the tracker generates for the check.

@@ -35,6 +35,7 @@ plugins/spec-workflow/
       wave-merge.mjs                  merge a wave and run its checks
       check-delta.mjs                 failure signatures, baseline delta
       ready-time.mjs                  read-only ready-time summary of a tracker file
+      cycle-health.mjs                read-only evidence for the health audit of a wave, and the prune calls
       dispatch.mjs                    the unattended dispatcher
       decider.mjs                     its decider command, prompt and session runner
     companions/                       one script per lane CLI: claude, codex, grok, muse
@@ -149,7 +150,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `plan-review-wrong-answers.test.mjs` | The plan review's question about every pin's wrong answer, and which prompts do not have it |
 | `cheat-list.test.mjs` | Each command of the list finds a planted case; the list in the attester's and the gate prompts |
 | `twin-refusals.test.mjs` | `runTwins` and `lane-iter`: `refused` and `unchecked` twins, `twinRunner`, `readJUnit` |
-| `twin-isolation.test.mjs` | The lane's worktree, branch and receipts stay as they were, whatever ends a twin run |
+| `twin-isolation.test.mjs` | The lane's worktree, branch and receipts stay as they were, whatever ends a twin run; twins of one check share its first run |
 | `twin-iteration.test.mjs` | A build asks for twins and judges them: prompts, outcomes, reruns, iterations without a commit |
 | `twin-compat.test.mjs` | Builds without wrong answers, builds open before the update, plans whose pins all say `no twin` |
 | `twin-attest.test.mjs` | The attester's twins section, `TWIN` lines, and every route that must not close a task |
@@ -187,6 +188,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-tla-lists.test.mjs` | TLA+: which condition of a list can be dropped when an item runs over several lines |
 | `mutation-tla-idle.test.mjs` | TLA+: a definition that only leaves every variable unchanged gets no change, however it is written |
 | `mutation-select.test.mjs` | `mutation-select.mjs`: only the step's own production lines, one change of each kind first, the limits of 20 changes and 10 minutes |
+| `cycle-health.test.mjs` | `cycle-health.mjs`: the evidence of a cycle, the rows that `check` refuses, the reviewers' tests that go by the rule, the task that `prune` makes; a `skeleton_stage: "health"` run from start to close |
 | `mutation-verdicts.test.mjs` | `mutation-run.mjs`: when a change is caught, survived, timed out, did not load or is unproven, and the time limits |
 | `mutation-isolation.test.mjs` | The lane's worktree, branch, checks and twins stay as they were, whatever ends a run on changed code |
 | `mutation-qa-folder.test.mjs` | Every run of a check on changed code gets an empty QA folder of its own |
@@ -260,7 +262,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `relayed-failure-summaries.test.mjs` | The same for more wrappers: Stern, `logger`, Nx, Lerna, Turborepo, Bun |
 | `nix-build-log-failure-counts.test.mjs` | Runner failures inside the JSON records of a Nix build log are seen |
 | `relayed-nix-runner-summary.test.mjs` | The same when a wrapper's prefix stands before the runner's line |
-| `structured-receipt-credit.test.mjs` | A check written as `{runner, files}` is credited by a receipt of the command that the tracker generates for it, and by no other |
+| `structured-receipt-credit.test.mjs` | A check written as `{runner, files}` is credited by a receipt of the command that the tracker generates for it, and by no other; claims that name one command share its run and get a receipt each |
 | `accepted-test-flags.test.mjs` | `accept_test_flags`: only the named flags are settled, the refusals, `open_flags` of an accepted task, the report, the clauses afterwards |
 | `earlier-test-flags.test.mjs` | `EARLIER` lines: which later review is asked about an open flag, which answers count, and when an OK clears the flag |
 | `unusable-push-address.test.mjs` | Which addresses are not watched, when they give a hold again, and every other unreadable address |

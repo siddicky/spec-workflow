@@ -11,7 +11,8 @@ export const MODELS_JSON_PATH = path.join(HERE, "models.json");
 export const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
 export const EFFORT_ORDER = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 const GATE_ROLES = Object.freeze(["verify", "discover", "attack"]);
-const EXECUTOR_PROVIDERS = Object.freeze(["claude", "codex", "agy"]);
+export const EXECUTOR_PROVIDERS = Object.freeze(["claude", "codex", "agy", "muse"]);
+export const VISUAL_PROVIDERS = Object.freeze(["claude", "codex", "agy"]);
 const ENV_VAR_RE = /^[A-Z][A-Z0-9_]{0,80}$/;
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -234,8 +235,9 @@ export function validateStageModels(raw, cat) {
       for (const k of Object.keys(spec)) {
         if (k !== "provider" && k !== "model" && !(role === "executor" && k === "high")) throw new Error(`stage_models.ralph.${role}.${k}: is not allowed`);
       }
-      if (!EXECUTOR_PROVIDERS.includes(spec.provider)) {
-        throw new Error(`stage_models.ralph.${role}.provider: ${JSON.stringify(spec.provider)} must be one of ${EXECUTOR_PROVIDERS.join("|")}`);
+      const allowedProviders = role === "visual" ? VISUAL_PROVIDERS : EXECUTOR_PROVIDERS;
+      if (!allowedProviders.includes(spec.provider)) {
+        throw new Error(`stage_models.ralph.${role}.provider: ${JSON.stringify(spec.provider)} must be one of ${allowedProviders.join("|")}`);
       }
       const fallbackModel = role === "visual"
         ? (cat.stages?.visual?.providers?.[spec.provider] ?? cat.stages?.build?.providers?.[spec.provider] ?? cat.providers[spec.provider]?.default_model)

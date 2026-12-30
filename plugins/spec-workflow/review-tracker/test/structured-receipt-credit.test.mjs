@@ -30,14 +30,17 @@ const PHP = { service: "web", runner: "php-assert", files: ["a_test.php"], expec
 const VITEST = { service: "web", runner: "vitest", files: ["a.test.mjs"], pins: ["P-1.1"], expected: EXPECTED, observation: "AC-1 holds" };
 const OWN_ARGV = { service: "web", argv: ["echo", EXPECTED], expected: EXPECTED, observation: "AC-1 holds" };
 
-installFakeDocker(env.root, {
+const SHARED = (id) => ({ service: "web", argv: ["run-suite"], expected: `${id} passed`, observation: `${id} holds` });
+const control = {
   exec: [
+    { when: "run-suite", stdout: "AC-1 passed\nP-1.1 passed\n" },
     { when: "php 'a_test.php'", stdout: `3 assertions, 0 failures\n${EXPECTED}\n` },
     { when: "npx vitest run 'a.test.mjs'", stdout: `${EXPECTED}\n` },
     { when: `echo ${EXPECTED}`, stdout: `${EXPECTED}\n` },
     ...execRules(["P-1.1", "T-1"]),
   ],
-});
+};
+const docker = installFakeDocker(env.root, control);
 
 const PLAN = `# fixture plan
 > Status: APPROVED by user on 2026-12-27
@@ -71,17 +74,21 @@ ensures:
 \`\`\`
 `;
 
-async function mergedBuild(name, check) {
+async function startBuild(name, checks) {
   const dir = path.join(env.root, name);
   const repo = makeRepo(dir, "repo", { stateDir: env.stateDir });
   const plan = path.join(dir, "build.plan.md");
   write(plan, PLAN);
   write(path.join(dir, "build.md"), SPEC);
   const runtime = runtimeFor(["P-1.1"]);
-  runtime.checks["AC-1"] = check;
+  Object.assign(runtime.checks, checks);
   const run = await createNewRulesBuild(tools, dir, { repo, plan, runtime });
   await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1"] });
-  const { lane, rec } = await D.iterate(run, "T-1", "mkdir -p src && echo ok > src/f1.txt");
+  return { run, ...await D.iterate(run, "T-1", "mkdir -p src && echo ok > src/f1.txt") };
+}
+
+async function mergedBuild(name, check) {
+  const { run, lane, rec } = await startBuild(name, { "AC-1": check });
   assert.equal(rec.lane_status, "attesting", JSON.stringify(rec));
   await D.attest(run, lane.lane_id, "T-1", "FIXED");
   const merged = await D.merge(run);
@@ -165,3 +172,20 @@ test("P-1.3 a check with its own argv is credited by a receipt with that argv on
   assert.equal((await clauseOf(run)).status, "satisfied");
   assert.equal((await clauseWithReceipt(run, { argv: ["echo", "something else"] })).status, "pending");
 });
+
+const suiteRuns = () => docker.calls().filter((call) => JSON.stringify(call).includes("run-suite")).length;
+
+for (const [outcome, answer, laneStatus] of [["verified", {}, "attesting"], ["blocked", { status: 1 }, "checking"]]) {
+  test(`claims that name one command share its run and get a ${outcome} receipt each`, async () => {
+    docker.setControl({ exec: [{ ...control.exec[0], ...answer }, ...control.exec.slice(1)] });
+    const before = suiteRuns();
+    const { run, rec } = await startBuild(`shared-${outcome}`, { "AC-1": SHARED("AC-1"), "P-1.1": SHARED("P-1.1") });
+    docker.setControl(control);
+    assert.equal(rec.lane_status, laneStatus);
+    const receipts = receiptsOf(env.stateDir, run.run_id);
+    assert.deepEqual(receipts.map((r) => [r.claim, r.outcome]).toSorted(), [["AC-1", outcome], ["P-1.1", outcome]]);
+    const [first, second] = receipts.toSorted((a, b) => Boolean(a.reused_from) - Boolean(b.reused_from));
+    assert.deepEqual([first.reused_from, second.reused_from], [undefined, first.evidence_id]);
+    assert.equal(suiteRuns() - before, 1);
+  });
+}

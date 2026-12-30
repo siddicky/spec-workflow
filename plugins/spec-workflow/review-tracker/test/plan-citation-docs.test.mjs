@@ -116,7 +116,7 @@ test("P-7.3 the manifests, the marketplace entry, the server and the release not
   assert.deepEqual([lock.version, lock.packages[""].version], [server_version, server_version]);
   const releases = visible(PLUGIN_ROOT, "README.md").filter((line) => /^## \d/.test(line));
   assert.match(releases[0], /^## 0\.51\.0 .*\(review-tracker 1\.50\.0\)$/);
-  assert.match(releases[1], /^## 0\.48\.1 /);
+  assert.match(releases[1], /^## 0\.50\.1 /);
 });
 
 test("P-7.4 the server gains no dependency and the tests have no package of their own", () => {

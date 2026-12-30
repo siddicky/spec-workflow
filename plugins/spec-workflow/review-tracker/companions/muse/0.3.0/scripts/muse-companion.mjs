@@ -25,6 +25,7 @@ const STATE_DIR =
   process.env.MUSE_PLUGIN_STATE_DIR ||
   path.join(os.homedir(), ".local", "state", "muse-zcode-plugin");
 const sessions = sessionState(STATE_DIR);
+const fullAccessSessions = sessionState(path.join(STATE_DIR, "full-access"));
 
 function usage() {
   return [
@@ -36,7 +37,7 @@ function usage() {
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
-    "  task [--read-only] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
+    "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
     "       [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Muse run.",
     "",
@@ -61,6 +62,7 @@ function parseArgs(argv, { allowTaskFlags }) {
     effort: null,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
     readOnly: false,
+    fullAccess: false,
     resumeLast: false,
     fresh: false,
     positional: [],
@@ -105,6 +107,10 @@ function parseArgs(argv, { allowTaskFlags }) {
         opts.timeoutSec = v;
         break;
       }
+      case "--full-access":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.fullAccess = true;
+        break;
       case "--read-only":
       case "--resume-last":
       case "--fresh":
@@ -112,7 +118,7 @@ function parseArgs(argv, { allowTaskFlags }) {
         opts[a === "--read-only" ? "readOnly" : a === "--resume-last" ? "resumeLast" : "fresh"] = true;
         break;
       default:
-        if (a.startsWith("--")) die(`unknown flag ${a}`, true);
+        if (a.startsWith("--") || a === "-c") die(`unknown flag ${a}`, true);
         opts.positional.push(a);
     }
   }
@@ -161,9 +167,13 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   return `${lines.join("\n")}\n\n${READ_ONLY_RULE}`;
 }
 
-// Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
-// muse session in a Rex block; anything that stops that before the block starts falls back to the headless run.
+// Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) ordinary and read-only lanes
+// run as live interactive muse sessions in a Rex block; anything that stops that before the block starts falls back
+// to the headless run. Full-access executor tasks always run headlessly without Rex placement or trust prompts.
 async function runMuseLane(opts) {
+  if (opts.fullAccess) {
+    return runMuse(opts);
+  }
   if (opts.readOnly) ensureMuseLaneServer(MUSE_BIN);
   const ctx = rexLaneContext();
   if (ctx) {
@@ -224,7 +234,10 @@ async function runMuseRex(ctx, { prompt, model, effort, readOnly, sessionId, res
   return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: `${why}\n`, timedOut: false };
 }
 
-function runMuse({ prompt, model, effort, readOnly, sessionId, timeoutSec }) {
+function runMuse({ prompt, model, effort, readOnly, fullAccess = false, sessionId, timeoutSec }) {
+  if (readOnly && fullAccess) {
+    return Promise.reject(new Error("--read-only and --full-access are mutually exclusive"));
+  }
   return new Promise((resolve, reject) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-companion-"));
     const promptFile = path.join(dir, "prompt.txt");
@@ -235,9 +248,13 @@ function runMuse({ prompt, model, effort, readOnly, sessionId, timeoutSec }) {
       "--approval-mode", "never",
       "--user-input-auto-resolve",
     ];
-    // --disable-write blocks only muse's non-shell writes. Read-only shell comes from the OS sandbox
-    // below, so muse's own shell sandbox is turned off (a nested sandbox_apply fails).
-    if (readOnly) args.push("--disable-write", ...(process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec") && process.env.COMPANION_NO_SANDBOX !== "1" ? ["--disable-sandbox"] : []));
+    if (fullAccess) {
+      args.push("--disable-sandbox");
+    } else if (readOnly) {
+      // --disable-write blocks only muse's non-shell writes. Read-only shell comes from the OS sandbox
+      // below, so muse's own shell sandbox is turned off (a nested sandbox_apply fails).
+      args.push("--disable-write", ...(process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec") && process.env.COMPANION_NO_SANDBOX !== "1" ? ["--disable-sandbox"] : []));
+    }
     const useModel = model || DEFAULT_MODEL;
     if (useModel) args.push("--model", useModel);
     if (effort) args.push("--reasoning-effort", effort);
@@ -310,10 +327,15 @@ async function main() {
 
   if (sub === "task") {
     const opts = parseArgs(argv, { allowTaskFlags: true });
+    if (opts.readOnly && opts.fullAccess)
+      die("--read-only and --full-access are mutually exclusive");
+    if (opts.fullAccess && opts.resumeLast)
+      die("--full-access and --resume-last are mutually exclusive");
     if (opts.resumeLast && opts.fresh)
       die("--resume-last and --fresh are mutually exclusive");
     const text = opts.positional.join(" ").trim();
     if (!text && !opts.resumeLast) die("task needs prompt text", true);
+    checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const repo = repoKey();
     let sessionId;
     if (opts.resumeLast) {
@@ -322,11 +344,15 @@ async function main() {
     } else {
       sessionId = crypto.randomUUID();
     }
-    sessions.write(repo, sessionId, { subcommand: "task", at: new Date().toISOString(), cwd });
+    if (opts.fullAccess) {
+      fullAccessSessions.write(repo, sessionId, { subcommand: "task", fullAccess: true, at: new Date().toISOString(), cwd });
+    } else {
+      sessions.write(repo, sessionId, { subcommand: "task", at: new Date().toISOString(), cwd });
+    }
+    const accessLabel = opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable";
     process.stderr.write(
-      `muse-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `muse-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${accessLabel} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const basePrompt = text || "Continue from the previous session's state.";
     const prompt = opts.readOnly ? `${basePrompt}\n\n${READ_ONLY_RULE}` : basePrompt;
     const result = await runMuseLane({
@@ -334,6 +360,7 @@ async function main() {
       model: opts.model,
       effort: opts.effort,
       readOnly: opts.readOnly,
+      fullAccess: opts.fullAccess,
       sessionId,
       resume: opts.resumeLast,
       timeoutSec: opts.timeoutSec,

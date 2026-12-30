@@ -1,12 +1,16 @@
 ---
 type: workflow
-title: Bounded Property Guards
+title: Post-Build Property Guards
 description: Check operator-selected known issues after a completed build, compare bounded models with real code, and publish revision-bound guard evidence.
 tags: [spec workflow, model checking, known issues, evidence, conformance]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-28T08:13:53.078Z
+    at: 2026-12-29T08:12:32.456Z
 sources:
+  - id: openwiki-source-db63898651d727db0709a1ad
+    resource: repo://.claude/specs/build-close-fixes.guards.md
+  - id: openwiki-source-7c92d78519aa9888a71b8c90
+    resource: repo://.claude/specs/build-close-fixes.known-issues.md
   - id: openwiki-source-c808786681ec0f18462c3d1c
     resource: repo://.claude/specs/guard-integrity.conformance/KI-69/Conformance.md
   - id: openwiki-source-9c50fac38f8f3854f5e82803
@@ -15,6 +19,8 @@ sources:
     resource: repo://.claude/specs/monotonic-gate-convergence.guards.md
   - id: openwiki-source-e8835867a151e1989a64bdb6
     resource: repo://.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md
+  - id: openwiki-source-2d5f4769ab5c172620702964
+    resource: repo://.claude/specs/monotonic-gate-convergence.known-issues.md
   - id: openwiki-source-eb9640afef6c6f7b340210e5
     resource: repo://plugins/spec-workflow/review-tracker/server/evidence-report.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -53,7 +59,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh
   - id: openwiki-source-24921fbc2a6510b48eebaafd
     resource: repo://plugins/spec-workflow/skills/spec-guard/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-28T08:13:53.078Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
 ---
 
 After a build closes `complete`, `spec-flow` lists open known issues as **deferred edge cases** with their ID, trigger, and signal. Listing an issue does not schedule a check. `/spec-guard <slug>` starts only on direct operator request or Go through `spec-flow`, and checks only the issues the operator selects. It is not a [build gate](build-waves.md): a pass does not close an issue or authorize shipping. A failure offers a fix spec, not a code edit. See the [spec lifecycle](spec-lifecycle.md).
@@ -149,8 +155,10 @@ With a current agreeing model/code replay and operator Go, run `guard-mutate.mjs
 
 `complete` requires at least one caught change and none open or timed out; changes the checker cannot judge are counted separately and do not prevent completion. An open result calls for better scenarios or explicit operator review, not weaker rules. The optional paid, read-only Codex review requires operator Go and can settle an open or timed-out change only with an evidenced `HARMLESS` verdict; the tool checks the copied evidence, not the reasoning. Results are version-bound and stale inputs require a new run. Mutation neither changes Status nor blocks recording. After mutation or review, record again and refresh the build report.
 
-## Worked example: KI-20
+## Worked examples: what `guarded` means
 
-The original bounded check found that without an agreed review rule, a task could close `done` when a `FIXED` re-attestation left the same integrity flag unanswered a second time. The [property](../../.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md) covers one task, one lane, and up to two iterations, not the superseded-reproduction or long-command cases. A [separate investigation](../../.claude/specs/monotonic-gate-convergence-ki-20.trace.md) documents a local reproduction. The [current guard index](../../.claude/specs/monotonic-gate-convergence.guards.md#ki-20) retains the original failure in history but lists a later pass at `2bd152ab4c94`, with no recorder counterexample replay, agreement in 133 model/code runs, and a complete mutation result. Those are separate evidence classes for that binding, not general implementation proof.
+**Monotonic gate convergence, KI-20.** The original bounded check found that without an agreed review rule, a task could close `done` when a `FIXED` re-attestation left the same integrity flag unanswered a second time. The [property](../../.claude/specs/monotonic-gate-convergence.guards/KI-20/Property.md) covers one task, one lane, and up to two iterations, not the superseded-reproduction or long-command cases. A [separate investigation](../../.claude/specs/monotonic-gate-convergence-ki-20.trace.md) documents a local reproduction. The [guard index](../../.claude/specs/monotonic-gate-convergence.guards.md#ki-20) retains the original failure and records a later bounded pass at `e65b2721732e`; the recorder did not run a counterexample replay. The index separately reports agreement in 133 model/code runs at `831aefeb1cdc` and a complete mutation result (58 caught, 6 equivalent, 2 judged harmless, and 98 unreadable by the checker). The [issue row](../../.claude/specs/monotonic-gate-convergence.known-issues.md#L28) says `guarded`, not closed. The historical reproduction and sampled agreement are evidence about the revisions they exercised, not proof of implementation behavior at the later pass revision.
+
+**Build close fixes, KI-2.** The [issue row](../../.claude/specs/build-close-fixes.known-issues.md#L9) describes a quoted `EARLIER …: OK` inside a Markdown image description being mistaken for the reviewer’s own answer and clearing an earlier flag. The [guard index](../../.claude/specs/build-close-fixes.guards.md#ki-2) records a bounded pass for the rule that an earlier flag cannot clear unless a later review itself answered OK. The declared source coverage is current, but the model was not compared with code, and neither counterexample replay nor mutation was run. The issue is marked `guarded`; the pass does not establish that the parser defect is fixed.
 
 See also [Recovery](../operations/recovery.md) and the [Test Suite](../testing/test-suite.md).
