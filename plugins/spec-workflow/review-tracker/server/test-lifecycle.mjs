@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 const NOT_RECORDED = "not recorded";
 const STAGES = ["base", "lane", "reviewer test", "twin", "mutation", "baseline", "merge"];
 
@@ -6,9 +8,10 @@ export const lifecycleOn = (s) => s?.test_lifecycle === true;
 
 const isDuration = (value) => Number.isInteger(value) && value >= 0;
 
-const shortRow = ({ stage, cmd, duration_ms, files, environment, environment_fingerprint, run, log }, defaultStage) => ({
+const shortRow = ({ stage, cmd, started_at, duration_ms, files, environment, environment_fingerprint, run, log }, defaultStage) => ({
   stage: stage ?? defaultStage,
   cmd,
+  started_at: started_at ?? null,
   duration_ms: isDuration(duration_ms) ? duration_ms : null,
   files: files ?? null,
   environment: environment_fingerprint ?? (typeof environment === "string" ? environment : environment?.fingerprint) ?? null,
@@ -37,15 +40,38 @@ export function runsOfTry(result) {
   return eachRunOnce([...rowsIn(runs_before_rerun), ...rows.filter(({ run }) => run).map((row) => shortRow(row))]);
 }
 
+// A run without a start time comes first, in the order given.
+const inStartOrder = (runs) => [...runs].sort((a, b) => (a.started_at ?? "").localeCompare(b.started_at ?? ""));
+
+/** The recipe and the images that ran. Null when the images were asked for and not found: nothing says what ran then. */
+function containerEnvironment({ environment_sha256, recipe_digest, images }) {
+  const recipe = environment_sha256 ?? recipe_digest;
+  if (!recipe || images === undefined) return recipe;
+  const ran = Object.values(images ?? {});
+  if (!ran.length || ran.some(({ image }) => !image)) return null;
+  const imagesByService = ran.map(({ service, image }) => JSON.stringify([service, image])).sort();
+  return crypto.createHash("sha256").update(JSON.stringify([recipe, imagesByService])).digest("hex");
+}
+
+/** What ran for a receipt: its own command, or the runner processes behind its file proofs, which may have served other receipts too. */
+function executionsOf(receipt, receipts) {
+  const { evidence_id, reused_from, cmd, argv, started_at, finished_at, duration_ms, file_proofs, executions } = receipt;
+  const listed = (executions ?? []).map((execution, i) => ({ ...execution, cmd: execution.argv, run: `${evidence_id}/${i + 1}` }));
+  if (file_proofs && executions) return listed;
+  const batches = (file_proofs ?? []).filter(({ batch_execution_id }) => batch_execution_id);
+  if (!batches.length) return [...listed, { cmd: cmd ?? argv, started_at: started_at ?? finished_at, duration_ms, run: reused_from ?? evidence_id }];
+  return batches.map(({ batch_execution_id: run, wall_ms }) => {
+    const served = receipts.flatMap((other) => other.file_proofs ?? []).filter((proof) => proof.batch_execution_id === run);
+    return { cmd: [...new Set(served.map((proof) => JSON.stringify([proof.runner, proof.file ?? proof.pin])))].sort(), started_at: finished_at, duration_ms: wall_ms, run };
+  });
+}
+
 /** One short row per command that ran in a container of the build, from the receipts of its claims and stored tests. */
 export function containerRuns(receipts) {
-  const ran = receipts.filter(({ stage, duration_ms }) => stage && isDuration(duration_ms));
-  return ran.sort((a, b) => a.finished_at.localeCompare(b.finished_at)).map((receipt) => shortRow({
-    ...receipt,
-    cmd: JSON.stringify([receipt.service, receipt.cmd ?? receipt.argv]),
-    environment: receipt.environment_sha256 ?? receipt.recipe_digest,
-    run: receipt.reused_from ?? receipt.evidence_id,
-  }));
+  const runs = receipts.filter(({ stage }) => stage).flatMap((receipt) => executionsOf(receipt, receipts)
+    .filter(({ duration_ms }) => isDuration(duration_ms))
+    .map((execution) => shortRow({ stage: receipt.stage, files: receipt.files, environment: containerEnvironment(receipt), ...execution, cmd: JSON.stringify([receipt.service, execution.cmd]) })));
+  return eachRunOnce(inStartOrder(runs));
 }
 
 const wasRefused = (row) => row.not_run || row.host_skipped || row.property?.binding?.ok === false || (row.execution_status === "did_not_run" && !row.log);
@@ -65,22 +91,22 @@ const runsOfLane = (s, { base_checks, history }) =>
   [...(history ?? []).flatMap(({ runs }) => storedRows(s, runs, "lane")), ...storedRows(s, base_checks, "base")];
 
 /**
- * Every check run that the state of a build holds, each once and those of a wave's lanes before those of its merge:
- * `{stage, cmd, duration_ms, files, environment, run}`, with null for what was not recorded.
+ * Every check run that the state of a build holds, each once and in the order they started:
+ * `{stage, cmd, started_at, duration_ms, files, environment, run}`, with null for what was not recorded.
  */
 export function runsOf(s) {
   const waves = s.waves ?? [];
   const lanes = s.lanes ?? [];
   const mergesOf = ({ verification_attempts, merge }) => [...(verification_attempts ?? []).map((attempt) => attempt?.merge), merge].filter(Boolean);
-  return eachRunOnce([
-    ...storedRows(s, s.verification_baseline?.checks, "baseline"),
-    ...waves.flatMap((wave) => [
+  return inStartOrder(eachRunOnce([
+    ...waves.flatMap((wave, i) => [
       ...lanes.filter((lane) => lane.wave === wave.n).flatMap((lane) => runsOfLane(s, lane)),
+      ...(i === 0 ? storedRows(s, s.verification_baseline?.checks, "baseline") : []),
       ...mergesOf(wave).flatMap((merge) => runsOfMerge(s, merge)),
     ]),
     ...lanes.filter((lane) => !waves.some(({ n }) => n === lane.wave)).flatMap((lane) => runsOfLane(s, lane)),
     ...storedRows(s, s.container_runs),
-  ]);
+  ]));
 }
 
 const isKnown = (value) => (value && typeof value === "object" ? Object.values(value).every(isKnown) : typeof value === "string");

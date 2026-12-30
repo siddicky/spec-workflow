@@ -8949,7 +8949,7 @@ export function registerImplTools(tools, H) {
           ...(c.non_run ? { ran_no_test: true } : {}),
           ...(typeof c.vacuous === "string" && c.vacuous ? { vacuous: c.vacuous } : {}),
           ...(Array.isArray(c.missing_tests) && c.missing_tests.length ? { missing_tests: c.missing_tests.filter((f) => typeof f === "string") } : {}),
-          ...(c.run ? { run: c.run, stage: c.stage, duration_ms: c.duration_ms, files: c.files, environment_fingerprint: c.environment?.fingerprint ?? null } : {}),
+          ...(c.run ? { run: c.run, stage: c.stage, started_at: c.started_at, duration_ms: c.duration_ms, files: c.files, environment_fingerprint: c.environment?.fingerprint ?? null } : {}),
         }));
         // An AC check that passes on the run's ORIGINAL base passes without the feature: it does not test
         // the AC (a plan defect, kind passed_on_base). On a later wave's base it may pass because an earlier wave delivered
@@ -12272,7 +12272,7 @@ export function registerImplTools(tools, H) {
     delete unspoiled.twins;
     delete unspoiled.mutation;
     const record = { n: rr.n, reason: rr.reason, by: rr.by, at: rr.at, head_sha: rr.head_sha, spoiled: rr.spoiled, unclassified: rr.unclassified, spoiled_result: spoiledPath, rerun_result: rerunPath, ...(rr.superseded ? { superseded: rr.superseded } : {}) };
-    const runsBefore = LC.lifecycleOn(s) ? LC.runsOfTry(r) : [];
+    const runsBefore = LC.lifecycleOn(s) ? [...LC.runsOfTry(r), ...(rr.runs_before_rerun ?? [])] : [];
     const beforeRerun = firstCaptures([...foundCounterexamples(r.checks, r.counterexamples_before_rerun), ...(rr.counterexamples_found ?? [])]);
     const folded = {
       ...unspoiled, ...(re.twins !== undefined ? { twins: re.twins } : {}), ...(re.mutation !== undefined ? { mutation: re.mutation } : {}), checks, all_passed: re.all_passed === true && reproRows.every((row) => checkOk(row) || row.blocked) && !counterexampleDrops(r).length, checks_rerun: record,
@@ -12345,11 +12345,13 @@ export function registerImplTools(tools, H) {
       const original = readJson(path.join(lane.out_dir, "result.json"), `iteration ${lane.current_iter} result`);
       let r = original;
       let supersededCounterexamples = [];
+      let supersededRuns = [];
       if (prior) {
         const re = readJson(priorPath, `checks rerun ${prior.n} result`);
         if (re.error || !Array.isArray(re.checks)) throw new ToolError(`lane ${lane.id}: checks rerun ${prior.n} failed in the runner${re.error ? `: ${re.error}` : ""}; fix the cause and run its command again`);
         r = { ...original, checks: [...re.checks, ...original.checks.filter((row) => row.repro)] };
         supersededCounterexamples = foundCounterexamples(re.checks, prior.counterexamples_found);
+        if (LC.lifecycleOn(s)) supersededRuns = [...(prior.runs_before_rerun ?? []), ...LC.runsOfTry(re)];
       }
       const noCommit = executorRunFailure(s, r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
@@ -12377,7 +12379,8 @@ export function registerImplTools(tools, H) {
       const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
         spoiled: judged.map(({ ac, cmd, log, why }) => ({ ac, cmd, log, why })), unclassified: unclassified.map(({ cmd, why }) => ({ cmd, why })), launch_spec: spec,
         ...(superseded.length ? { superseded } : {}),
-        ...(supersededCounterexamples.length ? { counterexamples_found: supersededCounterexamples } : {}) };
+        ...(supersededCounterexamples.length ? { counterexamples_found: supersededCounterexamples } : {}),
+        ...(supersededRuns.length ? { runs_before_rerun: supersededRuns } : {}) };
       lane.checks_rerun = entry;
       H.pushEvent(s, `lane ${lane.id} checks rerun ${n} on ${head.slice(0, 12)} (iteration ${r.iter}) by ${entry.by}: ${params.reason}${unclassified.length ? ` [accepted unclassified: ${unclassified.map((j) => j.cmd).join(", ").slice(0, 200)}]` : ""}`);
       H.saveRun(s);

@@ -140,8 +140,8 @@ const readTestFiles = (tests, cwd) => new Map(tests.map(({ file }) => [file, rea
 
 // `launch()` in `cwd`; its row names the run, the stage and the files it ran on when the build has the test lifecycle on.
 async function identified(manifest, stage, cwd, launch) {
-  const identity = manifest.testLifecycle ? identityOf(stage, cwd) : null;
-  if (identity && manifest.repos) identity.files = workspaceFiles(manifest.repos, cwd, identity.files);
+  if (!manifest.testLifecycle) return withIdentity(await launch(), null);
+  const identity = identityOf(stage, cwd, manifest.repos ? workspaceFiles(manifest.repos, cwd, filesOf(cwd)) : undefined);
   return withIdentity(await launch(), identity);
 }
 
@@ -658,7 +658,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
             const remainingFresh = signatureDelta(known ?? [], left);
             const gone = !row.timed_out && !gitAbsent({ exit: row.exit, text: said, argv: [String(c.cmd)] }) && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
             attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone,
-              ...(row.run && { run: row.run, stage: row.stage, cmd: c.cmd, duration_ms: row.duration_ms, files: row.files, environment_fingerprint: c.environment?.fingerprint ?? null }) });
+              ...(row.run && { run: row.run, stage: row.stage, cmd: c.cmd, started_at: row.started_at, duration_ms: row.duration_ms, files: row.files,
+                environment_fingerprint: environmentFor(manifest, cwdOf(c.cmd), pathEnv, aliasOf(c.cmd)).fingerprint }) });
             if (gone) attribution.introduced_by.push(alias);
           }
         } finally {

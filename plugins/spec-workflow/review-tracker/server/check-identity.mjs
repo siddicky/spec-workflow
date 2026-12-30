@@ -65,7 +65,7 @@ export function filesOf(dir) {
 }
 
 /** What a run in `dir` that starts now is stored with. `run` is its name: entries that share the run carry the same one. */
-export const identityOf = (stage, dir) => ({ run: crypto.randomUUID(), stage, files: filesOf(dir) });
+export const identityOf = (stage, dir, files = filesOf(dir)) => ({ run: crypto.randomUUID(), stage, files, started_at: new Date().toISOString() });
 
 /** The row of a check with its duration and its `identity`: neither is stored without an identity, or when no command ran. */
 export const withIdentity = ({ duration_ms, ...row }, identity) =>
