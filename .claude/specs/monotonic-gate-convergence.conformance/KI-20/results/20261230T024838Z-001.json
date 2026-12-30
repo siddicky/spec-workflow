@@ -1,0 +1,61 @@
+{
+  "verdict": "agrees",
+  "reason": null,
+  "date": "2026-12-30T02:48:38.086Z",
+  "repo": "/Users/siddicky/Projects/spec-workflow-plan-hold-test-code-build",
+  "commit": "e5c443121fa4dd05a82f311b2ac4809372aa684d",
+  "facts": {
+    "runs": 133,
+    "different_runs": 130,
+    "actions": {
+      "Iterate": {
+        "taken": 185,
+        "refused": 215
+      },
+      "AssignAttest": {
+        "taken": 298,
+        "refused": 249
+      },
+      "FirstMiss": {
+        "taken": 104,
+        "refused": 351
+      },
+      "Record": {
+        "taken": 185,
+        "refused": 393
+      }
+    },
+    "first_rejected": null,
+    "controls": {
+      "changed_logs": {
+        "iter": "rejected",
+        "laneStatus": "rejected",
+        "taskStatus": "rejected",
+        "flagged": "rejected",
+        "misses": "rejected",
+        "lastUnanswered": "rejected",
+        "reviewRule": "rejected",
+        "repeatMiss": "rejected"
+      },
+      "guard_removed": {
+        "outcome": "rejected",
+        "runs": 20,
+        "rejected": 2
+      }
+    },
+    "checker": {
+      "jar": "/Users/siddicky/.cache/tlc/tla2tools-1.7.4.jar",
+      "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+      "java": "openjdk version \"27.0.1.1\" 2026-11-17"
+    }
+  },
+  "digests": {
+    "model": "d3cafc92a9cefaf20abd95b45014c70cead51e56ba29d9f68452d41fe5f363ec",
+    "driver": "e049884133f6462644a06d259f75ce5af1332992c61c407e0065323b4de3bb2e",
+    "view": "6624039028dd3e5fc4ccb520d63cb58ff894be3dad7a237a52370895e284b651",
+    "edit": "6acbfc5b8aa7436fe296edd2c0f16c4533f78b62d285d8cb59b6f6616daea3e4",
+    "code": {
+      "plugins/spec-workflow/review-tracker/server/impl.mjs": "505ea6a5b71527069e7ae7f5e02306036b9520cedf3063ea50d3e1639471f34f"
+    }
+  }
+}
