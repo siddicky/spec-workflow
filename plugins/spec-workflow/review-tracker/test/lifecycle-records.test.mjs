@@ -7,6 +7,7 @@ import { diffFacts, runGroup } from "../bin/lane-iter.mjs";
 import { runMutations } from "../bin/mutation-run.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
 import { filesOf, withIdentity } from "../server/check-identity.mjs";
+import { KNOWN_PLAYWRIGHT_CLAIM_SHA256, buildPhpAssertArgv, buildPlaywrightRunnerArgv } from "../server/runtime-proof-batch.mjs";
 import { containerRuns, lifecycleOn, reportLines, runsOf, runsOfTry } from "../server/test-lifecycle.mjs";
 import { TRACKER_ROOT, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { claimsOf, createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, planText, read, receiptsOf, refused, runtimeFor, write } from "./helpers/realign.mjs";
@@ -158,7 +159,7 @@ const merged = await D.call("record_wave_merge", { run_id: adults.run_id });
 const mergeTook = performance.now() - mergeStarted;
 
 const ORACLE = { path: "tests/test_bug.py", sha256: "0".repeat(64) };
-/** A deployment of run `run` whose `docker` is a short script: it knows one claim, the timed Vitest files a to d and one pytest run. */
+/** A deployment of run `run` whose `docker` is a short script: it knows one claim, the timed Vitest files a to d, the pin P-1.1 of a claim wrapper, one PHP and one pytest run. */
 function containerStore(run) {
   const deployment_id = "a".repeat(32);
   const dir = path.join(T.stateDir, "orbstack", run, deployment_id);
@@ -173,6 +174,10 @@ case "$*" in
   *" inspect "*) echo "c-web sha256:image";;
   *" ps --all "*) echo '[{"ID":"c-web","Service":"web","State":"running","Health":"healthy"}]';;
   *" echo ok") echo ok;;
+  *__SR_CLAIM_PROBE__*) echo "__SR_CLAIM_PROBE__ /usr/local/bin/claim $(cat "$here/claim-digest") 1";;
+  *"playwright test"*) echo '{"config":{"rootDir":"/app/web"},"errors":[],"specs":[{"title":"P-1.1 it holds","tests":[{"status":"expected","expectedStatus":"passed","results":[{"status":"passed","duration":1}]}]}]}';;
+  *" claim e2e P-1.1") echo "P-1.1: pass";;
+  *" php "*) echo "1 assertions, 0 failures";;
   *"vitest run"*)
     tests=
     for timed in a:300 b:500 c:100 d:200; do
@@ -191,6 +196,7 @@ esac
   return {
     bin,
     check: (params, batch) => store.check(run, { ...claim, claim: "AC-1", ...params }, undefined, batch),
+    prewarm: (checks, batch) => store.prewarmFileBatch(run, { deployment_id, service: "web", checks }, batch),
     repro: async () => (await store.runRepro(run, { deployment_id, task: "T-1", id: "R-1", oracle: ORACLE, service: "web", cmd: "pytest tests/test_bug.py", phase: "fix", attempt: 1 })).receipt,
   };
 }
@@ -285,9 +291,9 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
     assert.deepEqual(trees(inA), { own: a.after, siblings: { b: b.after } });
     assert.deepEqual(Object.keys(inRoot.files), ["siblings"]);
     assert.deepEqual(inA.attribution.introduced_by, ["a"]);
-    assert.deepEqual(inA.attribution.reruns.map((row) => [row.without, row.stage, row.cmd, Number.isInteger(row.duration_ms), trees(row)]), [
-      ["a", "merge", inA.cmd, true, { own: a.before, siblings: { b: b.after } }],
-      ["b", "merge", inA.cmd, true, { own: a.after, siblings: { b: b.before } }],
+    assert.deepEqual(inA.attribution.reruns.map((row) => [row.without, row.stage, row.cmd, Number.isInteger(row.duration_ms), row.started_at > inA.started_at, trees(row)]), [
+      ["a", "merge", inA.cmd, true, true, { own: a.before, siblings: { b: b.after } }],
+      ["b", "merge", inA.cmd, true, true, { own: a.after, siblings: { b: b.before } }],
     ]);
     const [withoutA, withoutB] = inA.attribution.reruns.map(({ environment_fingerprint }) => environment_fingerprint);
     assert.deepEqual([withoutA, withoutB], [on.result.baseline[0].environment.fingerprint, inA.environment.fingerprint]);
@@ -299,7 +305,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
   await t.test("a receipt has the time of the steps it ran itself, and a shared run its owner's", async () => {
     const runId = "i-00000000-0000-0000-0000-000000000001";
     const box = containerStore(runId);
-    const { check, repro } = box;
+    const { check, prewarm, repro } = box;
     await within({ PATH: `${box.bin}${path.delimiter}${process.env.PATH}` }, async () => {
       const started = performance.now();
       const argv = ["echo", "ok"];
@@ -311,7 +317,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       const batch = new Map();
       const first = await check({ argv }, batch);
       const second = await check({ argv, claim: "AC-2" }, batch);
-      assert.deepEqual([second.reused_from, second.duration_ms], [first.evidence_id, first.duration_ms]);
+      assert.deepEqual([second.reused_from, second.started_at, second.duration_ms], [first.evidence_id, first.started_at, first.duration_ms]);
 
       const timeOf = async (...names) => (await check({ runner: "vitest", files: names.map((name) => `${name}.test.ts`) }, batch)).duration_ms;
       assert.equal(await timeOf("a", "b"), 800);
@@ -326,6 +332,30 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.equal((await check({ runner: "vitest", files: ["a.test.ts", "x.test.ts"] }, new Map())).outcome, "blocked");
       assert.equal(vitestRuns().length, 5, "x was run with a, and again alone");
 
+      const digest = path.join(box.bin, "claim-digest");
+      const wrapped = { argv: ["claim", "e2e", "P-1.1"], expected: "P-1.1: pass" };
+      const php = { runner: "php-assert", files: ["a.php"] };
+      const withoutIds = (argv) => argv.map((arg) => arg.replace(/[0-9a-f]{12}/g, "id"));
+      const [pinRun, phpRun] = [buildPlaywrightRunnerArgv({ pins: ["P-1.1"] }), buildPhpAssertArgv({ cwd: "/repo", file: "a.php" })].map(withoutIds);
+      const rowsOf = (...receipts) => containerRuns(receipts).map(({ cmd, duration_ms, run }) => [JSON.parse(cmd), duration_ms, run]);
+      write(digest, [...KNOWN_PLAYWRIGHT_CLAIM_SHA256][0]);
+      const byRunner = await check(wrapped, new Map());
+      const [{ started_at }] = byRunner.executions;
+      assert.equal(new Date(started_at).toISOString(), started_at);
+      assert.deepEqual(byRunner.executions, [{ argv: pinRun, started_at, duration_ms: byRunner.file_proofs[0].wall_ms }], "the probe of the wrapper is no run of the build");
+      assert.deepEqual(rowsOf(byRunner), [[["web", pinRun], byRunner.duration_ms, `${byRunner.evidence_id}/1`]]);
+
+      write(digest, "another wrapper");
+      const prewarmed = new Map();
+      await prewarm([php, wrapped], prewarmed);
+      const asWritten = await check(wrapped, prewarmed);
+      const [phpExecution] = asWritten.executions;
+      assert.deepEqual(asWritten.executions, [{ ...phpExecution, argv: phpRun }]);
+      assert.deepEqual(rowsOf(asWritten, await check(php, prewarmed)), [
+        [["web", phpRun], phpExecution.duration_ms, `${asWritten.evidence_id}/1`],
+        [["web", wrapped.argv], asWritten.duration_ms, asWritten.evidence_id],
+      ], "a process is listed once, by the first receipt after it");
+
       const oracle = path.join(box.bin, "oracle");
       const unread = await repro();
       assert.deepEqual([unread.outcome, unread.duration_ms, unread.repro.executed], ["blocked", null, 0]);
@@ -337,6 +367,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       const vanished = await repro();
       assert.deepEqual([vanished.outcome, vanished.repro.executed], ["blocked", 0]);
       const took = performance.now() - started;
+      assert.ok(alone.started_at < unlogged.started_at && unlogged.started_at < first.started_at && first.started_at < passed.started_at && passed.started_at < vanished.started_at);
       for (const { duration_ms } of [alone, unlogged, first, passed, vanished]) assert.ok(Number.isInteger(duration_ms) && duration_ms <= took, `${duration_ms} ms of ${took} ms`);
     });
   });
@@ -551,6 +582,7 @@ test("P-1.3 the report shows the runs and the time of each stage, and how much r
     ["comparable runs beside one that is not", [ran(1000), ran(2000), ran(4000, { files: null })], ["3", "7 s", "1, 1 of 3 runs not recorded", "2 s"]],
     ["entries that share a run", [ran(1000, { run: "shared" }), ran(1000, { run: "shared" })], ["1", "1 s", "0", "0 s"]],
     ["a run listed before the one it repeats", [ran(1000, { started_at: "2026-12-29T00:00:02.000Z" }), ran(2000, { started_at: "2026-12-29T00:00:01.000Z" })], ["2", "3 s", "1", "1 s"]],
+    ["a run without a start time after one that has it", [ran(1000, { started_at: "2026-12-29T00:00:01.000Z" }), ran(2000)], ["2", "3 s", "1", "1 s"]],
     ["runs without a name", [ran(1000, { run: null }), ran(1000, { run: null })], ["2", "2 s", "1", "1 s"]],
     ["an entry that never ran", [ran(1000), { cmd: "npm test", exit: null, not_run: true }], ["1", "1 s", "0", "0 s"]],
   ]) assert.deepEqual(tableOf(on(...checks)), [["merge", ...cells]], what);
@@ -589,7 +621,19 @@ test("P-1.3 the report shows the runs and the time of each stage, and how much r
     twins: [{ runs: [named("twin", "twin")] }, {}], mutation: { runs: [named("mutation", "mutation"), named("twin", "twin")] },
   }), [["replaced", "lane"], ["agreed", "base"], ["repro", "reviewer test"], ["lane", "lane"], ["twin", "twin"], ["mutation", "mutation"]].map((args) => short(...args)));
   assert.deepEqual(containerRuns([receipt(2, "test-1"), { ...receipt(1, "test-1"), reused_from: "E-0" }, { ...receipt(3, "test-1"), stage: null }, { ...receipt(4, "test-1"), duration_ms: null }]).map(({ run }) => run), ["E-0", "E-2"]);
-  assert.equal(containerRuns([{ ...receipt(1, "test-1"), images: null }])[0].environment, null, "the images could not be read");
+  const environmentWith = (more) => containerRuns([{ ...receipt(1, "test-1"), ...more }])[0].environment;
+  const [web, db] = [{ service: "web", image: "image-1" }, { service: "db", image: "image-2" }];
+  assert.equal(environmentWith({ images: null }), null, "the images could not be read");
+  assert.equal(environmentWith({ images: { c1: web, c2: { service: "db", image: null } } }), null, "one image could not be read");
+  assert.equal(environmentWith({ environment_sha256: undefined, recipe_digest: "recipe-1" }), "recipe-1");
+  assert.equal(environmentWith({ images: { c1: web, c2: db } }), environmentWith({ images: { c3: db, c4: web } }));
+  const environments = [{}, { images: { c1: web } }, { images: { c1: web, c2: db } }, { images: { c1: { ...web, image: "image-2" } } }, { images: { c1: web }, environment_sha256: "env-2" }].map(environmentWith);
+  assert.equal(new Set(environments).size, environments.length, "another recipe or image is another environment");
+
+  const inBatch = (n, proof) => ({ ...receipt(n, "test-1"), file_proofs: [{ runner: "playwright", batch_execution_id: "PW-1", wall_ms: 1500, ...proof }] });
+  assert.deepEqual(containerRuns([inBatch(1, { file: "b.spec.ts" }), receipt(2, "test-1"), inBatch(3, { pin: "P-1.1" })]).map(({ run, duration_ms, cmd }) => [run, duration_ms, JSON.parse(cmd)]), [
+    ["PW-1", 1500, ["web", ['["playwright","P-1.1"]', '["playwright","b.spec.ts"]']]], ["E-2", 1000, ["web", "npm test"]],
+  ]);
 });
 
 test("P-1.4 the records change neither the next step nor a completion blocker nor the gate's scope", async () => {
