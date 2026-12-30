@@ -51,8 +51,6 @@ const { tools } = await import("../server/review-tracker.mjs");
 const { failedOnReview, whyNotFixed } = await import("../server/repro-evidence.mjs");
 const { NotPlaced, place, takeOut } = await import("../server/temporary-tests.mjs");
 const D = drivers(tools);
-const rsa=D.runShellAsync;D.runShellAsync=async(c,...r)=>{const a=performance.now();try{return await rsa(c,...r)}finally{console.error("shell",Math.round(performance.now()-a),/wave-merge/.test(c)?"merge":"lane",(r[0]?.STOP_AT??""))}};
-const cc=D.call;const tm={};D.call=async(n,...a)=>{const s=performance.now();try{return await cc(n,...a)}finally{(tm[n]??=[]).push(Math.round(performance.now()-s))}};process.on("exit",()=>console.error(JSON.stringify(tm)));
 
 // ---- stored tests
 
@@ -146,6 +144,7 @@ const reset = (run, task) => D.call("reset_lane", { run_id: run.run_id, lane_id:
 const promptOf = ({ out_dir }) => fs.readFileSync(path.join(out_dir, fs.existsSync(path.join(out_dir, "prompt.effective.md")) ? "prompt.effective.md" : "prompt.md"), "utf8");
 
 async function runLane(run, task, body) {
+  assert.notEqual(laneOf(run, task)?.status, "attesting", `the last try of ${task} was accepted, but its fix is not finished`);
   const lane = await assign(run, task);
   await D.runShellAsync(lane.command, { SPEC_RALPH_EXECUTOR_CMD: executor(body) });
   const result = read(path.join(lane.out_dir, "result.json"));
@@ -160,7 +159,8 @@ async function runTry(run, task, body) {
 const rowOf = ({ result }, id = "R-1") => result.checks.find(({ repro }) => repro === id);
 
 async function attest(run, task, verdict, tests = []) {
-  const lane_id = laneOf(run, task).id;
+  const { id: lane_id, status, history } = laneOf(run, task);
+  assert.equal(status, "attesting", `the last try of ${task} was not accepted: ${JSON.stringify(history.at(-1))}`);
   const { output_file, prompt_file } = await D.call("assign_lane_attest", { run_id: run.run_id, lane_id });
   const blocks = tests.map(({ name, file, cmd, text, cites = `AC-${task.slice(2)}` }, i) => `REPRO R-${i + 1}: ${name} is wrong\nFILE: ${file}\nCMD: ${cmd}\nCITES: ${cites}\n\`\`\`\n${text}\`\`\`\n`);
   write(output_file, [...blocks, `ATTEST ${task}: ${verdict} — read the diff`, ""].join("\n"));
@@ -292,6 +292,7 @@ async function settle(run, name) {
 
   const repair = seen.lastMerge.merged.new_tasks[0];
   seen.repair = repair;
+  assert.deepEqual(taskOf(run, repair).local_checks, [], "the command of the stored test is none of the repair task's checks");
   await route(run, [repair]);
   const lane = await runLane(run, repair, delivers(repair) + speak("1 passed"));
   const withoutTest = (state) => { delete state.tasks.find(({ id }) => id === repair).repros; };
@@ -511,17 +512,15 @@ const mergesBuild = await startBuild({ workspace: true, steps: 4 });
 const settledOnHost = await startBuild({ workspace: true, steps: 2, pins: PINS, verification: [VERIFY("test_on_host")] });
 const settledInContainer = await startBuild({ steps: 2, pins: PINS, verification: [VERIFY("test_in_container")] });
 const shapesInContainer = await startBuild({ steps: 3 });
-const T1=Date.now();console.error('builds',performance.now());let nn=0;const begin = (scenario) => {
-  const n=nn++;scenario.then(()=>console.error('scenario',n,Date.now()-T1),(e)=>console.error('scen fail',n,e));
+/** The scenario itself: a failure in it fails the tests that wait for it, and is no unhandled rejection before that. */
+const begin = (scenario) => {
   scenario.catch(() => {});
   return scenario;
 };
-const ONLY = process.env.ONLY;
-const pick = (key, start) => begin(!ONLY || ONLY.includes(key) ? start() : new Promise(() => {}));
-const laneSweep = pick("L", () => sweepLanes(lanesBuild));
-const mergeSweep = pick("M", () => sweepMerges(mergesBuild));
-const settling = { host: pick("S", () => settle(settledOnHost, "test_on_host")), container: pick("S", () => settle(settledInContainer, "test_in_container")) };
-const shapes = { host: pick("H", () => judgeShapes(shapesOnHost, "host")), container: pick("H", () => judgeShapes(shapesInContainer, "container")) };
+const laneSweep = begin(sweepLanes(lanesBuild));
+const mergeSweep = begin(sweepMerges(mergesBuild));
+const settling = { host: begin(settle(settledOnHost, "test_on_host")), container: begin(settle(settledInContainer, "test_in_container")) };
+const shapes = { host: begin(judgeShapes(shapesOnHost, "host")), container: begin(judgeShapes(shapesInContainer, "container")) };
 
 const failingOf = ({ recorded }) => recorded.failing.map(({ ac, cmd, exit, reason }) => ({ ac, cmd, exit, reason }));
 const refusalOf = (file) => `spec-ralph: refused, because this commit or one before it has ${file}, the path of a reviewer's stored test. No commit may hold it: run git rm --cached "${file}" and commit without it. A test you want to keep needs another path.`;
@@ -608,8 +607,8 @@ for (const [place, scenario] of Object.entries(settling)) {
     assert.deepEqual([seen.firstMerge.merged.all_checks_passed, isPassed(rowOfMerge(seen.firstMerge, "T-1/R-1")), seen.settledOnce.merge_passed_wave], [false, true, 1]);
     assert.deepEqual([seen.secondMerge.merged.all_checks_passed, isPassed(rowOfMerge(seen.secondMerge, "T-1/R-1")), seen.openAgain.merge_passed_wave], [false, false, undefined]);
     const [before, after] = ["T-1", repair].map((id) => seen.stateWithRepair.tasks.find((task) => task.id === id));
-    assert.deepEqual([before.repros, after.source, after.local_checks, after.repros.map(({ id, moved_from, status, passed, content_sha256 }) => [id, moved_from, status, passed, content_sha256])],
-      [[], "verification", [], [["R-1", "T-1/R-1", "verified", null, seen.settledOnce.content_sha256]]]);
+    assert.deepEqual([before.repros, after.source, after.repros.map(({ id, moved_from, status, passed, content_sha256 }) => [id, moved_from, status, passed, content_sha256])],
+      [[], "verification", [["R-1", "T-1/R-1", "verified", null, seen.settledOnce.content_sha256]]]);
 
     const { prompt } = seen.repairTry;
     assert.ok(prompt.includes(`This task is checked by the reviewer's stored test ${repair}/R-1, listed below under "Stored tests of a reviewer". It has to pass.\n`), prompt);
@@ -647,7 +646,7 @@ for (const [place, scenario] of Object.entries(shapes)) {
     for (const [{ name }, , , , reason] of SHAPES) {
       const { task, rep } = holder(refusedTry.state, name);
       const i = ["T-1", "T-2", "T-3"].indexOf(task.id);
-      const said = inContainer ? refusedTry.state.lanes[i].history.at(-1).repro_failures.find(({ id }) => id === rep.id).reason : rowOf(refusedTry.lanes[i], rep.id).acceptance_reason;
+      const said = inContainer ? refusedTry.state.lanes[i].history.at(-1).repro_failures?.find(({ id }) => id === rep.id)?.reason : rowOf(refusedTry.lanes[i], rep.id).acceptance_reason;
       const inMerge = refusedMerge.rows.find(({ repro }) => repro === `${task.id}/${rep.id}`);
       for (const [where, actual] of [["lane", said], ["merge", inMerge.acceptance_reason]]) {
         if (reason instanceof RegExp) assert.match(actual, reason, `${name} ${where}`);
@@ -755,6 +754,6 @@ test("P-5.7 the gate asks for a kept test of a pin that only a stored test cover
     const { gate, settled } = await scenario;
     assert.match(settled.cites, /P-1\.1/);
     assert.equal(settled.merge_passed_wave, 2);
-    assert.ok(gate.ac_list.includes(`  - REQUIRED COVERAGE (no lane writes these tests first; each pin needs a test on the merged head, and a pin without one is a finding):\n    - P-1.1: ${PIN_TEXT}`), gate.ac_list);
+    assert.ok(gate.ac_list.includes(`  - REQUIRED COVERAGE (no lane writes these tests first; each pin needs a test on the merged head, and a pin without one is a finding):\n    - P-1.1: ${PIN_TEXT}\n`), gate.ac_list);
   }
 });
