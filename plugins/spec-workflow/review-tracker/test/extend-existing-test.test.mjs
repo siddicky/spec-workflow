@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { namedTestsAt, newCheckMissingTests } from "../bin/lane-iter.mjs";
-import { addsACase, declaresACase, hasNewAssertion, passedIn, runsOfTry, testRules } from "../server/test-lifecycle.mjs";
+import { addsACase, declaresACase, hasNewAssertion, passedIn, ranEveryTest, runsOfTry, testRules } from "../server/test-lifecycle.mjs";
 import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
 
@@ -29,7 +29,7 @@ import * as value from "../src/value.mjs";
 test("gives 4", () => assert.equal(value.four(), 4));
 `;
 const TABLE_FILE = "test/table.test.mjs";
-const TABLE = TESTS.replace(/test\(.*\n/, 'for (const name of ["four"]) test(`gives ${name}`, () => assert.equal(value[name](), { four: 4, six: 6 }[name]));\n');
+const TABLE = TESTS.replace(/test\(.*\n/, 'for (const name of ["four"]) test(`gives ${name}`, () => assert.equal(value[name](), { four: 4, six: 6 }[name]));\nconst left = "out";\ntest(left, () => assert.ok(value.four()));\n');
 const LATE_FILE = "test/late.test.mjs";
 const FILES = { [TABLE_FILE]: TABLE, [LATE_FILE]: `import "../src/late.mjs";\n${TESTS}`, "src/value.mjs": VALUES(0), [TEST_FILE]: TESTS, [`app/${TEST_FILE}`]: TESTS, "app/test/only.test.mjs": TESTS, "test/unit/note.txt": "none\n", "check.sh": "node --test \"$@\"\n" };
 const TWIN = { edits: [{ file: "src/value.mjs", before: "six = () => 6;", after: "six = () => 7;" }] };
@@ -244,6 +244,8 @@ test("an extending check follows the changed assertion, the tests on the base an
     const broken = await tryWith(assertion, { [TEST_FILE]: TESTS.replace("4)", "5)") });
     assert.deepEqual(accepted(broken), [1, true]);
     assert.deepEqual(accepted(await tryWith(assertion, changed)), [0, true]);
+    const computed = TESTS.replace('test("gives 4"', 'const name = "gives 4";\ntest(name').replace("value.four(), 4)", 'value.four(), 4, "4")');
+    assert.deepEqual(accepted(await tryWith(assertion, { ...SIX, [TEST_FILE]: computed })), [0, true], "every test of the file ran");
   };
   const byDeclaration = async () => {
     assert.deepEqual(accepted(await tryWith(script, { ...SIX, [TEST_FILE]: `${TESTS}// gives 6 too\n` })), [0, false]);
@@ -257,6 +259,8 @@ test("an extending check follows the changed assertion, the tests on the base an
   };
   const byCasesThatRan = async () => {
     assert.deepEqual(accepted(await tryWith(table, { ...SIX, [TABLE_FILE]: `${TABLE}test("six", () => assert.equal(value.six(), 6));\n` })), [0, false], "left out by the filter");
+    const leftOut = TABLE.replace("assert.ok(value.four())", "assert.ok(value.six())");
+    assert.deepEqual(accepted(await tryWith(table, { ...SIX, [TABLE_FILE]: leftOut })), [0, false], "a computed title, left out by the filter");
     const newRow = await tryWith(table, { [TABLE_FILE]: TABLE.replace('["four"]', '["four", "six"]') });
     assert.deepEqual([...accepted(newRow), newRow.result.twins[0].outcome], [0, true, "rejected"]);
   };
@@ -275,6 +279,7 @@ test("a case is added when more tests of the file passed than the base knows", (
     [passed(node(3, "one"), node(4, "2"), node(5, "three")), true, "renamed and added"],
     [[...base, { name: node(5, "three"), result: "skipped" }], false, "skipped"],
     [[...base, ...passed(node(1, "three", "test/a.test.mjs"))], false, "in a file of the same name"],
+    [[...base, ...passed(node(5, `${file} | three`, "test/b.test.mjs"))], false, "in another file, with the path in its title"],
     [[...base, ...passed(node(1, `${file} > three`, "test/shared.mjs"))], true, "registered by a helper"],
   ]) assert.equal(addsACase(base, after, file), expected, what);
   assert.equal(addsACase([{ name: node(3, "one"), result: "skipped" }], passed(node(3, "one")), file), false, "switched on");
@@ -287,11 +292,38 @@ test("a case is added when more tests of the file passed than the base knows", (
   assert.equal(addsACase(passed(vitest("one")), passed(vitest("one"), vitest("test/a.test.mjs", "test/b.test.mjs")), file), false);
   assert.equal(addsACase([{ name: vitest("test/a.test.mjs"), result: "failed", file_failure: true }], passed(vitest("one"), vitest("two")), file), null);
   assert.equal(addsACase(passed("a.test.mjs | one"), passed("a.test.mjs | one", "a.test.mjs | two"), file), true, "a class name alone");
+  const inJson = (title) => JSON.stringify({ classname: "test/a.test.mjs", name: title });
+  assert.equal(addsACase(passed(inJson("a|b")), passed(inJson("a|b"), inJson("c|d")), file), true, "a name written as JSON");
   const pytest = (title) => `{"name":"pytest"} > tests.test_a.TestA | ${title}`;
   assert.equal(addsACase(passed(pytest("test_1")), passed(pytest("test_1"), pytest("test_2")), "app/tests/test_a.py"), true);
 
   assert.deepEqual(passedIn([...base, { name: node(5, "three"), result: "skipped" }], file), [node(3, "one"), node(4, "two")]);
   assert.deepEqual(passedIn([...base, { name: node(5, "three"), result: "skipped" }], "test/other.test.mjs"), [node(3, "one"), node(4, "two")], "a report that does not name the file");
+
+  const skipped = { name: node(5, "three"), result: "skipped" };
+  const elsewhere = { name: node(5, "three", "test/b.test.mjs"), result: "skipped" };
+  for (const [tests, at, expected] of [
+    [base, file, true],
+    [[...base, elsewhere], file, true],
+    [[...base, skipped], file, false],
+    [[...base, skipped], "test/other.test.mjs", false],
+  ]) assert.equal(ranEveryTest(tests, at, `node --test ${at}`), expected, `${tests.length} tests, ${at}`);
+  for (const [cmd, expected] of [
+    ["python -m pytest tests/test_a.py", true],
+    ["pnpm --filter app exec vitest run --test-timeout 9", true],
+    ["node --test --test-name-pattern one", false],
+    ["node --test --test-skip-pattern=one", false],
+    ["node --test --test-only", false],
+    ["npx vitest run --testNamePattern one", false],
+    ["npx vitest run -t one", false],
+    ["pytest tests/test_a.py::test_one", false],
+    ["pytest -k one", false],
+    ["pytest -m slow", false],
+    ["pytest --deselect one", false],
+    ["vendor/bin/phpunit --filter one", false],
+    ["vendor/bin/pest --exclude-filter=one", false],
+    ["php artisan test --group one", false],
+  ]) assert.equal(ranEveryTest(base, file, cmd), expected, cmd);
 });
 
 test("without a report of the base a declared test counts when it is on and, with a report of the head, passed", () => {
@@ -303,6 +335,7 @@ test("without a report of the base a declared test counts when it is on and, wit
     ['test("six", () => f());', passed, false],
     ["test(name, () => f());", undefined, true],
     ["test(name, () => f());", passed, false],
+    ["test(`${name}`, () => f());", passed, false],
     ['test("two",\n  { skip: true },\n  () => f());', undefined, false],
     ['describe("two", () => {});', undefined, false],
     ['describe.skip("s", () => { test("two", () => f()); });', undefined, false],
@@ -326,7 +359,7 @@ test("without a report of the base a declared test counts when it is on and, wit
 
 test("only a new or changed assertion that is live counts, whatever the comments and the layout", () => {
   const block = 'test("a", () => {\n  assert.equal(f(1), 4);\n});\n';
-  const isNew = (text, passed) => hasNewAssertion(block, text, "a.test.mjs", passed);
+  const isNew = (text, passed, ranAll) => hasNewAssertion(block, text, "a.test.mjs", passed, ranAll);
   const same = {
     "a title and a one-line body": 'test("b", () => assert.equal(f(1), 4));',
     "line breaks and a comma": "test('a', async function () {\n  assert.equal(\n    f(1), // one\n    4,\n  )\n});",
@@ -360,8 +393,11 @@ test("only a new or changed assertion that is live counts, whatever the comments
     ["`b ${n} (x)`", "a.test.mjs:4:1 b 6 (x)", true],
     ["`b ${n} (x)`", "a.test.mjs:4:1 c 6 (x)", false],
     ['"b %i of $n"', "a.test.mjs:4:1 b 6 of 7", true],
-    ["name", "a.test.mjs:4:1 c", true],
   ]) assert.equal(isNew(nested(title), [name]), expected, `${title} and ${name}`);
+  assert.equal(isNew(nested('"b"').replace("describe(", "describe.skip("), ["a.test.mjs:4:1 b"], true), false, "in a suite that is switched off");
+  const unplaced = [nested("name"), nested("`${name} ${n}`"), nested('"%s"'), `${block}assert.ok(f(2));`];
+  for (const text of unplaced) for (const ranAll of [true, false]) assert.equal(isNew(text, ["a.test.mjs:4:1 c"], ranAll), ranAll, `${text} ${ranAll}`);
+  assert.equal(isNew(`${block}test(name, { skip: true }, () => assert.ok(f(2)));`, ["a.test.mjs:4:1 c"], true), false);
 
   const python = "def test_a():\n    assert f() == 4\n";
   const inPython = (text, passed) => hasNewAssertion(python, text, "test_a.py", passed);
@@ -370,6 +406,13 @@ test("only a new or changed assertion that is live counts, whatever the comments
   const added = `assert ready\n${python}def test_b():\n    assert g()\n`;
   assert.equal(inPython(added.replace("assert ready\n", ""), ["test_a | test_a", "test_a | test_bc"]), false);
   assert.equal(inPython(added.replace("assert ready\n", ""), ["test_a | test_b"]), true);
-  assert.equal(inPython(added, ["test_a | test_a"]), true, "outside of a test");
+  assert.equal(inPython(`assert ready\n${python}`), true, "outside of a test");
+  const typed = (title) => `const x: Foo<string> = f();\n${block}it(${title}, () => {\n  assert.ok(f(2));\n});\n`;
+  for (const ranAll of [true, false]) {
+    assert.equal(hasNewAssertion(python, added, "test_a.py", ["test_a | test_a"], ranAll), ranAll, "outside of a test");
+    assert.equal(hasNewAssertion(block, typed("name"), "a.test.ts", ["a.test.ts:2:1 a"], ranAll), ranAll, "a computed title");
+  }
+  assert.equal(hasNewAssertion(block, typed("name").replace('test("a"', 'test.skip("a"'), "a.test.ts"), true, "after a test that is switched off");
+  assert.equal(hasNewAssertion(block, typed("name").replace("it(", "it.skip("), "a.test.ts"), false);
   assert.equal(hasNewAssertion("", "it('b', () => { render(<p>it's</p>);\n  assert.ok(f()); });", "a.test.jsx", ["a.test.jsx | a"]), false);
 });

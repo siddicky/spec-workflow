@@ -233,8 +233,11 @@ function beyond(list, others) {
 
 // A test's name in a report starts with where it stands: Node's with file:line:column (and the test file, when another one
 // registered it), JUnit's with its suites, file and class.
-const NODE_PLACE = /^.+?:\d+:\d+ (?:\S+\.[cm]?[jt]sx? > )?/;
-const placeOf = (name) => NODE_PLACE.exec(name)?.[0] ?? name.slice(0, name.lastIndexOf(" | "));
+const PLACE = /^.+?:\d+:\d+ (?:\S+\.[cm]?[jt]sx? > )?|^[^]*(?= \| )/;
+function placeOf(name) {
+  const [place = name] = PLACE.exec(name) ?? [];
+  return place;
+}
 
 // A runner started in a folder below the root names the file from there, and pytest writes it with dots.
 function testsIn(tests, file) {
@@ -248,11 +251,20 @@ function testsIn(tests, file) {
 const passedOnly = (tests) => tests.filter(({ result }) => result === "passed");
 const namesOf = (entries) => entries.map(({ name }) => name);
 
-/** The names of the passed tests of `file` in a report, or of all its passed tests when it does not say which ones are in the file. */
-export function passedIn(tests, file) {
+/** The tests of `file` in a report, or all its tests when it does not say which ones are in the file. */
+function testsAbout(tests, file) {
   const own = testsIn(tests, file);
-  return namesOf(passedOnly(own.length ? own : tests));
+  return own.length ? own : tests;
 }
+
+/** The names of the passed tests among those that a report holds about `file`. */
+export const passedIn = (tests, file) => namesOf(passedOnly(testsAbout(tests, file)));
+
+// Node and pytest leave the tests that a filter drops out of their reports.
+const NAME_FILTER = /--test-(?:name-pattern|skip-pattern|only)\b|--testNamePattern\b|[\s"']-t\b|::|\bpytest\b.*[\s"']-(?:[km]|-deselect\b)|\b(?:phpunit|pest|artisan)\b.*--(?:exclude-)?(?:filter|group)\b/s;
+
+/** Whether `cmd` ran every test of `file`: it filters none by name, and its report holds only passed ones about the file. */
+export const ranEveryTest = (tests, file, cmd) => !NAME_FILTER.test(cmd) && testsAbout(tests, file).every(({ result }) => result === "passed");
 
 /** Whether `counted`, a part of `now`, holds more names that `known` lacks than were renamed or removed since. */
 const hasMore = (known, now, counted) => beyond(namesOf(counted), namesOf(known)).length > beyond(namesOf(known), namesOf(now)).length;
@@ -312,15 +324,20 @@ const hasOffOption = ({ items }) => items.some(({ label, value }, i) => label ==
 const titleOf = (tokens) => (tokens.every(({ label }) => ["string", "template", "`", "${"].includes(label))
   ? tokens.map(({ label, value }) => (label === "${" ? "${}" : value ?? "")).join("") : null);
 
-/** Whether a test with this title is among the names of the tests that passed. */
+/** Whether a test with this title is among the names of the tests that passed. Null when no part of the title is fixed text. */
 function isListed(title, passed) {
-  const text = title.split(/\$\{.*?\}|%[\w#]|\$[\w.#]+/).map(escaped).join("[^]*");
+  const fixed = title?.split(/\$\{.*?\}|%[\w#]|\$[\w.#]+/) ?? [];
+  if (!fixed.some((part) => part.trim())) return null;
+  const text = fixed.map(escaped).join("[^]*");
   const listed = new RegExp(`(?:> |\\| |:\\d+ )${text}(?:$|\\[| with data set )`);
   return passed.some((name) => listed.test(name));
 }
 
-/** The tests and assertions among a script's tokens. `on`: whether they run, by `passed` when it is given, else by how they are declared. */
-function entriesAmong(items, passed, on = true) {
+/**
+ * The tests and assertions among a script's tokens. `on`: whether they run, by `passed` when it is given, else by how they are declared.
+ * It is null when `passed` cannot say, because the title is computed or no test is around the assertion.
+ */
+function entriesAmong(items, passed, on = passed ? null : true) {
   const found = [];
   let next = 0;
   for (const [at, item] of items.entries()) {
@@ -335,8 +352,9 @@ function entriesAmong(items, passed, on = true) {
       const isCase = comma !== -1 && !IS_SUITE.test(callee);
       const title = isCase ? titleOf(args.slice(0, comma)) : null;
       const isDeclaredOn = !IS_OFF.test(callee) && !args.some((arg) => arg.label === "{" && hasOffOption(arg));
-      runs = on && (passed && title !== null ? isListed(title, passed) : isDeclaredOn);
-      if (isCase) found.push({ isCase, name: title, on: runs && !(passed && title === null) });
+      const passes = passed ? isListed(title, passed) : isDeclaredOn;
+      runs = on !== false && (passes ?? (isDeclaredOn ? null : false));
+      if (isCase) found.push({ isCase, name: title, on: runs });
     } else if (callee.includes("(") && isAssertionLine(callee) && items[next]?.label !== "{") {
       found.push({ name: JSON.stringify(chain), on });
       continue;
@@ -347,13 +365,14 @@ function entriesAmong(items, passed, on = true) {
 }
 
 const CASE_LINE = /^\s*(?:\w+\s+)*(?:(?:def|function|func|fn)\s+(test\w*)|(?:\w+\.)*[xf]?(?:test|it)\b[\w.]*\(\s*(["'`])(.+?)\2)/i;
+const CASE_CALL = /^\s*(?:\w+\s+)*(?:\w+\.)*[xf]?(?:test|it)\b[\w.]*[(<`]/;
 const ASSERTS_NOTHING = /^\s*(?:@|(?:import|from|use)\b)|\.(?:skip\w*|xfail)\s*\(/i;
 
 function entriesInLines(text, passed) {
-  let on = true;
+  let on = passed ? null : true;
   return text.split("\n").flatMap((line) => {
     const [, declared, , title = declared] = CASE_LINE.exec(line) ?? [];
-    if (title) on = passed ? isListed(title, passed) : !IS_OFF.test(line);
+    if (title || CASE_CALL.test(line)) on = passed ? isListed(title, passed) : !IS_OFF.test(line);
     const asserts = isAssertionLine(line) && !ASSERTS_NOTHING.test(line);
     return [...(title ? [{ isCase: true, name: title, on }] : []), ...(asserts ? [{ name: line.replace(/\s+/g, ""), on }] : [])];
   });
@@ -378,8 +397,11 @@ export function declaresACase(before, after, file, passed) {
   return hasMore(known, now, now.filter(({ on }) => on));
 }
 
-/** Whether `after` holds an assertion that `before` does not, or one more often, in a test that counts as in `declaresACase`. */
-export function hasNewAssertion(before, after, file, passed) {
+/**
+ * Whether `after` holds an assertion that `before` does not, or one more often, in a test that counts as in `declaresACase`. One that
+ * `passed` cannot place in a test counts only with `ranAll`, which says that every test of the file ran.
+ */
+export function hasNewAssertion(before, after, file, passed, ranAll) {
   const [known, now] = entriesOf(before, after, file, passed).map((entries) => entries.filter(({ isCase }) => !isCase));
-  return beyond(namesOf(now.filter(({ on }) => on)), namesOf(known)).length > 0;
+  return beyond(namesOf(now.filter(({ on }) => on ?? ranAll)), namesOf(known)).length > 0;
 }
