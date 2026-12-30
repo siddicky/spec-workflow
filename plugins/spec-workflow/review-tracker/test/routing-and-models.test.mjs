@@ -24,6 +24,7 @@ const { defaultMenu, validateMenu, decide, applyGuards } = await import("../serv
 const { derivePolicyV2, nearestRank, floor05, round05 } = await import("../server/routing-derive.mjs");
 
 const SPEC_SETTINGS = path.join(TRACKER_ROOT, "bin", "spec-settings.mjs");
+const MODEL_CONFIG = path.join(TRACKER_ROOT, "bin", "model-config.mjs");
 
 describe("model-config catalog and resolution", () => {
   test("loads and validates bundled models.json catalog", () => {
@@ -174,5 +175,25 @@ describe("spec-settings CLI round-trip", () => {
     assert.equal(run("set", "hold-policy", "ask_timeout:30").status, 0);
     assert.equal(run("unset", "routing").status, 0);
     assert.equal(run("unset", "hold-policy").status, 0);
+  });
+
+  test("the health audit has its own preset: gpt-6-luna at high, changed with ralph-health, apart from the attester", () => {
+    const childEnv = cleanChildEnv({ HOME: env.home, XDG_CONFIG_HOME: path.join(env.root, "xdg-health"), CODEX_COMPANION_MODEL: "gpt-6.1-terra" });
+    const run = (...args) => spawnSync(process.execPath, args, { encoding: "utf8", env: childEnv });
+    const set = (value) => run(SPEC_SETTINGS, "set", "ralph-health", value);
+    const health = () => {
+      const { provider, model, effort } = JSON.parse(run(MODEL_CONFIG, "health").stdout);
+      return `${provider}:${model}@${effort}`;
+    };
+
+    assert.equal(run(SPEC_SETTINGS, "set", "ralph-attester", "codex:gpt-6.3-astra").status, 0);
+    assert.equal(health(), "codex:gpt-6-luna@high");
+    assert.equal(set("codex:gpt-6.2-sol@medium").status, 0);
+    assert.equal(health(), "codex:gpt-6.2-sol@medium");
+    assert.match(run(SPEC_SETTINGS, "show").stdout, /^RALPH health: +codex:gpt-6\.2-sol@medium /m);
+    assert.doesNotMatch(run(SPEC_SETTINGS, "args", "--stage", "build").stdout, /health/);
+    assert.equal(set("codex@ultra").status, 1);
+    assert.equal(set("claude").status, 0);
+    assert.equal(health(), "claude:claude-sonnet-5-6@high");
   });
 });
