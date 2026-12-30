@@ -113,7 +113,7 @@ const off = await startBuild("off", "[new]", false);
 const SIX = { "src/value.mjs": VALUES(6) };
 const [untouched, freshTry, offTry] = await Promise.all([tryWith(extending, SIX, { rerun: true }), tryWith(fresh, SIX), tryWith(off, SIX)]);
 
-test("the switch gives the executor one rule for existing tests, and no switch the prompt of 0.51.0", async () => {
+test("P-2.1 the switch gives the executor one rule for existing tests, and no switch the prompt of 0.51.0", async () => {
   for (const prompt of [promptOf(untouched.lane), uncheckedPrompt, findingPrompt]) {
     const rules = prompt.split("\n").filter((line) => /existing test/i.test(line));
     assert.equal(rules.length, 2, "the instruction to read them, and the one rule");
@@ -142,7 +142,7 @@ test("the switch gives the executor one rule for existing tests, and no switch t
   assert.ok(baselineOf(offTry).includes(`${PASSES}, so they cannot prove your change. Add or extend a test that fails without your change and passes with it:\n- AC-1: `));
 });
 
-test("a plan can extend a test file of the base, and only such a file", async (t) => {
+test("P-2.2 a plan can extend a test file of the base, and only such a file", async (t) => {
   assert.deepEqual(defectsOf(extending), []);
   const baseline = baselineOf(untouched);
   assert.ok(baseline.includes(`- AC-1: \`${CHECK}\` (extend: ${TEST_FILE})`), baseline);
@@ -185,7 +185,7 @@ test("a plan can extend a test file of the base, and only such a file", async (t
   for (const change of [{ behavior: "existing" }, { check_kind: "static_assertion" }, { exit: 1 }, { timed_out: true }]) assert.deepEqual(missingWith(change), [], JSON.stringify(change));
 });
 
-test("an extending check counts only with a new or changed test in its file, and its wrong answer runs", async () => {
+test("P-2.3 an extending check counts only with a new or changed test in its file, and its wrong answer runs", async () => {
   const reason = `the check extends ${TEST_FILE}, and this step added or changed no test in it`;
   const assertRefused = ({ rows, record, result }) => {
     for (const { exit, acceptance_valid, acceptance_reason } of rows) assert.deepEqual([exit, acceptance_valid, acceptance_reason], [0, false, reason]);
@@ -210,7 +210,7 @@ test("an extending check counts only with a new or changed test in its file, and
   assert.match(promptOf(attest), /`exit 1` failed before the change \(exit 1\)/);
 });
 
-test("a check for new behaviour that passes on the base is still a plan defect", () => {
+test("P-2.4 a check for new behaviour that passes on the base is still a plan defect", () => {
   assert.equal(freshTry.rows[0].acceptance_valid, true);
   assert.deepEqual(defectsOf(fresh), [["AC-1", "passed_on_base"]]);
   const baseline = baselineOf(freshTry);
