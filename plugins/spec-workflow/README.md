@@ -17,6 +17,12 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.51.1 - the health audit has a model of its own (review-tracker 1.50.1)
+
+- **A `health` preset.** The lane that audits each wave ran on the attester's model. It now runs on its own preset, by default Codex with `gpt-6-luna` at `high`.
+- **How to change it.** `/spec-settings`, or `set ralph-health <provider>[:<model>][@<effort>]`. `show` lists it as `RALPH health`. A later change of the attester does not move it.
+- **Start a new session before you save one.** A tracker that was already running before the update refuses a settings file with this preset.
+
 ## 0.51.0 - a plan hold closes when only test or helper code is left (review-tracker 1.50.0)
 
 - **Rule 5.** Under `--hold-policy always_back` and `auto_policy`, a plan deviation is now accepted on any iteration, the last included, when the review would otherwise close the task, every file that holds the deviation or a remaining defect is test or helper code, and nothing that the tracker measured speaks against the close. The task closes and a known issue is filed. The reviewer names the files on a new `DEFECT-FILES:` line. A missing or unclear list, or a product file, is answered as before. A helper is a script that a check runs its tests through.
