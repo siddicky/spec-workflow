@@ -1498,24 +1498,24 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       if (!tests && a.pins?.length && !a.pins.every((p) => p.property)) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
     }
   // A step that carries too many pins is one acceptance decision for too many behaviours (orchestration.mjs)
-  const globsFor = (alias) =>
-    testPaths.flatMap((g) => {
-      const m = aliases && g.match(/^([A-Za-z0-9._-]+):(.+)$/);
-      return m && declared.aliases.includes(m[1]) ? (m[1] === alias ? [m[2]] : []) : [g];
-    });
-  for (const a of acs.filter(({ check }) => check?.behavior === "extends")) {
-    if (namedTestsAt && !namedTestsAt(pathOf(a.repo), a.check.cmd, globsFor(a.repo), aliases ? base?.[a.repo] : base).length)
-      problems.push(`${a.ac}: its [extends] check \`${a.check.cmd}\` names no test file that exists on the base`);
-    if (!a.local) problems.push(`${a.ac}: an [extends] check has to run in the lane of its one delivering step: only there the harness can see that a test was added or changed`);
-  }
   // A [new] check that names a test file which is absent at base and that no step creates: the runner may skip the
   // file silently (vitest and `encore test` run the files that exist and exit 0), so the check would pass without the
   // change. lane-iter fails such a check at run time (vacuous / missing_tests); this tells the author up front.
   // A step creates a file when its text names the path (as a Files: entry or in backticks); a plan whose steps declare no
   // path at all gives nothing to compare against, so the lint is skipped.
-  if (missingNamedTests && steps.some((s) => s.files.length)) {
+  if (missingNamedTests) {
     const byNumber = new Map(steps.map((step) => [step.n, step]));
-    for (const a of acs) {
+    const globsFor = (alias) =>
+      testPaths.flatMap((g) => {
+        const m = aliases && g.match(/^([A-Za-z0-9._-]+):(.+)$/);
+        return m && declared.aliases.includes(m[1]) ? (m[1] === alias ? [m[2]] : []) : [g];
+      });
+    for (const a of acs.filter(({ check }) => check?.behavior === "extends")) {
+      if (!namedTestsAt(pathOf(a.repo), a.check.cmd, globsFor(a.repo), aliases ? base?.[a.repo] : base).length)
+        problems.push(`${a.ac}: its [extends] check \`${a.check.cmd}\` names no test file that exists on the base`);
+      if (!a.local) problems.push(`${a.ac}: an [extends] check has to run in the lane of its one delivering step: only there the harness can see that a test was added or changed`);
+    }
+    for (const a of steps.some((s) => s.files.length) ? acs : []) {
       const where = a.check?.behavior === "new" ? pathOf(a.repo) : null;
       if (!where) continue;
       let missing = [];

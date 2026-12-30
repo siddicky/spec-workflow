@@ -173,13 +173,16 @@ test("a plan can extend a test file of the base, and only such a file", async (t
     [`cd app && ${CHECK} ${TEST_FILE}`, [inApp]],
     [`pnpm --filter app exec ${CHECK}`, [inApp]],
     [`pnpm --filter other exec ${CHECK}`, [inApp, TEST_FILE]],
+    ["pnpm --filter other exec node --test none/only.test.mjs", []],
     ["node --test only.test.mjs", ["app/test/only.test.mjs"]],
     ["cd test && node --test only.test.mjs", []],
     ["node --test value.test.mjs", []],
     ["node --test test/unit", []],
   ]) assert.deepEqual(namedTestsAt(repo, cmd, [], base), files, cmd);
   const row = { behavior: "extends", check_kind: "behavioral_test", exit: 0 };
-  assert.deepEqual(newCheckMissingTests(repo, { cmd: `${CHECK} test/none.test.mjs` }, row), ["test/none.test.mjs"]);
+  const missingWith = (change) => newCheckMissingTests(repo, { cmd: `${CHECK} test/none.test.mjs` }, { ...row, ...change });
+  assert.deepEqual(missingWith({}), ["test/none.test.mjs"]);
+  for (const change of [{ behavior: "existing" }, { check_kind: "static_assertion" }, { exit: 1 }, { timed_out: true }]) assert.deepEqual(missingWith(change), [], JSON.stringify(change));
 });
 
 test("an extending check counts only with a new or changed test in its file, and its wrong answer runs", async () => {
@@ -192,13 +195,19 @@ test("an extending check counts only with a new or changed test in its file, and
   assertRefused(untouched);
   assertRefused(await tryWith(extending, { [TEST_FILE]: `${TESTS}// gives 6 too\n` }));
 
-  const weak = await tryWith(extending, { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` });
-  assert.deepEqual([weak.rows[0].acceptance_valid, weak.result.twins[0].outcome, weak.record.lane_status], [true, "accepted", "checking"]);
+  const weakCase = { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` };
+  const nothingMoreInTheTest = { "src/value.mjs": `${VALUES(6)}\n` };
+  for (const files of [weakCase, nothingMoreInTheTest]) {
+    const { rows, result, record } = await tryWith(extending, files);
+    assert.deepEqual([rows[0].acceptance_valid, result.twins[0].outcome, record.lane_status], [true, "accepted", "checking"]);
+  }
   const strict = await tryWith(extending, { [TEST_FILE]: `${TESTS}test("gives 6", () => assert.equal(value.six(), 6));\n` });
   assert.deepEqual([strict.rows[0].acceptance_valid, strict.result.twins[0].outcome, strict.record.lane_status], [true, "rejected", "attesting"]);
   assert.deepEqual(defectsOf(extending), []);
+  editState(extending, ({ lanes }) => { lanes.find(({ id }) => id === strict.lane.lane_id).base_checks.push({ cmd: "exit 1", exit: 1 }); });
   const attest = await D.call("assign_lane_attest", { run_id: extending.run_id, lane_id: strict.lane.lane_id });
   assert.match(promptOf(attest), /ALREADY PASSED before the change, as the plan expects: it extends a test file that was there/);
+  assert.match(promptOf(attest), /`exit 1` failed before the change \(exit 1\)/);
 });
 
 test("a check for new behaviour that passes on the base is still a plan defect", () => {
@@ -214,7 +223,7 @@ test("only a new or changed assertion counts, whatever the comments, the layout 
   const isNew = (text) => hasNewAssertion(block, text, "a.test.mjs");
   const same = {
     "a title and a one-line body": 'test("b", () => assert.equal(f(1), 4));',
-    "line breaks, quotes and a comma": "test('a', async function () {\n  assert.equal(\n    f(1), // one\n    4,\n  )\n});",
+    "line breaks and a comma": "test('a', async function () {\n  assert.equal(\n    f(1), // one\n    4,\n  )\n});",
     "comments": 'test("a", () => {\n  assert.equal(f(1), 4); // it\'s "4"\n  /*\n  assert.equal(f(2), 5);\n  */\n});',
     "tests that are switched off": `${block}test.skip("b", () => {\n  assert.equal(f(2), 5);\n});\nxit("c", () => assert.ok(f(3)));\ntest("d", { skip: true }, () => {\n  assert.ok(f(4));\n});\ntest.todo("e");`,
     "an import and a skip call": `import assert from "node:assert";\n${block}t.skip("no");`,
@@ -230,8 +239,10 @@ test("only a new or changed assertion counts, whatever the comments, the layout 
   };
   for (const [name, text] of Object.entries(other)) assert.equal(isNew(text), true, name);
   assert.equal(hasNewAssertion("", block, "a.test.mjs"), true, "a file that was not there");
+  assert.equal(hasNewAssertion(block + block, `${block}\n${block}`, "a.test.mjs"), false, "a blank line between two equal ones");
+  assert.equal(hasNewAssertion('assert.equal(f(), "ab");\n', 'assert.equal(f(), "a b");\n', "a.test.mjs"), true, "a space in a value");
   assert.equal(hasNewAssertion("expect(f()).toBe(4);\n", "expect(f())\n  .toBe(4);\n", "a.test.ts"), false);
   assert.equal(hasNewAssertion("assert f() == 4\n", '"""\nassert f() == 5\n"""\nassert f() == 4  # assert g()\n', "test_a.py"), false);
-  assert.equal(hasNewAssertion("assert f() == 4\n", "assert f() == 5\n", "test_a.py"), true);
+  for (const text of ["assert f() == 5\n", "assert f() == 4\nassert g()\n"]) assert.equal(hasNewAssertion("assert f() == 4\n", text, "test_a.py"), true, text);
   assert.equal(liveTestCode('test("a", go);\ntest.skip("b", () => {\n  go();\n});\ntest("c", go); // d\n', "a.test.mjs"), 'test("a", go);\n\ntest("c", go); \n');
 });

@@ -259,7 +259,7 @@ export function liveTestCode(text, file) {
   return live;
 }
 
-const written = (statement) => statement.replace(SPACE_OR_LITERAL, (_, literal) => (literal ? `"${literal.slice(1, -1)}"` : ""));
+const written = (statement) => statement.replace(SPACE_OR_LITERAL, "$1");
 
 function assertionsIn(text, file) {
   const code = liveTestCode(text, file);
