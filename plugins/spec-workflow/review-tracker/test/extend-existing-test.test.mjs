@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { namedTestsAt, newCheckMissingTests } from "../bin/lane-iter.mjs";
-import { hasNewAssertion, liveTestCode, testRules } from "../server/test-lifecycle.mjs";
+import { addsACase, hasNewAssertion, passedIn, runsOfTry, testRules } from "../server/test-lifecycle.mjs";
 import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
 
@@ -28,9 +28,9 @@ import assert from "node:assert/strict";
 import * as value from "../src/value.mjs";
 test("gives 4", () => assert.equal(value.four(), 4));
 `;
-const FILES = { "src/value.mjs": VALUES(0), [TEST_FILE]: TESTS, [`app/${TEST_FILE}`]: TESTS, "app/test/only.test.mjs": TESTS, "test/unit/note.txt": "none\n" };
+const FILES = { "src/value.mjs": VALUES(0), [TEST_FILE]: TESTS, [`app/${TEST_FILE}`]: TESTS, "app/test/only.test.mjs": TESTS, "test/unit/note.txt": "none\n", "check.sh": "node --test \"$@\"\n" };
 const TWIN = { edits: [{ file: "src/value.mjs", before: "six = () => 6;", after: "six = () => 7;" }] };
-const planOf = (tags, { check = CHECK, steps = "1" } = {}) => `# Return two values
+const planOf = (tags, { check = CHECK } = {}) => `# Return two values
 > Status: APPROVED by user on 2026-12-29
 
 ## Steps
@@ -49,7 +49,7 @@ const planOf = (tags, { check = CHECK, steps = "1" } = {}) => `# Return two valu
 
 | AC | Delivering step | Verified by |
 |---|---|---|
-| AC-1 | ${steps} | [behavioral_test] ${tags} \`${check}\` |
+| AC-1 | 1 | [behavioral_test] ${tags} \`${check}\` |
 
 ## Pins
 
@@ -69,10 +69,10 @@ const editState = (run, change) => {
 const promptOf = ({ prompt_file }) => fs.readFileSync(prompt_file, "utf8");
 const assign = (run, task_id) => D.call("assign_lane_iteration", { run_id: run.run_id, task_id });
 
-async function startBuild(name, tags, test_lifecycle) {
+async function startBuild(name, tags, test_lifecycle, options) {
   const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files: FILES });
   const plan = path.join(T.root, `${name}.plan.md`);
-  write(plan, planOf(tags));
+  write(plan, planOf(tags, options));
   const run = await createNewRulesBuild(tools, T.root, { name, repo, plan, runtime: runtimeFor(CLAIMS), params: { test_lifecycle } });
   await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1", "T-2", "T-3"] });
   editState(run, ({ tasks }) => { tasks.find(({ id }) => id === "T-3").source = "gate-finding"; });
@@ -80,9 +80,10 @@ async function startBuild(name, tags, test_lifecycle) {
 }
 
 /** One recorded try of T-1 that leaves these files. With `rerun`, its checks run once more before the record. */
-async function tryWith(run, files, { rerun = false } = {}) {
+async function tryWith(run, files, { rerun = false, leftOver = false } = {}) {
   const lane = await assign(run, "T-1");
   write(path.join(path.dirname(lane.qa_dir), "twins", "P-1.1.json"), TWIN);
+  if (leftOver) for (const left of ["check-1-node-report/tests.jsonl", "check-1.xml"]) write(path.join(lane.out_dir, left), "of a try that was cut off");
   const executor = path.join(T.root, `executor-${lane.attempt_id}.mjs`);
   write(executor, `#!${process.execPath}
 import fs from "node:fs";
@@ -162,7 +163,6 @@ test("P-2.2 a plan can extend a test file of the base, and only such a file", as
     const check = `node --test ${file}`;
     assert.deepEqual(parsed("[extends]", { check }), ["extends", [`AC-1: its [extends] check \`${check}\` names no test file that exists on the base`]]);
   }
-  assert.deepEqual(parsed("[extends]", { steps: "1, 2" })[1], ["AC-1: an [extends] check has to run in the lane of its one delivering step: only there the harness can see that a test was added or changed"]);
 
   const inRepos = planOf("[extends]").replaceAll("Depends on: none", "Depends on: none\n   Repo: a").replace("## Steps", "## Repos\n\n- `a`: the only one\n\n## Steps");
   const inWorkspace = parsePlan(inRepos, process.env.PATH, null, { repos: { a: repo } }, { a: base });
@@ -171,14 +171,14 @@ test("P-2.2 a plan can extend a test file of the base, and only such a file", as
   const inApp = `app/${TEST_FILE}`;
   for (const [cmd, files] of [
     [`cd app && ${CHECK} ${TEST_FILE}`, [inApp]],
-    [`pnpm --filter app exec ${CHECK}`, [inApp]],
-    [`pnpm --filter other exec ${CHECK}`, [inApp, TEST_FILE]],
-    ["pnpm --filter other exec node --test none/only.test.mjs", []],
-    ["node --test only.test.mjs", ["app/test/only.test.mjs"]],
+    [CHECK, [TEST_FILE]],
+    ["node --test only.test.mjs", []],
     ["cd test && node --test only.test.mjs", []],
     ["node --test value.test.mjs", []],
     ["node --test test/unit", []],
+    ["node --test src/value.mjs", []],
   ]) assert.deepEqual(namedTestsAt(repo, cmd, [], base), files, cmd);
+  assert.deepEqual(namedTestsAt(repo, "node --test src/value.mjs", ["src/**"], base), ["src/value.mjs"]);
   const row = { behavior: "extends", check_kind: "behavioral_test", exit: 0 };
   const missingWith = (change) => newCheckMissingTests(repo, { cmd: `${CHECK} test/none.test.mjs` }, { ...row, ...change });
   assert.deepEqual(missingWith({}), ["test/none.test.mjs"]);
@@ -193,12 +193,16 @@ test("P-2.3 an extending check counts only with a new or changed test in its fil
   };
   assert.equal(untouched.rows.length, 2);
   assertRefused(untouched);
-  assertRefused(await tryWith(extending, { [TEST_FILE]: `${TESTS}// gives 6 too\n` }));
+  assert.equal(untouched.rows[0].base_run, undefined, "no run on the base when the file is as it was");
+  const commented = await tryWith(extending, { [TEST_FILE]: `${TESTS}// gives 6 too\n` }, { leftOver: true });
+  assertRefused(commented);
+  assert.deepEqual(runsOfTry(commented.result).map(({ stage, cmd }) => [stage, cmd]), [["lane", CHECK], ["base", CHECK]]);
 
   const weakCase = { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` };
   const nothingMoreInTheTest = { "src/value.mjs": `${VALUES(6)}\n` };
   for (const files of [weakCase, nothingMoreInTheTest]) {
     const { rows, result, record } = await tryWith(extending, files);
+    assert.equal(rows[0].base_run, undefined, "the tests on the base are kept for the later tries");
     assert.deepEqual([rows[0].acceptance_valid, result.twins[0].outcome, record.lane_status], [true, "accepted", "checking"]);
   }
   const strict = await tryWith(extending, { [TEST_FILE]: `${TESTS}test("gives 6", () => assert.equal(value.six(), 6));\n` });
@@ -212,37 +216,120 @@ test("P-2.3 an extending check counts only with a new or changed test in its fil
 
 test("P-2.4 a check for new behaviour that passes on the base is still a plan defect", () => {
   assert.equal(freshTry.rows[0].acceptance_valid, true);
+  assert.ok(!fs.existsSync(path.join(freshTry.lane.out_dir, "check-1-node-report")), "only an extending check is asked for a report");
   assert.deepEqual(defectsOf(fresh), [["AC-1", "passed_on_base"]]);
   const baseline = baselineOf(freshTry);
   assert.ok(baseline.includes(`${PASSES}, so they cannot prove your change. When your change alters what the product does for a user or a caller, add a case`), baseline);
   assert.ok(!baseline.includes("(extend: "), baseline);
 });
 
-test("only a new or changed assertion counts, whatever the comments, the layout and the title", () => {
+test("an extending check follows the changed assertion, the tests on the base and the declarations", async () => {
+  const accepted = ({ rows: [{ exit, acceptance_valid }] }) => [exit, acceptance_valid];
+  const changed = { ...SIX, [TEST_FILE]: TESTS.replace("value.four(), 4)", 'value.four(), 4, "four")') };
+  const withoutReport = `sh check.sh ${TEST_FILE}`;
+  const withNewFile = `${CHECK} test/extra.test.mjs`;
+  const [assertion, script, both] = await Promise.all([
+    startBuild("assertion", "[extends]", false),
+    startBuild("script", "[extends]", false, { check: withoutReport }),
+    startBuild("both", "[extends]", false, { check: withNewFile }),
+  ]);
+
+  const byAssertion = async () => {
+    assert.deepEqual(accepted(await tryWith(assertion, { ...SIX, [TEST_FILE]: `${TESTS}test.skip("gives 6", () => assert.equal(value.six(), 6));\n` })), [0, false]);
+    const broken = await tryWith(assertion, { [TEST_FILE]: TESTS.replace("4)", "5)") });
+    assert.deepEqual(accepted(broken), [1, true]);
+    assert.deepEqual(accepted(await tryWith(assertion, changed)), [0, true]);
+  };
+  const byDeclaration = async () => {
+    assert.deepEqual(accepted(await tryWith(script, { ...SIX, [TEST_FILE]: `${TESTS}// gives 6 too\n` })), [0, false]);
+    assert.deepEqual(accepted(await tryWith(script, changed)), [0, true]);
+    assert.deepEqual(accepted(await tryWith(script, { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` })), [0, true]);
+  };
+  const byDeclarationOnAnUnreadBase = async () => {
+    assert.deepEqual(accepted(await tryWith(both, { ...SIX, "test/extra.test.mjs": TESTS })), [0, false]);
+    assert.deepEqual(accepted(await tryWith(both, { [TEST_FILE]: `${TESTS}// gives 6 too\n` })), [0, false]);
+    assert.deepEqual(accepted(await tryWith(both, { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` })), [0, true]);
+  };
+  await Promise.all([byAssertion(), byDeclaration(), byDeclarationOnAnUnreadBase()]);
+});
+
+test("a case is added when more tests of the file passed than the base knows", () => {
+  const file = "app/test/a.test.mjs";
+  const passed = (...names) => names.map((name) => ({ name, result: "passed" }));
+  const node = (line, title, at = file) => `${at}:${line}:1 ${title}`;
+  const base = passed(node(3, "one"), node(4, "two"));
+  for (const [after, expected, what] of [
+    [passed(node(5, "one"), node(6, "two")), false, "moved"],
+    [passed(node(3, "one"), node(4, "2")), false, "renamed"],
+    [passed(node(3, "one"), node(4, "two"), node(4, "two")), true, "the same title twice"],
+    [passed(node(3, "one"), node(4, "2"), node(5, "three")), true, "renamed and added"],
+    [[...base, { name: node(5, "three"), result: "skipped" }], false, "skipped"],
+    [[...base, ...passed(node(1, "three", "test/a.test.mjs"))], false, "in a file of the same name"],
+    [[...base, ...passed(node(1, `${file} > three`, "test/shared.mjs"))], true, "registered by a helper"],
+  ]) assert.equal(addsACase(base, after, file), expected, what);
+  assert.equal(addsACase([{ name: node(3, "one"), result: "skipped" }], passed(node(3, "one")), file), false, "switched on");
+  assert.equal(addsACase(null, base, file), null);
+  assert.equal(addsACase(base, null, file), null);
+  assert.equal(addsACase(passed(node(1, "one", "test/b.test.mjs")), base, file), null, "the base names no test of the file");
+
+  const vitest = (title, at = "test/a.test.mjs") => `{"name":"${at}"} > ${at} | ${title}`;
+  assert.equal(addsACase(passed(vitest("one")), passed(vitest("one"), vitest("two")), file), true);
+  assert.equal(addsACase(passed(vitest("one")), passed(vitest("one"), vitest("test/a.test.mjs", "test/b.test.mjs")), file), false);
+  assert.equal(addsACase([{ name: vitest("test/a.test.mjs"), result: "failed", file_failure: true }], passed(vitest("one"), vitest("two")), file), null);
+  assert.equal(addsACase(passed("a.test.mjs | one"), passed("a.test.mjs | one", "a.test.mjs | two"), file), true, "a class name alone");
+  const pytest = (title) => `{"name":"pytest"} > tests.test_a.TestA | ${title}`;
+  assert.equal(addsACase(passed(pytest("test_1")), passed(pytest("test_1"), pytest("test_2")), "app/tests/test_a.py"), true);
+
+  assert.deepEqual(passedIn([...base, { name: node(5, "three"), result: "skipped" }], file), [node(3, "one"), node(4, "two")]);
+  assert.equal(passedIn(base, "test/other.test.mjs"), null);
+});
+
+test("only a new or changed assertion that is live counts, whatever the comments and the layout", () => {
   const block = 'test("a", () => {\n  assert.equal(f(1), 4);\n});\n';
-  const isNew = (text) => hasNewAssertion(block, text, "a.test.mjs");
+  const isNew = (text, passed) => hasNewAssertion(block, text, "a.test.mjs", passed);
   const same = {
     "a title and a one-line body": 'test("b", () => assert.equal(f(1), 4));',
     "line breaks and a comma": "test('a', async function () {\n  assert.equal(\n    f(1), // one\n    4,\n  )\n});",
-    "comments": 'test("a", () => {\n  assert.equal(f(1), 4); // it\'s "4"\n  /*\n  assert.equal(f(2), 5);\n  */\n});',
-    "tests that are switched off": `${block}test.skip("b", () => {\n  assert.equal(f(2), 5);\n});\nxit("c", () => assert.ok(f(3)));\ntest("d", { skip: true }, () => {\n  assert.ok(f(4));\n});\ntest.todo("e");`,
-    "an import and a skip call": `import assert from "node:assert";\n${block}t.skip("no");`,
+    "a comment": 'test("a", () => {\n  /*\n  assert.equal(f(2), 5);\n  */\n  assert.equal(f(1), 4);\n});',
+    "tests that are switched off": `${block}test.skip("b", () => {\n  assert.equal(f(2), 5);\n});\nxit("c", () => assert.ok(f(3)));\ntest("d", { timeout: 9, skip: true }, () => assert.ok(f(4)));\ntest("e", { todo: "later" }, () => assert.ok(f(5)));\ntest.todo();`,
+    "a marker": 'test.only("a", () => {\n  assert.equal(f(1), 4);\n});',
+    "an import, a string and a helper": `import assert from "node:assert";\n${block}log("assert(1)", \`assert(2)\`, assert);\nfunction assertAll(x) { return x; }`,
     "a removed assertion": 'test("a", () => {});',
   };
   for (const [name, text] of Object.entries(same)) assert.equal(isNew(text), false, name);
   const other = {
     "another value on a line of its own": 'test("a", () => {\n  assert.equal(\n    f(1),\n    5,\n  );\n});',
     "the same assertion twice": block + block,
-    "one behind a semicolon": 'test("a", () => { assert.equal(f(1), 4); assert.ok(f(2)); });',
+    "one without semicolons": 'test("a", () => {\n  assert.equal(f(1), 4)\n  assert.ok(f(2))\n})',
     "one behind a URL and a pattern": `${block}const x = [f("http://a"), /["/]b/, f("/*")]; assert.ok(x);`,
     "one with the skip option off": `${block}test("b", { skip: false }, () => assert.ok(f(2)));`,
+    "one with an option that only looks like skip": `${block}test("b", { name: skip, x: 1 }, () => assert.ok(f(2)));`,
+    "one on a list": `${block}t[0].assert?.ok(f(2));`,
   };
   for (const [name, text] of Object.entries(other)) assert.equal(isNew(text), true, name);
-  assert.equal(hasNewAssertion("", block, "a.test.mjs"), true, "a file that was not there");
-  assert.equal(hasNewAssertion(block + block, `${block}\n${block}`, "a.test.mjs"), false, "a blank line between two equal ones");
+  assert.equal(hasNewAssertion(`${block}assert.ok(f(2));`, `assert.ok(f(2));\n${block}`, "a.test.mjs"), false, "another order");
   assert.equal(hasNewAssertion('assert.equal(f(), "ab");\n', 'assert.equal(f(), "a b");\n', "a.test.mjs"), true, "a space in a value");
-  assert.equal(hasNewAssertion("expect(f()).toBe(4);\n", "expect(f())\n  .toBe(4);\n", "a.test.ts"), false);
-  assert.equal(hasNewAssertion("assert f() == 4\n", '"""\nassert f() == 5\n"""\nassert f() == 4  # assert g()\n', "test_a.py"), false);
-  for (const text of ["assert f() == 5\n", "assert f() == 4\nassert g()\n"]) assert.equal(hasNewAssertion("assert f() == 4\n", text, "test_a.py"), true, text);
-  assert.equal(liveTestCode('test("a", go);\ntest.skip("b", () => {\n  go();\n});\ntest("c", go); // d\n', "a.test.mjs"), 'test("a", go);\n\ntest("c", go); \n');
+  assert.equal(hasNewAssertion("expect(f()).toBe(4);\n", "const x: Foo<string> = f();\nexpect(f())\n  .toBe(4);\n", "a.test.ts"), false);
+
+  const nested = (title) => `${block}describe("s", () => { test(${title}, () => assert.ok(f(2))); });`;
+  for (const [title, name, expected] of [
+    ['"b"', "a.test.mjs:4:1 s (a.test.mjs:4:1) > b", true],
+    ['"b"', "a.test.mjs:4:1 s (a.test.mjs:4:1) > ab", false],
+    ['"b"', "a.test.mjs:4:1 b", true],
+    ['"b"', '{"name":"a.test.mjs"} > a.test.mjs | b', true],
+    ["`b ${n} (x)`", "a.test.mjs:4:1 b 6 (x)", true],
+    ["`b ${n} (x)`", "a.test.mjs:4:1 c 6 (x)", false],
+    ['"b %i of $n"', "a.test.mjs:4:1 b 6 of 7", true],
+    ["name", "a.test.mjs:4:1 c", true],
+  ]) assert.equal(isNew(nested(title), [name]), expected, `${title} and ${name}`);
+
+  const python = "def test_a():\n    assert f() == 4\n";
+  const inPython = (text, passed) => hasNewAssertion(python, text, "test_a.py", passed);
+  assert.equal(inPython(`import assertpy\n# assert g()\n@pytest.mark.skip\n${python.replace(" == ", "  ==  ")}    pytest.skip("no")\n`), false);
+  assert.equal(inPython(python.replace("4", "5")), true);
+  const added = `assert ready\n${python}def test_b():\n    assert g()\n`;
+  assert.equal(inPython(added.replace("assert ready\n", ""), ["test_a | test_a", "test_a | test_bc"]), false);
+  assert.equal(inPython(added.replace("assert ready\n", ""), ["test_a | test_b"]), true);
+  assert.equal(inPython(added, ["test_a | test_a"]), true, "outside of a test");
+  assert.equal(hasNewAssertion("", "it('b', () => { render(<p>it's</p>);\n  assert.ok(f()); });", "a.test.jsx", ["a.test.jsx | a"]), false);
 });

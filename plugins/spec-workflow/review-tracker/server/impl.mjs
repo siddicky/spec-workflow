@@ -1513,7 +1513,6 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     for (const a of acs.filter(({ check }) => check?.behavior === "extends")) {
       if (!namedTestsAt(pathOf(a.repo), a.check.cmd, globsFor(a.repo), aliases ? base?.[a.repo] : base).length)
         problems.push(`${a.ac}: its [extends] check \`${a.check.cmd}\` names no test file that exists on the base`);
-      if (!a.local) problems.push(`${a.ac}: an [extends] check has to run in the lane of its one delivering step: only there the harness can see that a test was added or changed`);
     }
     for (const a of steps.some((s) => s.files.length) ? acs : []) {
       const where = a.check?.behavior === "new" ? pathOf(a.repo) : null;

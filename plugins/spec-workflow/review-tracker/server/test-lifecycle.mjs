@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { tokenizer } from "acorn";
 import { isAssertionLine } from "./jev-integrity.mjs";
 import { CHECK_BUDGET_MIN } from "./prompts.mjs";
 
@@ -38,7 +39,7 @@ const rowsIn = (value) => (Array.isArray(value) ? value.filter((row) => row && t
 export function runsOfTry(result) {
   const { runs_before_rerun, review_baseline, base_checks, repros, checks, twins, mutation } = result;
   const rows = [
-    ...rowsIn([review_baseline]), ...rowsIn(base_checks), ...rowsIn(rowsIn(repros).map(({ start_run }) => start_run)), ...rowsIn(checks),
+    ...rowsIn([review_baseline]), ...rowsIn(base_checks), ...rowsIn(rowsIn(repros).map(({ start_run }) => start_run)), ...rowsIn(checks), ...rowsIn(rowsIn(checks).map(({ base_run }) => base_run)),
     ...rowsIn(twins).flatMap(({ runs }) => rowsIn(runs)), ...rowsIn(mutation?.runs),
   ];
   return eachRunOnce([...rowsIn(runs_before_rerun), ...rows.filter(({ run }) => run).map((row) => shortRow(row))]);
@@ -218,69 +219,152 @@ export const withoutCheckText = ({ source }) => (source === "gate-finding"
   : `This task has no automated check. If your change ${FOR_A_USER}, add a test that fails without your change and passes with it.`)
   + " Otherwise add none and write `No test: <reason>` in your final message. An independent reviewer attests from the diff.";
 
-const QUOTED = String.raw`"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'`;
-const TEMPLATE = "`(?:\\\\[^]|[^`\\\\])*`";
-const REGEX = String.raw`(?<=[(,=:[!&|?{;]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/`;
-const LITERAL = [QUOTED, TEMPLATE, REGEX].join("|");
-const SLASH_COMMENTS = new RegExp(String.raw`(${LITERAL})|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)`, "g");
-const HASH_COMMENTS = new RegExp(String.raw`^[ \t]*(?:"""[^]*?"""|'''[^]*?''')|(${QUOTED})|#[^\n]*`, "gm");
-const HASH_LANGUAGE = /\.(?:py|rb|exs?|sh|bats|pl|r)$/i;
-const BREAKS = new RegExp(String.raw`${LITERAL}|[()[\]{};]|\n(?!\s*\.)`, "g");
-const SPACE_OR_LITERAL = new RegExp(String.raw`(${LITERAL})|\s+|,\s*(?=[)\]}])`, "g");
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const TEST_CALL = String.raw`^[ \t]*(?:(?:await|return|void)\s+)?(?:[\w$]+\.)*`;
-const SWITCHED_OFF = new RegExp(String.raw`${TEST_CALL}(?:x(?:it|test|describe)\b|(?:test|it|describe|context|suite)\b(?:[\w.]*\.(?:skip|todo|fixme)\b|\([^\n]*[{,]\s*(?:skip|todo)\s*:(?!\s*false)))`);
-const TEST_HEAD = new RegExp(String.raw`${TEST_CALL}(?:test|it|describe|context|suite)\b[\w.]*\(\s*(?:${LITERAL})\s*,[^\n]*?(?:=>|\bfunction\b[^{\n]*)[ \t]*\{?`);
-const ASSERTS_NOTHING = /^\s*(?:import|from|use)\b|\brequire\s*\(|^\s*@|^\s*(?:[\w$]+\.)*(?:skip\w*|xfail|only|todo|failing|fails)\s*\(/i;
-
-/** Where the statement that starts at `start` ends: at a line end or a `;` outside brackets, or at the bracket around it. */
-function statementEnd(code, start) {
-  let depth = 0;
-  for (const { 0: token, index } of code.slice(start).matchAll(BREAKS)) {
-    if ("([{".includes(token)) depth++;
-    else if (")]}".includes(token)) depth--;
-    if (depth < 0 || (depth === 0 && [";", "\n"].includes(token))) return start + index;
-  }
-  return code.length;
-}
-
-const lineFrom = (code, start) => code.slice(start).split("\n", 1)[0];
-
-/** A test file's text without its comments and without the JavaScript tests that are switched off. */
-export function liveTestCode(text, file) {
-  const code = text.replace(HASH_LANGUAGE.test(file) ? HASH_COMMENTS : SLASH_COMMENTS, (_, literal) => literal ?? "");
-  let live = "";
-  for (let at = 0; at < code.length;) {
-    const line = lineFrom(code, at);
-    const isOff = SWITCHED_OFF.test(line);
-    if (!isOff) live += `${line}\n`;
-    at = (isOff ? statementEnd(code, at) : at + line.length) + 1;
-  }
-  return live;
-}
-
-const written = (statement) => statement.replace(SPACE_OR_LITERAL, "$1");
-
-function assertionsIn(text, file) {
-  const code = liveTestCode(text, file);
-  const assertions = [];
-  for (let at = 0; at < code.length;) {
-    const line = lineFrom(code, at);
-    const start = at + (TEST_HEAD.exec(line)?.[0].length ?? 0);
-    const end = isAssertionLine(code.slice(start, at + line.length)) ? statementEnd(code, start) : at + line.length;
-    const statement = code.slice(start, end);
-    if (isAssertionLine(statement) && !ASSERTS_NOTHING.test(statement)) assertions.push(written(statement));
-    at = end + 1;
-  }
-  return assertions;
-}
-
-/** Whether `after` holds an assertion that `before` does not, or one more often. Comments, line breaks and spacing make no difference. */
-export function hasNewAssertion(before, after, file) {
-  const known = assertionsIn(before, file);
-  return assertionsIn(after, file).some((assertion) => {
-    const at = known.indexOf(assertion);
-    if (at >= 0) known.splice(at, 1);
+/** The entries of `list` that `others` lacks, or has fewer times. */
+function beyond(list, others) {
+  const left = [...others];
+  return list.filter((entry) => {
+    const at = left.indexOf(entry);
+    if (at >= 0) left.splice(at, 1);
     return at < 0;
   });
+}
+
+// A test's name in a report starts with where it stands: Node's with file:line:column (and the test file, when another one
+// registered it), JUnit's with its suites, file and class.
+const NODE_PLACE = /^.+?:\d+:\d+ (?:\S+\.[cm]?[jt]sx? > )?/;
+const placeOf = (name) => NODE_PLACE.exec(name)?.[0] ?? name.slice(0, name.lastIndexOf(" | "));
+
+// A runner started in a folder below the root names the file from there, and pytest writes it with dots.
+function testsIn(tests, file) {
+  const paths = file.split("/").map((_, i, parts) => parts.slice(i).join("/"));
+  const spellings = file.endsWith(".py") ? paths.map((spelling) => spelling.slice(0, -".py".length).replaceAll("/", ".")) : paths;
+  const named = spellings.map((spelling) => new RegExp(`(?<![\\w./-])${escaped(spelling)}(?![\\w/-])`));
+  const own = named.find((names) => tests.some(({ name }) => names.test(placeOf(name))));
+  return own ? tests.filter(({ name }) => own.test(placeOf(name))) : [];
+}
+
+const passedOnly = (tests) => tests.filter(({ result }) => result === "passed");
+const namesOf = (tests) => tests.map(({ name }) => name);
+
+/** The names of the tests of `file` that a report lists as passed, or null when it names no test of the file. */
+export function passedIn(tests, file) {
+  const own = testsIn(tests, file);
+  return own.length ? namesOf(passedOnly(own)) : null;
+}
+
+/**
+ * Whether more tests of `file` passed in the report `after` than `before` knows, renamed ones left out. Null when a report is missing,
+ * or when `before` names no test of the file or says that the file did not load.
+ */
+export function addsACase(before, after, file) {
+  const known = before && after ? testsIn(before, file) : [];
+  if (!known.length || known.some(({ file_failure }) => file_failure)) return null;
+  const titles = (tests) => namesOf(tests).map((name) => name.replace(/:\d+:\d+(?=[ )])/g, ""));
+  const now = testsIn(after, file);
+  return beyond(titles(passedOnly(now)), titles(known)).length > beyond(titles(known), titles(now)).length;
+}
+
+const SCRIPT = /\.[cm]?[jt]sx?$/;
+const OPENING = ["(", "[", "{", "${"];
+const CLOSING = [")", "]", "}"];
+
+/** The tokens of a script, with what stands in brackets as the `items` of one entry. Throws for a text that acorn cannot read. */
+function tokenTree(text) {
+  const root = [];
+  const open = [root];
+  for (const { type: { label }, value } of tokenizer(text, { ecmaVersion: "latest", sourceType: "module" })) {
+    const items = open.at(-1);
+    if (CLOSING.includes(label)) {
+      if (items.at(-1)?.label === ",") items.pop();
+      open.pop();
+    } else if (OPENING.includes(label)) {
+      const group = { label, items: [] };
+      items.push(group);
+      open.push(group.items);
+    } else items.push({ label, value });
+  }
+  return root;
+}
+
+const END = { label: "end" };
+const isDot = (item) => item.label === "." || item.label === "?.";
+
+/** `a.b(...)[...]` from the name at `start` on. */
+function chainAt(items, start) {
+  const goesOn = (item, i) => isDot(item) || isDot(items[i - 1]) || item.label === "(" || item.label === "[";
+  return items.slice(start, [...items, END].findIndex((item, i) => i > start && !goesOn(item, i)));
+}
+
+const calleeOf = (chain) => chain.map(({ label, value }) => value ?? label).join("");
+const IS_TEST = /^(?:\w+\.)*[xf]?(?:test|it|describe|context|suite)\b.*\(/;
+const IS_SUITE = /^(?:\w+\.)*[xf]?(?:describe|context|suite)\b/;
+const IS_OFF = /\bx(?:test|it|describe)\b|\.(?:skip|todo|fixme)\b/;
+
+const hasOffOption = ({ items }) => items.some(({ label, value }, i) => label === "name" && ["skip", "todo"].includes(value)
+  && items[i + 1]?.label === ":" && items[i + 2]?.label !== "false");
+
+/** What a reported name of the test with these arguments ends with, or null when its title is no text. */
+function titleOf(args) {
+  const title = args.slice(0, [...args, { label: "," }].findIndex(({ label }) => label === ","));
+  if (!title.every(({ label }) => ["string", "template", "`", "${"].includes(label))) return null;
+  const pieces = title.filter(({ label }) => label !== "`").map(({ label, value }) => (label === "${" ? "[^]*" : value.split(/%[\w#]|\$[\w.#]+/).map(escaped).join("[^]*")));
+  return new RegExp(`(?:> |\\| |:\\d+ )${pieces.join("")}$`);
+}
+
+/** Whether the test or suite that `chain` declares is on: by the names of the tests that passed, else by how it is declared. */
+function isOn(chain, passed) {
+  const callee = calleeOf(chain);
+  const { items } = chain.findLast(({ label }) => label === "(");
+  const title = passed && !IS_SUITE.test(callee) ? titleOf(items) : null;
+  if (title) return passed.some((name) => title.test(name));
+  return !IS_OFF.test(callee) && !items.some((item) => item.label === "{" && hasOffOption(item));
+}
+
+function assertionsAmong(items, isLive) {
+  const found = [];
+  let next = 0;
+  for (const [at, item] of items.entries()) {
+    if (at < next) continue;
+    const chain = item.label === "name" ? chainAt(items, at) : [item];
+    next = at + chain.length;
+    const callee = item.label === "name" ? calleeOf(chain) : "";
+    const isTest = IS_TEST.test(callee);
+    if (isTest && !isLive(chain)) continue;
+    if (!isTest && callee.includes("(") && isAssertionLine(callee) && items[next]?.label !== "{") found.push(JSON.stringify(chain));
+    else found.push(...chain.flatMap((part) => (part.items ? assertionsAmong(part.items, isLive) : [])));
+  }
+  return found;
+}
+
+const TEST_HEAD = /\b(?:def|function|func|fn)\s+(\w*test\w*)|\b(?:test|it)\(\s*(["'`])(.+?)\2/i;
+const ASSERTS_NOTHING = /^\s*(?:@|(?:import|from|use)\b)|\.(?:skip\w*|xfail)\s*\(/i;
+
+function assertionLines(text, passed) {
+  let isLive = true;
+  return text.split("\n").filter((line) => {
+    const [, declared, , title = declared] = TEST_HEAD.exec(line) ?? [];
+    if (title && passed) isLive = passed.some((name) => new RegExp(`${escaped(title)}(?!\\w)`).test(name));
+    return isLive && isAssertionLine(line) && !ASSERTS_NOTHING.test(line);
+  }).map((line) => line.replace(/\s+/g, ""));
+}
+
+function assertionsOf(before, after, file, passed) {
+  if (SCRIPT.test(file)) {
+    try {
+      return [assertionsAmong(tokenTree(before), () => true), assertionsAmong(tokenTree(after), (chain) => isOn(chain, passed))];
+    } catch {}
+  }
+  return [assertionLines(before), assertionLines(after, passed)];
+}
+
+/**
+ * Whether the test file's text `after` holds an assertion that `before` does not, or one more often. In a script its tokens count, so
+ * comments and layout make no difference; elsewhere its lines without their spacing. An assertion in a test that is switched off is
+ * none, and with `passed`, the names of the file's tests that passed, neither is one in any other test that did not pass.
+ */
+export function hasNewAssertion(before, after, file, passed) {
+  const [known, now] = assertionsOf(before, after, file, passed);
+  return beyond(now, known).length > 0;
 }
