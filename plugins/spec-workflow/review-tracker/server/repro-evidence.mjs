@@ -210,11 +210,11 @@ const isLocated = ({ file, line, column }) => Boolean(file && line && column);
  * in, because the suites are unknown or one of them occurs more than once. `unknown_entry`: it does not say which test file ran the
  * test. `unidentified`: it does not say where the test or a suite around it was registered. `error` is a failure that is no
  * failing test body (a failed hook, a subtest's failure in its parent), or a body that threw a syntax error or could not load a
- * module. `assertion`: the test failed by an assertion. `title`: the test's own title, when it holds the ` > ` that joins the path.
- * Null when the report is missing or was cut off before its closing line.
- * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true, unidentified?: true, assertion?: true, title?: string}[], file_failures: number} | null}
+ * module. Null when the report is missing or was cut off before its closing line. With `parts` each test also has `title`, `suites`
+ * (the titles around it), `source` (the file that registered it) and `assertion` (it threw an assertion's error).
+ * @returns {{tests: {name: string, result: "passed" | "failed" | "skipped" | "error", unclear_suite?: true, unknown_entry?: true, unidentified?: true, title?: string, suites?: string[], source?: string, assertion?: boolean}[], file_failures: number} | null}
  */
-export function readTestLines(text) {
+export function readTestLines(text, { parts } = {}) {
   const lines = String(text ?? "").split("\n");
   if (lines.pop() !== "") return null;
   try {
@@ -226,9 +226,9 @@ export function readTestLines(text) {
     for (const entry of entries) timesReported.set(testLineName(entry), (timesReported.get(testLineName(entry)) ?? 0) + 1);
     const isUnclear = ({ entry_file, suites }) => !suites
       || suites.some((suite, depth) => timesReported.get(testLineName({ ...suite, entry_file, suites: suites.slice(0, depth) })) !== 1);
+    const partsOf = ({ title, suites, file, assertion }) => ({ title, suites: (suites ?? []).map((suite) => suite.title), source: file, assertion });
     const tests = entries.filter(({ result }) => result !== "suite")
-      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(entry.assertion ? { assertion: true } : {}),
-        ...(entry.title.includes(" > ") ? { title: entry.title } : {}), ...(isUnclear(entry) ? { unclear_suite: true } : {}),
+      .map((entry) => ({ name: testLineName(entry), result: entry.result, ...(parts && partsOf(entry)), ...(isUnclear(entry) ? { unclear_suite: true } : {}),
         ...(entry.entry_file ? {} : { unknown_entry: true }), ...([entry, ...(entry.suites ?? [])].every(isLocated) ? {} : { unidentified: true }) }));
     return { tests, file_failures: end.file_failures };
   } catch {

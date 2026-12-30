@@ -61,31 +61,45 @@ async function rowsOf(lane, options, unproven = null) {
   return { result, rows: Object.fromEntries(result.rows.map((row) => [path.basename(row.file, ".mjs"), row])) };
 }
 
-// A stand-in Vitest, whose report has a test without a name, one inside a suite and one whose name holds the report's own separator.
-// Both named tests fail with the failures that `REPORTED` has for the test file.
+// Stand-ins for Vitest and pytest. The report has a test without a name, one inside a suite and one whose name holds the report's own
+// separator. Both named tests fail with the failures that `REPORTED` has for the test file, and are placed where `PLACES` says.
 const ASSERTION = '<failure type="AssertionError" message="expected true to be false"/>';
 const REPORTED = {
-  junit: ASSERTION,
   bareAssert: '<failure message="assert True is False"/>',
   bareName: '<failure message="AssertionError: no: it is on"/>',
   typeError: '<failure type="TypeError" message="AssertionError: no"/>',
   bareError: '<failure message="TypeError: assert is no function"/>',
   noText: "<failure/>",
   twoErrors: `${ASSERTION}<failure type="TypeError" message="no"/>`,
+  teardown: `${ASSERTION}<error type="TypeError" message="no"/>`,
 };
-write(path.join(BIN, "vitest"), `#!/usr/bin/env node
+const PLACES = {
+  fileAttribute: 'file="<cwd>/test/fileAttribute.test.mjs" classname="Tests.Is"',
+  module: 'classname="test.test_module.TestIs"',
+  moduleInFolder: 'classname="test_moduleInFolder"',
+  otherModule: 'classname="test.test_otherModule2"',
+  otherFile: 'classname="test.otherFile.test.mjs"',
+  noPlace: "",
+};
+const SUITE = 's {"} > ';
+for (const program of ["vitest", "pytest"]) {
+  write(path.join(BIN, program), `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
-const [file, name] = args.map((arg) => /^(.*\\/)?(\\w+)\\.test\\.mjs/.exec(arg)).filter(Boolean).map(([, folder = "", base]) => [path.join(folder || ".", "../src", base + ".mjs"), base])[0];
-const on = fs.readFileSync(fs.existsSync(file) ? file : "src/" + name + ".mjs", "utf8").includes("true");
-const failure = on ? ${JSON.stringify(REPORTED)}[name] : "";
-const cases = '<testcase classname="a"/><testcase file="junit" classname="a" name="switch &gt; is off">' + failure + '</testcase><testcase classname="a" name="off | on">' + failure + "</testcase>";
-fs.writeFileSync(args.map((arg) => arg.match(/^--outputFile\\.junit=(.+)$/)?.[1]).find(Boolean), '<testsuites><testsuite name="s {&quot;} > ">' + cases + "</testsuite></testsuites>");
-process.stdout.write(on ? " Test Files  1 failed (1)\\n      Tests  2 failed | 1 passed (3)\\n" : " Test Files  1 passed (1)\\n      Tests  3 passed (3)\\n");
+const [, file, name] = args.map((arg) => /^((?:.*\\/)?(?:test_)?(\\w+)\\.(?:test\\.mjs|py))/.exec(arg)).find(Boolean);
+const on = fs.readFileSync(path.join(process.cwd().replace(/\\/test$/, ""), "src", name + ".mjs"), "utf8").includes("true");
+const failure = on ? ${JSON.stringify(REPORTED)}[name] ?? ${JSON.stringify(ASSERTION)} : "";
+const place = (${JSON.stringify(PLACES)}[name] ?? 'classname="' + file + '"').replace("<cwd>", process.cwd());
+const cases = '<testcase classname="a"/>' + ["switch &gt; is off", "off | on"].map((title) => "<testcase " + place + ' name="' + title + '">' + failure + "</testcase>").join("");
+fs.writeFileSync(args.map((arg) => arg.match(/^--(?:outputFile\\.junit|junitxml)=(.+)$/)?.[1]).find(Boolean),
+  '<testsuites><testsuite><testsuite name="${SUITE.replace('"', "&quot;")}">' + cases + "</testsuite></testsuite></testsuites>");
+process.stdout.write(${JSON.stringify(program)} === "pytest" ? (on ? "===== 2 failed, 1 passed in 0.01s =====\\n" : "===== 3 passed in 0.01s =====\\n")
+  : on ? " Test Files  1 failed (1)\\n      Tests  2 failed | 1 passed (3)\\n" : " Test Files  1 passed (1)\\n      Tests  3 passed (3)\\n");
 process.exitCode = on ? 1 : 0;
 `);
-fs.chmodSync(path.join(BIN, "vitest"), 0o755);
+  fs.chmodSync(path.join(BIN, program), 0o755);
+}
 
 const DIR = path.join(T.root, "answers");
 const survivor = (name, more = {}) => ({ id: CHANGE, kind: "boolean", file: sourceOf(name), line: 1, original: "false", replacement: "true", before: "old", after: "new",
@@ -138,7 +152,7 @@ test("P-7.3 with the switch the prompt also offers to name an existing test, and
   const byReason = "An iteration that only adds a claim with a reason for one of these changes that has none in the claims file yet";
   assert.deepEqual(onlyIn(off, on), [`${byReason} needs no commit.`]);
   assert.deepEqual(onlyIn(on, off), [
-    `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(DIR)}\`. The command is one call of the test runner from the repo root (\`cd <folder> && <command>\` is fine). It names one test file, which was there when this lane started, and nothing else beside options written as \`--option=value\`. The title is the whole title as the runner reports it, or the suites and the title joined by \` > \`. The harness runs the command without the change, with it and without it again: that test must pass, fail by an assertion and pass again. Another error is no catch, and neither is a test that this lane added. Leave the entries that the file already has.`,
+    `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(DIR)}\`. The command is one call of the test runner from the repo root (\`cd <folder> && <command>\` is fine). It names one test file, which was there when this lane started, and nothing else beside options written as \`--option=value\`. The title is the whole title as the runner reports it, or the suites and the title joined by \` > \`. The harness puts that file back as it was then, and runs the command without the change, with it and without it again: that test must pass, fail by an assertion and pass again. Another error is no catch, and neither is a test that this lane added. Leave the entries that the file already has.`,
     "The same with a named test in place of the reason:",
     JSON.stringify({ claims: [claimOn("a", { caught_by: { command: "<a command that names one test file>", test: "<the test's title>" } })] }),
     "A named test is no claim: it does not count toward this limit, and no reviewer has to confirm it.",
@@ -187,20 +201,21 @@ describe("with real runs", { concurrency: true }, () => {
       node: `fs.appendFileSync(${JSON.stringify(counter)}, on() ? "changed " : "unchanged ");\ndescribe("switch", () => { ${IS_OFF} });`,
       junit: "",
       bareAssert: "",
-      bareName: "def test_is():",
+      bareName: "",
+      fileAttribute: "",
+      module: "",
+      moduleInFolder: "",
       kept: `describe("switch", () => { ${IS_OFF.replace("is off", "record > is off (now)?")} });`,
-      helper: `describe("in a helper", () => { ${IS_OFF} });`,
-      entry: `import "./helper.test.mjs";\n${IS_OFF}`,
-    }, {
-      kept: `describe("switch", () => { ${IS_OFF.replace("is off", "record > is off (now)?")} });\ntest("is new", () => {});`,
-    }, { extra: { "elsewhere/junit.test.mjs": "" } });
+    }, { kept: 'test("is new", () => {});' }, { extra: { "test/test_module.py": "", "test/test_moduleInFolder.py": "" } });
     const inVitest = (title) => caughtBy("junit", title, "cd test && vitest run junit.test.mjs");
     const claims = [null, claimOn("node", { reason: "nobody calls it" }), claimOn("node", { caught_by: caughtBy("node", "is on") }),
       claimOn("node", { caught_by: caughtBy("node") }), claimOn("junit", { caught_by: inVitest("switch > is off") }),
       claimOn("bareAssert", { caught_by: caughtBy("bareAssert", "off | on", `vitest run ${testOf("bareAssert")}:6:1`) }),
       claimOn("bareName", { caught_by: caughtBy("bareName", "off | on", `vitest --silent ${testOf("bareName")}::off::on`) }),
       claimOn("kept", { caught_by: caughtBy("kept", "record > is off (now)?") }),
-      claimOn("helper", { caught_by: caughtBy("entry", "in a helper > is off") }), claimOn("entry", { caught_by: caughtBy("entry") })];
+      claimOn("fileAttribute", { caught_by: caughtBy("fileAttribute", `${SUITE} > switch > is off`, `vitest run ${testOf("fileAttribute")}`) }),
+      claimOn("module", { caught_by: caughtBy("module", "off | on", "pytest test/test_module.py::TestIs") }),
+      claimOn("moduleInFolder", { caught_by: caughtBy("moduleInFolder", "off | on", "cd test && pytest test_moduleInFolder.py") })];
     const { result, rows } = await rowsOf(lane, { claims });
 
     assert.equal(fs.readFileSync(counter, "utf8"), "unchanged changed unchanged ");
@@ -214,9 +229,7 @@ describe("with real runs", { concurrency: true }, () => {
     assert.deepEqual(caught_by_logs, ["named-before.log", "named-changed.log", "named-after.log"].map(besideItsRuns));
     assert.deepEqual(caught_by_logs.map((log) => /not ok|✖/.test(fs.readFileSync(log, "utf8"))), [false, true, false]);
     assert.equal(result.runs.filter(({ cmd }) => cmd === caught_by.command).length, 3);
-    for (const name of ["junit", "bareAssert", "bareName", "kept", "helper", "entry"]) assert.equal(rows[name].outcome, "caught", rows[name].reason);
-    const piped = await rowsOf({ ...lane, outDir: `${lane.outDir}-piped` }, { claims: [claimOn("junit", { caught_by: inVitest("off | on") })] });
-    assert.equal(piped.rows.junit.outcome, "caught", piped.rows.junit.reason);
+    for (const name of ["junit", "bareAssert", "bareName", "fileAttribute", "module", "moduleInFolder", "kept"]) assert.equal(rows[name].outcome, "caught", rows[name].reason);
 
     const judged = judgeMutation({ raw: result, headSha: lane.headSha, models: () => assert.fail("no claim is left to confirm") });
     assert.deepEqual([judged.claims_refused, judged.limits, mutationFailures(judged)], [null, [], []]);
@@ -265,10 +278,14 @@ describe("with real runs", { concurrency: true }, () => {
     const BY_AN_ERROR = "the test fails with the change by an error and not by an assertion";
     const ONE_FILE = "beside options written as `--option=value` the command must name one test file alone, and it names";
     const notThere = (file) => `${file} is no test file of the commit that the lane started from`;
-    const addedIn = (name) => `the lane added this test: ${testOf(name)} did not have it at the commit that the lane started from`;
+    const asFound = (file) => `with ${file} as the lane found it`;
+    const noTitleIn = (file) => `no test with this title passed without the change, ${asFound(file)}`;
+    const notNamed = (file, name) => `the report does not name ${file} as the file of this test: ${name}`;
+    const inJUnit = (name, more) => ({ body: "", title: "switch > is off", command: `vitest run ${testOf(name)}`, ...more });
+    const inSuite = `{} > ${JSON.stringify({ name: SUITE })} > `;
     const outcomes = {
       passes: { body: SAME, title: "is a function", why: "the check passes with the change" },
-      failsWithout: { body: 'test("is off", () => assert.fail());', why: "the command does not pass without the change: it exits 1" },
+      failsWithout: { body: IS_OFF.replace("false", "null"), now: IS_OFF, why: `the command does not pass without the change, ${asFound(testOf("failsWithout"))}: it exits 1` },
       failsAgain: { body: `${thirdRun("failsAgain")}\ntest("is off", () => assert.equal(on() || isThird, false));`, why: "the command does not pass again without the change: it exits 1" },
       skippedAgain: { body: `${thirdRun("skippedAgain")}\n${SAME}\ntest("is off", { skip: isThird }, () => assert.equal(on(), false));`,
         why: "the test is not reported as passed again without the change" },
@@ -278,34 +295,32 @@ describe("with real runs", { concurrency: true }, () => {
         why: "the check exits 1 with the change, but no assertion failed, a test ended in an error: the change must make an assertion fail" },
       otherFails: { body: `${IS_OFF}\n${SAME}`, title: "is a function", why: "other tests fail with the change, but no assertion of this one does" },
       noReport: { body: `if (on()) process.exit(0);\n${IS_OFF}`, command: `node ${testOf("noReport")}`, why: "with the change, it left no readable report that names its tests" },
-      noTitle: { body: IS_OFF, title: "off", why: "no test with this title passed without the change" },
-      skipped: { body: `${SAME}\ntest("is off", { skip: !on() }, () => assert.fail());`, why: "no test with this title passed without the change" },
+      noTitle: { body: IS_OFF, title: "off", why: noTitleIn(testOf("noTitle")) },
+      skipped: { body: `${SAME}\ntest("is off", { skip: !on() }, () => assert.fail());`, why: noTitleIn(testOf("skipped")) },
       runtimeError: { body: 'test("is off", () => assert.equal((on() ? undefined : { id: 1 }).id, 1));', why: BY_AN_ERROR },
       sameName: { body: 'for (const read of [on, () => on() && undefined.id]) test("is off", () => assert.equal(read(), false));', why: BY_AN_ERROR },
-      typeError: { body: "", title: "switch > is off", command: `vitest run ${testOf("typeError")}`, why: BY_AN_ERROR },
-      bareError: { body: "", title: "switch > is off", command: `vitest run ${testOf("bareError")}`, why: BY_AN_ERROR },
-      noText: { body: "", title: "switch > is off", command: `vitest run ${testOf("noText")}`, why: BY_AN_ERROR },
-      twoErrors: { body: "", title: "switch > is off", command: `vitest run ${testOf("twoErrors")}`, why: BY_AN_ERROR },
+      sameNameLoads: { body: 'for (const loads of [false, true]) test("is off", async () => { if (loads && on()) await import("./missing.mjs"); assert.equal(on(), false); });', why: BY_AN_ERROR },
+      ...Object.fromEntries(["typeError", "bareError", "noText", "twoErrors", "teardown"].map((name) => [name, inJUnit(name, { why: BY_AN_ERROR })])),
     };
     const titlesAndCommands = {
-      endOfTitle: { body: IS_OFF.replace("is off", "record > is off"), why: "no test with this title passed without the change" },
-      endOfPath: { body: `describe("outer", () => describe("inner", () => { ${IS_OFF} }));`, title: "inner > is off", why: "no test with this title passed without the change" },
-      endInVitest: { body: "", command: `vitest run ${testOf("endInVitest")}`, why: "no test with this title passed without the change" },
-      addedTest: { body: SAME, now: `${SAME}\n${IS_OFF}`, why: addedIn("addedTest") },
+      otherFile: inJUnit("otherFile", { why: notNamed(testOf("otherFile"), `${inSuite}test.otherFile.test.mjs | switch > is off`) }),
+      noPlace: inJUnit("noPlace", { why: notNamed(testOf("noPlace"), `${inSuite}switch > is off`) }),
+      otherModule: inJUnit("otherModule", { command: "pytest test/test_otherModule.py", why: notNamed("test/test_otherModule.py", `${inSuite}test.test_otherModule2 | switch > is off`) }),
+      endOfTitle: { body: IS_OFF.replace("is off", "record > is off"), why: noTitleIn(testOf("endOfTitle")) },
+      endOfPath: { body: `describe("outer", () => describe("inner", () => { ${IS_OFF} }));`, title: "inner > is off", why: noTitleIn(testOf("endOfPath")) },
+      endInVitest: inJUnit("endInVitest", { title: "is off", why: noTitleIn(testOf("endInVitest")) }),
+      addedTest: { body: SAME, now: `${SAME}\n${IS_OFF}`, why: noTitleIn(testOf("addedTest")) },
       addedSuite: { body: `describe("old", () => { ${IS_OFF} });`, now: `for (const name of ["old", "new"]) describe(name, () => { ${IS_OFF} });`,
-        title: "new > is off", why: addedIn("addedSuite") },
-      addedInHelper: { body: SAME, now: `${SAME}\n${IS_OFF}`, command: `node --test ${testOf("importer")}`, why: addedIn("addedInHelper") },
-      importer: { body: 'import "./addedInHelper.test.mjs";', title: "is on", why: "no test with this title passed without the change" },
+        title: "new > is off", why: noTitleIn(testOf("addedSuite")) },
+      helper: { body: IS_OFF, command: `node --test ${testOf("importer")}`, why: notNamed(testOf("importer"), `${testOf("helper")}:5:1 ${testOf("importer")} > is off`) },
+      importer: { body: 'import "./helper.test.mjs";', title: "is on", why: noTitleIn(testOf("importer")) },
       added: { body: "", command: `node --test ${testOf("own")}`, why: notThere(testOf("own")) },
       twoFiles: { body: IS_OFF, command: `node --test ${testOf("twoFiles")} test/own*.mjs`, why: `${ONE_FILE} 2: ${testOf("twoFiles")}, test/own*.mjs` },
       noFile: { body: IS_OFF, command: "node --test", why: `${ONE_FILE} 0: ` },
-      wildcard: { body: IS_OFF, command: "node --test test/wild*.test.mjs", why: "test/wild*.test.mjs is a wildcard, which can also run tests of another file" },
-      folder: { body: IS_OFF, command: "node --test test/", why: notThere("test/") },
+      wildcard: { body: IS_OFF, command: "node --test test/wild*.test.mjs", why: notThere("test/wild*.test.mjs") },
       noTestFile: { body: IS_OFF, command: "node --test other/plain.mjs", why: notThere("other/plain.mjs") },
       inShell: { body: IS_OFF, command: `sh -c 'node --test ${testOf("inShell")}'`,
-        why: "the command must be one call of the test runner, after at most `cd <folder> &&`: a script or a wrapper can also run tests of another file" },
-      part: { body: "", title: "switch > is off", command: "cd test && vitest run part.test.mjs", why: "the command can also run test/apart.test.mjs" },
-      partOfName: { body: "", title: "switch > is off", command: `vitest run ${testOf("partOfName")}`, why: `the command can also run ${testOf("partOfName")}x` },
+        why: "the command must be one call of the test runner, after at most `cd <folder> &&` and without an option that moves its root" },
       unnamed: { body: IS_OFF, command: "go test ./...", why: "the command has no report that names its tests" },
       blank: { body: IS_OFF, title: " ", why: "it needs the texts `command` and `test`" },
       noCommand: { body: IS_OFF, command: 7, why: "it needs the texts `command` and `test`" },
@@ -313,8 +328,8 @@ describe("with real runs", { concurrency: true }, () => {
     const cases = { ...outcomes, ...titlesAndCommands };
     const answers = Object.fromEntries(Object.entries(cases).map(([name, { title, command }]) => [name, caughtBy(name, title, command)]));
     const laneOf = (some) => makeLane(Object.fromEntries(Object.entries(some).map(([name, { body }]) => [name, body])),
-      { own: "", apart: "", ...Object.fromEntries(Object.entries(some).filter(([, { now }]) => now).map(([name, { now }]) => [name, now])) },
-      { extra: { "other/plain.mjs": "", [`${testOf("partOfName")}x`]: "" } });
+      { own: "", ...Object.fromEntries(Object.entries(some).filter(([, { now }]) => now).map(([name, { now }]) => [name, now])) },
+      { extra: { "other/plain.mjs": "", "test/test_otherModule.py": "" } });
     const claims = [...Object.entries(answers).map(([name, caught_by]) => claimOn(name, { caught_by, reason: "not read beside a named test" })),
       claimOn("passes", { reason: "nobody calls it" })];
     const lane = laneOf(outcomes);
@@ -327,13 +342,15 @@ describe("with real runs", { concurrency: true }, () => {
     }
     assert.deepEqual([rows.failsAgain, rows.passes, rows.failsWithout, rows.added].map(({ caught_by_logs }) => caught_by_logs.length), [3, 2, 1, 0]);
 
-    const direct = (operands, folder = ".", byPart = false) => ({ folder, operands, byPart });
+    const direct = (operands, folder = ".") => ({ folder, operands });
     const commands = {
       "node --test --test-reporter=tap a.test.mjs": direct(["a.test.mjs"]),
-      "cd web && npx --yes vitest run a.test.ts": direct(["a.test.ts"], "web", true),
-      "vitest a.test.ts run": direct(["a.test.ts", "run"], ".", true),
-      "vitest run --root=web a.test.ts": direct(["--root=web", "a.test.ts"], ".", true),
-      "encore test a.test.ts": direct(["a.test.ts"], ".", true),
+      "cd web && npx --yes vitest run a.test.ts": direct(["a.test.ts"], "web"),
+      "vitest a.test.ts run": direct(["a.test.ts", "run"]),
+      "vitest run --dir=web a.test.ts": direct(["a.test.ts"]),
+      "vitest run --root=web a.test.ts": null,
+      "vitest run -r web a.test.ts": null,
+      "encore test a.test.ts": direct(["a.test.ts"]),
       "php artisan test tests/ATest.php": direct(["tests/ATest.php"]),
       "pytest run test_a.py": direct(["run", "test_a.py"]),
       "pnpm -C web vitest run a.test.ts": null,

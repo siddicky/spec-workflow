@@ -380,10 +380,10 @@ export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv,
   const realDir = path.join(fs.realpathSync(path.dirname(cwd)), path.basename(cwd));
   const fromRoot = (tests) => tests?.map(({ name, ...test }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${cwd}/`, ""), ...test }));
   if (runner.kind === "node") {
-    const parsed = readTestLines(lines);
+    const parsed = readTestLines(lines, { parts: true });
     return { ...run, tests: fromRoot(parsed?.tests), fileFailures: parsed?.file_failures ?? 0 };
   }
-  return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)))) : null, fileFailures: 0 };
+  return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)), { parts: true })) : null, fileFailures: 0 };
 }
 
 /** Why a run of `runWithReport` is no pass of `check` in which a test ran, or null. */

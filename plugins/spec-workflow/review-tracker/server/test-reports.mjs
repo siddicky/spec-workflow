@@ -152,13 +152,12 @@ export function twinRunner(cmd) {
 }
 
 const PACKAGE_RUNNER_WORD = /^(?:exec|run|dlx|-y|--yes|--no|--no-install|--bun|-s|--silent)$/;
-const MOVES_TEST_ROOT = /^(?:--root|--dir|-r)(?:=|$)/;
+const MOVES_TEST_ROOT = /^(?:--root|-r)(?:=|$)/;
 
 /**
- * What a command names to its test runner when it is one call of the runner itself, after at most one `cd <folder> &&`; null for
- * every other command, since a script or a wrapper can run more than it names. `operands`: the words that are no option, and the
- * options that move the folder in which the runner looks for tests. `byPart`: the runner also takes other files whose path holds the operand.
- * @returns {{folder: string, operands: string[], byPart: boolean} | null}
+ * What a command names to its test runner when it is one call of the runner itself, after at most one `cd <folder> &&`: the folder that
+ * the runner's report counts paths from, and the words that are no option. Null for every other command, and for one that moves that folder.
+ * @returns {{folder: string, operands: string[]} | null}
  */
 export function namedToRunner(cmd) {
   const shell = parseShell(cmd);
@@ -167,22 +166,22 @@ export function namedToRunner(cmd) {
   if (!command || !words.slice(1, words.length - command.length).every((word) => PACKAGE_RUNNER_WORD.test(word))) return null;
   const [program, first] = command.map((word) => path.basename(word));
   if (!junitFlags(command) && !/^node(?:js)?$/.test(program)) return null;
+  if (command.some((word) => MOVES_TEST_ROOT.test(word))) return null;
   const subcommands = { vitest: first === "run" ? 1 : 0, encore: 1, php: 2 }[program] ?? 0;
   const { type, x } = shell.tree.stmts[0].cmd;
-  return {
-    folder: type === "BinaryCmd" ? argWords(x.cmd)[1] : ".",
-    operands: command.slice(1 + subcommands).filter((word) => !word.startsWith("-") || MOVES_TEST_ROOT.test(word)),
-    byPart: program === "vitest" || program === "encore",
-  };
+  return { folder: type === "BinaryCmd" ? argWords(x.cmd)[1] : ".", operands: command.slice(1 + subcommands).filter((word) => !word.startsWith("-")) };
 }
 
 const hasName = (testcase) => Boolean(testcase.getAttribute("name")?.trim());
 
-function failedByAssertion(failure) {
+function isAssertionFailure(failure) {
   const type = failure.getAttribute("type");
   const message = failure.getAttribute("message") ?? "";
   return type ? isAssertion(type) : isAssertion(message.split(":")[0]) || /^assert\s/.test(message);
 }
+
+const hasOnlyAssertionFailures = (testcase) => Array.from(testcase.childNodes)
+  .every((child) => child.nodeName !== "error" && (child.nodeName !== "failure" || isAssertionFailure(child)));
 
 function testcaseResult(testcase) {
   const children = Array.from(testcase.childNodes);
@@ -191,7 +190,7 @@ function testcaseResult(testcase) {
   const failures = children.filter(({ nodeName }) => nodeName === "failure");
   if (!failures.length) return { result: has("error") ? "error" : "passed" };
   const didNotLoad = failures.some((failure) => isLoadFailure({ type: failure.getAttribute("type") ?? "", message: failure.getAttribute("message") ?? "", text: failure.textContent }));
-  if (!didNotLoad) return { result: "failed", ...(failures.every(failedByAssertion) ? { assertion: true } : {}) };
+  if (!didNotLoad) return { result: "failed" };
   // Vitest reports a test file that did not load as a testcase named like the file
   const isTestFile = hasName(testcase) && testcase.getAttribute("name") === testcase.getAttribute("classname");
   return isTestFile ? { result: "failed", file_failure: true } : { result: "error" };
@@ -279,10 +278,12 @@ function testcaseName(testcase) {
  * around the testcase stands more than once in the report, so the name does not say which one the test is in.
  * A root `testsuite` without name, file and package is left out of `name`: every test of the report is inside it.
  * `error`: the testcase has an `error`, or its `failure` is code that did not load. `file_failure`: the entry is no test but
- * a test file that did not load. `unidentified`: the testcase has no name. `assertion`: the test failed by assertions alone.
- * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unclear_suite?: true, unidentified?: true, assertion?: true}[] | null}
+ * a test file that did not load. `unidentified`: the testcase has no name. With `parts` each test also has `title`, `suites` (the names
+ * of those around it), `source` (its file, or else its class name, which is the file for Vitest and the module for pytest) and
+ * `assertion` (nothing but assertions failed in it).
+ * @returns {{name: string, result: "passed" | "failed" | "skipped" | "error", file_failure?: true, unclear_suite?: true, unidentified?: true, title?: string, suites?: string[], source?: string, assertion?: boolean}[] | null}
  */
-export function readJUnit(xml) {
+export function readJUnit(xml, { parts } = {}) {
   const text = String(xml ?? "").replace(/^\uFEFF/, "");
   let document;
   try {
@@ -299,12 +300,19 @@ export function readJUnit(xml) {
     const suitePath = pathOfSuites([...suitesAround(suite), suite]);
     timesReported.set(suitePath, (timesReported.get(suitePath) ?? 0) + 1);
   }
+  const partsOf = (testcase, suites) => ({
+    title: testcase.getAttribute("name"),
+    suites: suites.map((suite) => suite.getAttribute("name")).filter(Boolean),
+    source: testcase.getAttribute("file") || testcase.getAttribute("classname") || "",
+    assertion: hasOnlyAssertionFailures(testcase),
+  });
   return testcases.map((testcase) => {
     const suites = suitesAround(testcase);
     const isUnclear = suites.some((_, depth) => timesReported.get(pathOfSuites(suites.slice(0, depth + 1))) !== 1);
     return {
       name: pathOfSuites(suites.filter((suite) => !isRootWithoutAttributes(suite))) + testcaseName(testcase),
       ...testcaseResult(testcase),
+      ...(parts && partsOf(testcase, suites)),
       ...(isUnclear ? { unclear_suite: true } : {}),
       ...(hasName(testcase) ? {} : { unidentified: true }),
     };
