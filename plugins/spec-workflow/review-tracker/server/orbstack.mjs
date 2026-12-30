@@ -967,15 +967,18 @@ export async function resolveComposeModel({ root, file, projectDir, project, lis
 const sourceFiles = (info, test) => ({ source: info?.source?.digest ?? null, ...(test ? { test } : {}) });
 const stageOf = (info) => /^(base|lane|merge):/.exec(info?.target ?? "")?.[1] ?? null;
 
+// Whether the runs of a deployment are recorded: its build's switch, or for a deployment that names none, whether its target is a stage.
+const recordsRuns = (info) => Boolean(info?.test_lifecycle ?? stageOf(info));
+
 // What a receipt says about its run, for the build's report only: the time of the command that served it (null: nothing ran), the stage
 // its target stands for, the files it ran on (`test`: the stored test laid over the source), and the processes it lists.
-const runFacts = (info, executions, { duration_ms, started_at } = {}, test) => ({
+const runFacts = (info, executions, { duration_ms, started_at } = {}, test) => (recordsRuns(info) ? {
   duration_ms: duration_ms ?? null,
   ...(started_at ? { started_at } : {}),
   stage: stageOf(info),
   files: sourceFiles(info, test),
   executions,
-});
+} : {});
 
 // The time of the processes that served the steps of a claim: the steps that one process served carry its name.
 function timeOfSteps(results) {
@@ -1221,7 +1224,8 @@ export function deploymentStore(stateDir) {
   // approved: {compose, services, environment_sha256}, the approved recipe of the run's repos. It is the only source: a
   // Compose file in the snapshot is not read and the call may not carry its own recipe or file.
   // changed_files: {alias: [path]}, each repo's paths changed from the run's base to the target's head (absent: none).
-  const start = async (run, target, { compose_file, recipe, approved, changed_files = {}, overlay = [] } = {}) => {
+  // test_lifecycle: the build's switch; false keeps every record of a run out of the deployment's receipts.
+  const start = async (run, target, { compose_file, recipe, approved, changed_files = {}, overlay = [], test_lifecycle } = {}) => {
     if (overlay.length && (!approved || target.repos.length !== 1)) throw new Error("oracle overlays require an approved single-repo deployment");
     for (const entry of overlay) {
       const { path: rel, bytes } = entry ?? {};
@@ -1244,7 +1248,7 @@ export function deploymentStore(stateDir) {
     const root = path.join(dir, "source");
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     const info = { deployment_id: id, owner_pid: process.pid, project: "specwf-" + id, target: target.key, status: "preparing", created_at: new Date().toISOString(),
-      ...(approved ? { environment_sha256: approved.environment_sha256 } : {}) };
+      ...(approved ? { environment_sha256: approved.environment_sha256 } : {}), ...(test_lifecycle !== undefined ? { test_lifecycle } : {}) };
     save(dir, info);
     if (Array.isArray(target.ephemeral_worktrees) && target.ephemeral_worktrees.length) {
       write(path.join(dir, "worktrees.json"), target.ephemeral_worktrees);
@@ -1475,16 +1479,15 @@ export function deploymentStore(stateDir) {
       return { files: sourceFiles(info, test), environment_fingerprint: containerEnvironment({ ...info, images, changed_files_sha256 }) };
     } catch { return { files: null, environment_fingerprint: null }; }
   };
-  // Runs a process in a service's container -> { output } or { error }, and `execution`: the entry of the receipts it serves, whose
-  // environment is read right before the process starts, for a deployment whose runs the build's report counts.
+  // Runs a process in a service's container -> { output } or { error }, its `duration_ms`, and for a deployment whose runs are recorded
+  // `execution`: the entry of the receipts it serves, whose environment is read right before the process starts.
   const launch = async (dir, info, service, argv, seconds, { cmd = argv, test } = {}) => {
-    const stage = stageOf(info);
-    const facts = stage && await launchFacts(dir, service, test);
-    const execution = { run: crypto.randomUUID(), stage, service, cmd, ...facts, started_at: new Date().toISOString() };
+    const entry = recordsRuns(info) && { run: crypto.randomUUID(), stage: stageOf(info), service, cmd, ...await launchFacts(dir, service, test), started_at: new Date().toISOString() };
     const started = performance.now();
     const ended = {};
     try { ended.output = await containerExec(dir, info, service, argv, seconds); } catch (error) { ended.error = error; }
-    return { ...ended, execution: { ...execution, duration_ms: Math.round(performance.now() - started) } };
+    const duration_ms = Math.round(performance.now() - started);
+    return { ...ended, duration_ms, ...(entry && { execution: { ...entry, duration_ms } }) };
   };
   const execute = async (dir, info, { output, error = null }, { lifecycle = true } = {}) => {
     const delta = await import("../bin/check-delta.mjs");
@@ -1612,15 +1615,16 @@ export function deploymentStore(stateDir) {
   };
   const makeContainerExecRunner = (dir, info, service, unlisted) => async (argv, timeoutSec) => {
     const cmd = argv.map((arg) => arg.replace(/(\/tmp\/sr-(?:vt|php|pw)-)[0-9a-f]{12}/g, "$1id"));
-    const { output, error, execution } = await launch(dir, info, service, argv, timeoutSec, { cmd });
-    if (argv.at(-1) !== buildClaimProbeArgv().at(-1)) unlisted.push(execution);
+    const { output, error, duration_ms, execution } = await launch(dir, info, service, argv, timeoutSec, { cmd });
+    if (execution && argv.at(-1) !== buildClaimProbeArgv().at(-1)) unlisted.push(execution);
     const { stdout, stderr, code, killed } = output ?? error;
     return {
       stdout: stdout ?? "",
       stderr: stderr ?? "",
       exitCode: output ? 0 : Number.isInteger(code) ? code : null,
       killed: !output && (!!killed || !Number.isInteger(code)),
-      durationMs: execution.duration_ms,
+      durationMs: duration_ms,
+      executionId: execution?.run,
     };
   };
   // Pre-execute all distinct decomposable test files for one service on a ready deployment, batching
@@ -1692,6 +1696,7 @@ export function deploymentStore(stateDir) {
       if (!needsVerbatim) {
         const fileProofs = [];
         const reusedFiles = {};
+        const processOf = (res) => (recordsRuns(info) ? res?.evidenceId : res?.batchExecutionId);
         let firstFailure = null;
         let allReused = true;
         for (const step of decomposed.steps) {
@@ -1709,7 +1714,7 @@ export function deploymentStore(stateDir) {
               ...selectorFields,
               runner: step.kind,
               outcome: "blocked",
-              ...(res ? { batch_execution_id: res.evidenceId } : {}),
+              ...(processOf(res) ? { batch_execution_id: processOf(res) } : {}),
               ...(res?.reason ? { reason: res.reason } : {}),
             });
             continue;
@@ -1725,7 +1730,7 @@ export function deploymentStore(stateDir) {
             ...selectorFields,
             runner: step.kind,
             outcome: "verified",
-            batch_execution_id: res.evidenceId,
+            ...(processOf(res) ? { batch_execution_id: processOf(res) } : {}),
             ...(res.passedCount !== undefined ? { passed_tests: res.passedCount, total_tests: res.totalCount } : {}),
             ...(res.durationMs !== undefined && res.durationMs !== null ? { duration_ms: res.durationMs } : {}),
             ...(res.wallMs !== undefined && res.wallMs !== null ? { wall_ms: res.wallMs } : {}),

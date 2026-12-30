@@ -35,7 +35,7 @@ import {
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
-import { launchIdentity, recordOf, recordedRow } from "../server/check-identity.mjs";
+import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
 const DEFAULT_CHECK_CONCURRENCY = 4;
@@ -517,7 +517,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     await trackingSetupOutput(setupWorktrees, () => { for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []); }, async () => {
       for (const entry of manifest.setup) {
         const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
-        results.push({ ...entry, ...r });
+        results.push({ ...entry, ...setupRow(r, manifest.testLifecycle) });
         if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
       }
     });
@@ -711,7 +711,7 @@ async function waveMerge(flags, outDir, partial) {
     await trackingSetupOutput(manifest.setup.length ? [wt] : [], () => placeSecretFiles(repo, wt, manifest.secretFiles), async () => {
       for (const entry of manifest.setup) {
         const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
-        results.push({ ...entry, ...r });
+        results.push({ ...entry, ...setupRow(r, manifest.testLifecycle) });
         if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
       }
     });

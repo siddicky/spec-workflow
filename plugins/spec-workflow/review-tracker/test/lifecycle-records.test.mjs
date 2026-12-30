@@ -29,9 +29,9 @@ installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } 
 const BY_DEFAULT = { test_lifecycle: undefined };
 let builds = 0;
 
-async function startBuild({ plan, claims, files, params = BY_DEFAULT, tasks = ["T-1"] }) {
+async function startBuild({ plan, claims, files, params = BY_DEFAULT, tasks = ["T-1"], setup_cmds = ["true"] }) {
   const name = `records-${++builds}`;
-  const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files });
+  const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files, recipeOverrides: { setup_cmds } });
   const planFile = path.join(T.root, `${name}.plan.md`);
   write(planFile, plan);
   const run = await createNewRulesBuild(tools, T.root, { name, repo, plan: planFile, runtime: runtimeFor(claims), params });
@@ -59,6 +59,7 @@ for (const [file, text] of ${JSON.stringify([...Object.entries(files), ...twinFi
   return { lane, executor, answer, stored, result: read(path.join(lane.out_dir, "result.json")) };
 }
 
+const recordFieldsOf = (receipt) => ["duration_ms", "started_at", "stage", "files", "executions"].filter((field) => field in receipt);
 const RERUN = { without: "web", exit: 0, timed_out: false, gone: true, run: "rerun-1", stage: "merge", cmd: VERIFY, started_at: "2026-12-29T00:00:00.000Z", duration_ms: 7, files: { tree: "t", loose: "l" }, environment_fingerprint: "e" };
 
 const commitAll = (repo, files) => {
@@ -116,17 +117,18 @@ async function mergeWorkspace(name, testLifecycle) {
     return { alias, repo, base, worktree: path.join(root, "ws", alias), branch: "integration", lanes: [{ id: `L-${alias}`, branch: "lane" }] };
   });
   const verification = ["SR_REPO=a test ! -e new.txt", "test -d a"].map((cmd) => ({ cmd }));
-  write(path.join(root, "manifest.json"), { wave: 1, lanes: [], repos, baseline: true, checks: { verification }, ...(testLifecycle && { test_lifecycle: true }) });
+  write(path.join(root, "manifest.json"), { wave: 1, lanes: [], repos, setup: [{ cmd: "true" }], baseline: true, checks: { verification }, ...(testLifecycle && { test_lifecycle: true }) });
   await new Promise((resolve, reject) => spawn(process.execPath, [path.join(TRACKER_ROOT, "bin", "wave-merge.mjs"), "--manifest", path.join(root, "manifest.json"),
     "--out-dir", path.join(root, "out"), "--path-env", process.env.PATH, "--workspace-root", path.join(root, "ws")], { stdio: "ignore" }).on("error", reject).on("exit", resolve));
   return { repos, result: read(path.join(root, "out", "result.json")) };
 }
 
-const adults = await startBuild({ plan: ADULT_PLAN, claims: CLAIMS, files: { "src/adult.mjs": "export const adult = () => null;\n" } });
+const adults = await startBuild({ setup_cmds: [], plan: ADULT_PLAN, claims: CLAIMS, files: { "src/adult.mjs": "export const adult = () => null;\n" } });
 const testCase = (name) => `test("${name}", () => {\n  check("${name}");\n});\n`;
 const [grows, shrinks] = ["grows", "shrinks"].map((name) => (language) => `test/${name}.test.${language}`);
 const LANGUAGES = ["mjs", "lua"];
 const languageFiles = Object.fromEntries(LANGUAGES.flatMap((language) => [[grows(language), testCase("a")], [shrinks(language), testCase("b") + testCase("c")]]));
+let besideTheTry;
 let offBuild;
 let otherTries;
 const tryOtherBuilds = async () => {
@@ -137,6 +139,26 @@ const tryOtherBuilds = async () => {
   });
   offBuild = await startBuild({ plan: planText({ steps: 1 }), claims: claimsOf({ steps: 1 }), files: {}, params: { test_lifecycle: false, health_audit: "flagged" } });
   otherTries = await Promise.allSettled([recordTry(offBuild, { "src/f1.txt": "1\n" }), ...languageTries]);
+};
+
+const flagRuns = async () => {
+  const repo = makeRepo(T.root, "flag", { recipe: "none" });
+  const base = git(repo, "rev-parse", "HEAD");
+  const headSha = commitAll(repo, {
+    "src/flag.mjs": "export const flag = () => true;\nexport const other = () => true;\n",
+    "test/flag.test.mjs": 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { flag } from "../src/flag.mjs";\ntest("flag", () => assert.equal(flag(), true));\n',
+    "test/red.test.mjs": 'import test from "node:test";\ntest("red", () => { throw new Error("red"); });\n',
+    "test/slow.test.mjs": 'import test from "node:test";\ntest("slow", { timeout: 5 }, () => new Promise((resolve) => setTimeout(resolve, 200)));\n',
+  });
+  const checkOf = (name) => [{ ac: "AC-1", cmd: `node --test test/${name}.test.mjs`, check_kind: "behavioral_test" }];
+  const options = { repo, worktree: repo, base, headSha, pathEnv: process.env.PATH, outDir: path.join(T.root, "flag-out"), checkTimeoutSec: 60, setupTimeoutSec: 60 };
+  const twins = { ...options, checks: checkOf("flag"), dir: path.join(T.root, "no-twins"), twins: [{ pin: "P-1", ac: "AC-1", cmd: checkOf("flag")[0].cmd, files: ["src/flag.mjs"] }] };
+  const [[bare], [listed]] = [await runTwins(twins), await runTwins({ ...twins, testLifecycle: true })];
+  const conflict = await runMutations({ ...options, checks: checkOf("flag"), conflict: true, testLifecycle: true });
+  const runSlow = (kind, more) => runWithReport(checkOf("slow")[0], { cwd: repo, logs: T.root, kind, pathEnv: process.env.PATH, timeoutSec: 60, ...more });
+  const [red, ...slow] = await Promise.all([runMutations({ ...options, checks: checkOf("red"), testLifecycle: true }), runSlow("slow"), runSlow("slow-fails", { timeoutsFail: true })]);
+  const unrecorded = await runMutations({ ...options, checks: checkOf("flag") });
+  return { checkOf, options, bare, listed, conflict, red, slow, unrecorded };
 };
 
 const groupRuns = Promise.all([["exit 3", 20], ["kill -TERM $$", 20], ["exec sleep 20", 0.1]].map(async ([script, timeoutSec], i) => {
@@ -152,7 +174,7 @@ import assert from "node:assert/strict";
 import { adult } from "../src/adult.mjs";
 test("adults", () => assert.deepEqual([17, 18, 19].map(adult), [false, true, true]));
 `,
-}, { twins: { "P-1.1": fromAge(19), "P-1.2": fromAge(17), "P-1.3": fromAge(19) }, meanwhile: tryOtherBuilds });
+}, { twins: { "P-1.1": fromAge(19), "P-1.2": fromAge(17), "P-1.3": fromAge(19) }, meanwhile: async () => { besideTheTry = await Promise.allSettled([tryOtherBuilds(), flagRuns()]); } });
 const stateOfTry = read(adults.state_file);
 const review = await D.call("assign_lane_attest", { run_id: adults.run_id, lane_id: adultsTry.lane.lane_id });
 write(review.output_file, [...PINS.map((pin) => `TWIN ${pin}: OK — the edit gives the wrong answer`), "ATTEST T-1: FIXED — read the diff and ran it", ""].join("\n"));
@@ -170,11 +192,11 @@ const mergeTook = performance.now() - mergeStarted;
 
 const ORACLE = { path: "tests/test_bug.py", sha256: "0".repeat(64) };
 /** A deployment of run `run` whose `docker` is a short script: it knows one claim, the timed Vitest files a to d, the pin P-1.1 of a claim wrapper, one PHP and one pytest run. */
-function containerStore(run, target = "lane:L-1") {
+function containerStore(run, target = "lane:L-1", settings = {}) {
   const deployment_id = "a".repeat(32);
   const dir = path.join(T.stateDir, "orbstack", run, deployment_id);
   write(path.join(dir, "deployment.json"), { deployment_id, project: "specwf-test", status: "ready", target, source: { digest: "source-1" },
-    recipe_digest: "recipe-1", environment_sha256: "e".repeat(64), overlay: { [ORACLE.path]: ORACLE.sha256 } });
+    recipe_digest: "recipe-1", environment_sha256: "e".repeat(64), overlay: { [ORACLE.path]: ORACLE.sha256 }, ...settings });
   const list = path.join(dir, "changed-files.txt");
   write(list, "a.txt\n");
   write(path.join(dir, "compose.json"), { services: { web: { image: "web", volumes: [{ type: "bind", source: list, target: "/spec-ralph/changed-files.txt" }] } } });
@@ -269,6 +291,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
   assert.equal(new Set(result.twins.map(({ runs }) => runs[0].run)).size, 1, "the twins of one check share its control run");
   assert.deepEqual(merge.verification[0].attribution.reruns, [RERUN]);
 
+  assert.ok(Number.isInteger(otherTries[1].value.result.setup[0].duration_ms));
   const { runs } = adultsTry.stored;
   assert.deepEqual([...new Set(runs.map(({ stage }) => stage))], ["base", "lane", "twin", "mutation"]);
   for (const run of runs) assert.ok(run.cmd && run.environment && run.started_at, JSON.stringify(run));
@@ -309,6 +332,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
     assert.deepEqual([withoutA, withoutB], [on.result.baseline[0].environment_fingerprint, inA.environment_fingerprint]);
     assert.match(inRoot.environment_fingerprint, /^[0-9a-f]{64}$/);
     assert.notEqual(withoutA, withoutB, "a changes its package.json");
+    assert.deepEqual([on, off].map((merge) => Number.isInteger(merge.result.setup[0].duration_ms)), [true, false]);
     for (const row of [...off.result.baseline, ...off.result.verification]) assert.deepEqual([row.run, row.stage, row.files, row.duration_ms], [undefined, undefined, undefined, undefined]);
     for (const rerun of off.result.verification[0].attribution.reruns) assert.deepEqual(Object.keys(rerun), ["without", "exit", "timed_out", "log", "gone"]);
   });
@@ -328,8 +352,9 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       const unobserved = await within({ TMPDIR: path.join(T.root, "no-such-folder") }, () => check({ argv, lifecycle: true }));
       assert.deepEqual([unobserved.outcome, Number.isInteger(unobserved.duration_ms), typeof unobserved.started_at], ["blocked", true, "string"], "the command ended before its log failed");
 
-      const [ofReview] = (await containerStore("i-00000000-0000-0000-0000-000000000002", "run:1").check({ argv })).executions;
-      assert.deepEqual([ofReview.cmd, ofReview.stage, "environment_fingerprint" in ofReview], [argv, null, false], "no report counts it");
+      const ofReview = (settings) => containerStore("i-00000000-0000-0000-0000-000000000002", "run:1", settings).check({ argv });
+      const [noBuild, onBuild] = [await ofReview(), await ofReview({ test_lifecycle: true })];
+      assert.deepEqual([recordFieldsOf(noBuild), onBuild.stage, onBuild.executions.length], [[], null, 1]);
 
       const batch = new Map();
       const first = await check({ argv }, batch);
@@ -372,6 +397,13 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.deepEqual(listedBy(asWritten), [[phpRun, phpReceipt.duration_ms], [wrapped.argv, asWritten.duration_ms]]);
       assert.deepEqual(phpReceipt.executions, [], "a process is listed once, by the first receipt after it");
 
+      const bash = "cd /app;t(){ rm -f /tmp/r.json;CI=true encore test $1 --reporter=json --outputFile=/tmp/r.json>/tmp/l 2>&1;node -e 'r=require(process.argv[1]);process.exit(r.numTotalTests>0&&r.numTotalTests==r.numPassedTests?0:1)' /tmp/r.json;};bash a.sh >/tmp/b 2>&1&&echo ok";
+      assert.equal((await check({ argv: ["sh", "-c", bash] }, new Map())).file_proofs[0].runner, "bash-script");
+      const inBatches = receiptsOf(T.stateDir, runId);
+      const listed = new Set(inBatches.flatMap(({ executions }) => executions.map(({ run }) => run)));
+      const unlistedProofs = inBatches.flatMap(({ file_proofs = [] }) => file_proofs).filter(({ batch_execution_id }) => !listed.has(batch_execution_id));
+      assert.deepEqual(unlistedProofs, [], "a file proof names its process as the receipts list it");
+
       const oracle = path.join(box.bin, "oracle");
       const unread = await repro();
       assert.deepEqual([unread.outcome, unread.duration_ms, unread.executions, unread.repro.executed], ["blocked", null, [], 0]);
@@ -380,6 +412,14 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.deepEqual([passed.outcome, passed.stage, passed.files, passed.repro.executed], ["verified", "lane", { source: "source-1", test: ORACLE.sha256 }, 1]);
       const [ranTest] = passed.executions;
       assert.deepEqual([ranTest.cmd, ranTest.files, ranTest.duration_ms], ["pytest tests/test_bug.py", passed.files, passed.duration_ms]);
+      write(digest, [...KNOWN_PLAYWRIGHT_CLAIM_SHA256][0]);
+      const off = containerStore("i-00000000-0000-0000-0000-000000000003", "lane:L-1", { test_lifecycle: false });
+      const unrecorded = [await off.check({ argv }), await off.check({ runner: "vitest", files: ["a.test.ts", "x.test.ts"] }, new Map()), await off.check(wrapped, new Map()), await off.repro()];
+      assert.deepEqual(unrecorded.map((receipt) => [receipt.outcome, recordFieldsOf(receipt)]), [["verified", []], ["blocked", []], ["verified", []], ["verified", []]]);
+      const [, { file_proofs: [ofVitest, ofMissing] }, { file_proofs: [ofPin] }] = unrecorded;
+      assert.deepEqual([ofVitest, ofMissing].map((proof) => "batch_execution_id" in proof), [false, false]);
+      assert.ok(Number.isInteger(ofVitest.wall_ms) && /^PW-[0-9a-f]{16}$/.test(ofPin.batch_execution_id));
+
       const environments = [alone, unlogged, byRunner, passed].map(({ executions }) => executions[0].environment_fingerprint);
       assert.match(environments[0], /^[0-9a-f]{64}$/);
       assert.deepEqual(environments, Array(4).fill(environments[0]));
@@ -515,8 +555,11 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
     assert.deepEqual(settingsOf(offBuild), { test_lifecycle: false, health_audit: "flagged" });
     const { stored: tried, result } = otherTries[0].value;
     const state = read(offBuild.state_file);
-    assert.ok(receiptsOf(T.stateDir, offBuild.run_id).length > 0);
-    assert.deepEqual([tried.runs, tried.test_change, state.container_runs], [undefined, undefined, undefined]);
+    const receipts = receiptsOf(T.stateDir, offBuild.run_id);
+    assert.ok(receipts.length > 0);
+    assert.deepEqual(receipts.flatMap(recordFieldsOf), []);
+    assert.deepEqual([tried.runs, tried.test_change, result.test_change, state.container_runs], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual(result.setup.map((row) => ["cmd" in row, "duration_ms" in row]), [[true, false]]);
     const rows = [...result.base_checks, ...result.checks, ...state.lanes[0].base_checks];
     assert.equal(rows.length, 3);
     for (const row of rows) assert.deepEqual([row.run, row.stage, row.files, row.duration_ms], [undefined, undefined, undefined, undefined]);
@@ -530,35 +573,29 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
   });
 
   await t.test("twins and small changes list their runs only when they are asked to", async (t) => {
-    const repo = makeRepo(T.root, "flag", { recipe: "none" });
-    const base = git(repo, "rev-parse", "HEAD");
-    const headSha = commitAll(repo, {
-      "src/flag.mjs": "export const flag = () => true;\n",
-      "test/flag.test.mjs": 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { flag } from "../src/flag.mjs";\ntest("flag", () => assert.equal(flag(), true));\n',
-      "test/red.test.mjs": 'import test from "node:test";\ntest("red", () => { throw new Error("red"); });\n',
-      "test/slow.test.mjs": 'import test from "node:test";\ntest("slow", { timeout: 5 }, () => new Promise((resolve) => setTimeout(resolve, 200)));\n',
-    });
-    const checkOf = (name) => [{ ac: "AC-1", cmd: `node --test test/${name}.test.mjs`, check_kind: "behavioral_test" }];
-    const options = { repo, worktree: repo, base, headSha, pathEnv: process.env.PATH, outDir: path.join(T.root, "flag-out"), checkTimeoutSec: 60, setupTimeoutSec: 60 };
-    const twins = { ...options, checks: checkOf("flag"), dir: path.join(T.root, "no-twins"), twins: [{ pin: "P-1", ac: "AC-1", cmd: checkOf("flag")[0].cmd, files: ["src/flag.mjs"] }] };
-    const [[bare], [listed]] = [await runTwins(twins), await runTwins({ ...twins, testLifecycle: true })];
+    const [, { value: { checkOf, options, bare, listed, conflict, red, slow, unrecorded } }] = besideTheTry;
     assert.deepEqual(["runs" in bare, listed.runs], [false, []]);
-
-    const conflict = await runMutations({ ...options, checks: checkOf("flag"), conflict: true, testLifecycle: true });
     assert.deepEqual([conflict.ran, Object.keys(conflict)], [false, ["ran", "why"]]);
-    const runSlow = (kind, more) => runWithReport(checkOf("slow")[0], { cwd: repo, logs: T.root, kind, pathEnv: process.env.PATH, timeoutSec: 60, ...more });
-    const [red, ...slow] = await Promise.all([runMutations({ ...options, checks: checkOf("red"), testLifecycle: true }), runSlow("slow"), runSlow("slow-fails", { timeoutsFail: true })]);
     assert.deepEqual([red.ran, red.runs.map(({ cmd, stage }) => [cmd, stage])], [false, [["node --test test/red.test.mjs", "mutation"]]]);
     assert.deepEqual(slow.map(({ exit, tests }) => [exit, tests.map(({ result }) => result)]), [[1, ["error"]], [1, ["failed"]]], "a time limit of the test itself is a failure only when asked for");
 
-    let seconds = 1_000_000;
-    t.mock.method(performance, "now", () => ++seconds * 1000);
-    const { ran, rows, checks: [control], ...rest } = await runMutations({ ...options, checks: checkOf("flag") });
-    assert.deepEqual([ran, rows.map(({ outcome }) => outcome), "runs" in rest], [true, ["caught"], false]);
-    assert.ok(Number.isInteger(control.took_sec) && control.took_sec > 0 && control.took_sec < 60, `${control.took_sec} s`);
-    for (const row of [control, ...rows[0].runs]) assert.deepEqual([row.run, row.stage, row.duration_ms], [undefined, undefined, undefined]);
+    const { now } = performance;
+    const { toISOString } = Date.prototype;
+    let identityMs = 0;
+    t.mock.method(performance, "now", () => now.call(performance) + identityMs);
+    t.mock.method(Date.prototype, "toISOString", function () {
+      identityMs += 11 * 60_000;
+      return toISOString.call(this);
+    });
+    const verdictOf = ({ ran, rows, checks: [{ limit_sec }], not_run, not_run_reason }) => ({ ran, outcomes: rows.map(({ outcome }) => outcome).sort(), limit_sec, not_run, not_run_reason });
+    assert.deepEqual(verdictOf(unrecorded), { ran: true, outcomes: ["caught", "survived"], limit_sec: 20, not_run: 0, not_run_reason: null });
+    assert.equal("runs" in unrecorded, false);
+    for (const row of [unrecorded.checks[0], ...unrecorded.rows[0].runs]) assert.deepEqual([row.run, row.stage, row.duration_ms], [undefined, undefined, undefined]);
     const recorded = await runMutations({ ...options, checks: checkOf("flag"), testLifecycle: true });
-    assert.equal(recorded.checks[0].took_sec, control.took_sec, "reading what a run starts with is no part of the check's time");
+    assert.ok(identityMs > 0);
+    assert.deepEqual(verdictOf(recorded), verdictOf(unrecorded), "reading what a run starts with costs neither the check's limit nor the selection's budget");
+    const { took_sec } = recorded.checks[0];
+    assert.ok(took_sec > 0 && took_sec < 5, `${took_sec} s`);
   });
 
   await t.test("the prompt after a try names its unnoticed change, and a rerun of a rerun keeps the runs of both", async () => {

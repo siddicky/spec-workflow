@@ -3265,9 +3265,9 @@ export function registerImplTools(tools, H) {
     const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
       (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
     // only the two source fields reach the store: any other field of the run's runtime (`approved` among them) is not a source
-    const legacy = (changed_files) => {
+    const legacy = (settings) => {
       const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
-      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe, changed_files });
+      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe, ...settings });
     };
     // a wave-gate review run starts its deployments under its new-rules parent build's rules (its recipe location and pinned hash)
     const parent = s.gate_for ? H.loadRun(s.gate_for, { kind: "implement" }) : null;
@@ -3282,10 +3282,10 @@ export function registerImplTools(tools, H) {
     } catch (err) { throw new ToolError(err.message); }
     if (typeof target.materialize === "function") await target.materialize();
     try {
-      const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
-      if (decision.source === "discover") return await legacy(changed_files);
+      const settings = { changed_files: build ? await deploymentChangedFiles(owner, target) : {}, test_lifecycle: LC.lifecycleOn(owner) };
+      if (decision.source === "discover") return await legacy(settings);
       const environment = decision.environment;
-      return await H.runtimeStore.start(s.run_id, target, { changed_files, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
+      return await H.runtimeStore.start(s.run_id, target, { ...settings, overlay: params.overlay, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos, setup: environment.setup, host_mounts: environment.host_mounts, path_env: owner.path_env ?? s.path_env } });
     } catch (err) {
       removeEphemeralWorktrees(target.ephemeral_worktrees);
       throw err;

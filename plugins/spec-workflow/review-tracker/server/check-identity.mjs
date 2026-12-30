@@ -123,3 +123,6 @@ export const recordOf = ({ run, stage, started_at, duration_ms, files, environme
 
 /** The row of a finished run: its duration stays only beside the rest of its record. */
 export const recordedRow = ({ duration_ms, ...row }) => ({ ...row, ...recordOf({ ...row, duration_ms }) });
+
+/** The row of a finished setup command, which has no record: its duration stays only when the build has the test lifecycle on. */
+export const setupRow = (run, testLifecycle) => (testLifecycle ? run : recordedRow(run));

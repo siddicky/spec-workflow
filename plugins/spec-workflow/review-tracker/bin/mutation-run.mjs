@@ -82,6 +82,8 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
     fs.writeFileSync(target, applyMutation(original.toString("utf8"), change));
   };
   const nameOf = ({ ac, cmd }) => (ac ? `${ac} \`${cmd}\`` : `\`${cmd}\``);
+  let identityMs = 0;
+  const nowWithoutIdentity = () => performance.now() - identityMs;
   const whyNoPassOf = (check, run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
   const runCheck = async (check, { logs, kind, timeoutSec, change }) => {
@@ -93,14 +95,15 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
       writeChange(change);
       onStep("check");
     }
-    let startedAt = performance.now();
     const identify = testLifecycle ? (launch) => {
+      const askedAt = performance.now();
       const identity = launchIdentity("mutation", setup)(launch);
-      startedAt = performance.now();
+      identityMs += performance.now() - askedAt;
       return identity;
     } : undefined;
+    const startedAt = nowWithoutIdentity();
     const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir }, timeoutSec, timeoutsFail: true, identify });
-    const took_sec = (performance.now() - startedAt) / 1000;
+    const took_sec = (nowWithoutIdentity() - startedAt) / 1000;
     const entry = recordOf(run);
     if (testLifecycle) ran.push({ cmd: check.cmd, ...entry });
     return { ...run, took_sec, entry };
@@ -162,7 +165,7 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
 
   const select = async () => {
     try {
-      return await runSelection({ candidates, judge, now: () => performance.now() });
+      return await runSelection({ candidates, judge, now: nowWithoutIdentity });
     } catch (e) {
       if (!(e instanceof NoWorktree)) throw e;
       return { not_run: candidates.length - judged.length, not_run_reason: e.message };

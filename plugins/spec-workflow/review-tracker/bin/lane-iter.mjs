@@ -25,7 +25,7 @@ import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
-import { launchIdentity, recordOf, recordedRow } from "../server/check-identity.mjs";
+import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
@@ -1760,6 +1760,12 @@ async function laneIter(flags, outDir, partial) {
   const identify = (stage) => (testLifecycle ? launchIdentity(stage, setup) : undefined);
   const runRow = async (stage, c, options) =>
     recordedRow(await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec: checkTimeout, ...options, identify: identify(stage) }));
+  const runSetupCmd = async (cmd, log) =>
+    ({ cmd, ...setupRow(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log }), testLifecycle) });
+  const factsAt = (revision) => {
+    const { test_change, ...facts } = diffFacts(wt, diffBase, revision, checks, testGlobs);
+    return { ...facts, ...(testLifecycle && { test_change }) };
+  };
 
   const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
@@ -1791,7 +1797,7 @@ async function laneIter(flags, outDir, partial) {
     const setupRows = (partial.setup = []);
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup-${k + 1}.log`);
-      setupRows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      setupRows.push(await runSetupCmd(cmd, log));
     }
     if (setupRows.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; checks were not run");
     const environment = environmentReceipt(wt, pathEnv, setup);
@@ -1827,7 +1833,7 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup${phase}-${k + 1}.log`);
-      rows.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
+      rows.push(await runSetupCmd(cmd, log));
     }
     return rows;
   };
@@ -1984,7 +1990,7 @@ async function laneIter(flags, outDir, partial) {
       const head_sha = headSha(wt);
       return {
         ...executorFields, committed: false, base_sha, head_sha, setup: [], conflict, checks: [], all_passed: false,
-        ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+        ...factsAt(head_sha), qa_dir: qaDir ?? null,
       };
     }
     // resolved: the setup runs now, on the tree the checks will use (unmerged entries are staged by commitWork)
@@ -2003,10 +2009,10 @@ async function laneIter(flags, outDir, partial) {
     conflict.failure = `environment setup failed after the conflict was resolved: \`${bad.cmd}\` ${bad.timed_out ? "timed out" : `exited ${bad.exit}`} (log ${bad.log}); checks were not run`;
     return {
       ...executorFields, committed, base_sha, head_sha, setup: setupResults, conflict, checks: [], all_passed: false,
-      ...diffFacts(wt, diffBase, head_sha, checks, testGlobs), qa_dir: qaDir ?? null,
+      ...factsAt(head_sha), qa_dir: qaDir ?? null,
     };
   }
-  const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);
+  const facts = factsAt(head_sha);
   const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
   for (const [k, c] of checks.entries()) {
