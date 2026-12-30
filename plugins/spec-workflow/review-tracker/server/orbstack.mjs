@@ -963,6 +963,21 @@ export async function resolveComposeModel({ root, file, projectDir, project, lis
 // This implementation uses structured argv, run-owned projects and tracker-issued receipts.
 // This key is for an in-memory batch within one deployment. Service identity and the
 // source fingerprint are included so a changed deployment cannot borrow its output.
+// What a receipt says about the run of its command, for the build's report only: how long it took (null: nothing ran), the stage its
+// target stands for, and the files it ran on (`test`: the stored test laid over the source).
+const runFacts = (info, duration_ms, test) => ({
+  duration_ms: duration_ms ?? null,
+  stage: /^(base|lane|merge):/.exec(info?.target ?? "")?.[1] ?? null,
+  files: { source: info?.source?.digest ?? null, ...(test ? { test } : {}) },
+});
+
+// The time of the steps a receipt ran itself, or of all its steps when it ran none. A file of a batch counts with its own time.
+function stepsDuration(results, evidenceId) {
+  const own = results.filter((res) => !res?.ownerEvidenceId || res.ownerEvidenceId === evidenceId);
+  const times = (own.length ? own : results).map((res) => (res?.batched ? res.durationMs ?? res.wallMs : res?.wallMs ?? res?.durationMs)).filter(Number.isFinite);
+  return times.length ? Math.round(times.reduce((total, ms) => total + ms, 0)) : null;
+}
+
 export function proofBatchKey(info, images, { service, argv, timeout_sec, level }) {
   const imageVector = Object.entries(images).sort(([left], [right]) => left.localeCompare(right));
   if (!imageVector.length || imageVector.some(([, value]) => !value.image)) return null;
@@ -1446,6 +1461,7 @@ export function deploymentStore(stateDir) {
   const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
     const delta = await import("../bin/check-delta.mjs");
     const ran = !retained;
+    const started = performance.now();
     let output, exit, killed = false, error = null;
     try {
       if (retained?.error) throw retained.error;
@@ -1457,6 +1473,7 @@ export function deploymentStore(stateDir) {
       exit = Number.isInteger(err.code) ? err.code : null;
       killed = !!err.killed || exit === null;
     }
+    const duration_ms = ran ? Math.round(performance.now() - started) : retained.duration_ms ?? null;
     const model = composeModel(dir);
     // Every step of the private observation log (allocate, protect, write, read back) is one unit: a legacy check never
     // needed the observation, so any failure of it keeps the run's own exit and verdict (R-15, R-17).
@@ -1472,13 +1489,13 @@ export function deploymentStore(stateDir) {
     } catch (err) {
       if (lifecycle) throw err;
       const redactForStorage = (value) => redact(String(value ?? ""), model);
-      return { ran, output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
+      return { ran, output, exit, error, duration_ms, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
     }
     const stderr = String(output.stderr ?? "");
     const environment = info.environment_sha256 ?? null;
     const observation = observeRaw(delta, { exit, killed, text, stderr, environment });
     const { redactForStorage, displayOf, displayFailures, displayNew } = signatureDisplay(delta, { exit, killed, text, stderr, environment }, model);
-    return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures, displayNew };
+    return { ran, output, exit, error, duration_ms, observation, redactForStorage, displayOf, displayFailures, displayNew };
   };
   // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, comparator, exit, duration_ms, detail}. `ok` is false
   // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight. `sigs` is the
@@ -1712,6 +1729,7 @@ export function deploymentStore(stateDir) {
           observation,
           outcome,
           exit_code: exitCode,
+          ...runFacts(info, stepsDuration(decomposed.steps.map((step) => batch.fileResults?.get(stepCacheKey(fingerprint, service, step))), evidenceId)),
           ...(level ? { level } : {}),
           ...(reason ? { reason: redact(reason, composeModel(dir)) } : {}),
           ...(lifecycle ? {
@@ -1880,10 +1898,10 @@ export function deploymentStore(stateDir) {
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
-      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
+      outcome, exit_code: exitCode, ...runFacts(info, seen?.duration_ms), ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
       ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline, info.dependency_changes?.[service]) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-    if (key && ran && seen) batch.set(key, { output: seen.output, error: seen.error, evidenceId });
+    if (key && ran && seen) batch.set(key, { output: seen.output, error: seen.error, duration_ms: seen.duration_ms, evidenceId });
     // run_claim_check only (return_output): a check that did not verify answers with the end of what the command printed,
     // redacted like a stored reason, so a blocked or contradicted diagnostic says why. It is never written to the receipt.
     if (return_output && outcome !== "verified" && seen?.output) {
@@ -1892,7 +1910,7 @@ export function deploymentStore(stateDir) {
     }
     return receipt;
   };
-  const writeRepro = (run, input, result, info, exit = null) => {
+  const writeRepro = (run, input, result, info, exit = null, duration_ms = null) => {
     const { task, id, oracle, phase, attempt, service, environment_sha256, requested_heads } = input;
     const receipt = {
       evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run,
@@ -1900,7 +1918,7 @@ export function deploymentStore(stateDir) {
       source: info?.source ?? { heads: requested_heads, digest: null },
       environment_sha256: info?.environment_sha256 ?? environment_sha256 ?? null,
       recipe_digest: info?.recipe_digest ?? null,
-      claim: reproClaim(task, id), service, exit_code: exit, expected: null, observation: null,
+      claim: reproClaim(task, id), service, cmd: input.cmd ?? null, ...runFacts(info, duration_ms, oracle.sha256), exit_code: exit, expected: null, observation: null,
       outcome: ["confirmed", "passed"].includes(result.class) ? "verified"
         : result.class === "unresolved" ? "blocked" : "contradicted",
       ...(result.reason ? { reason: result.reason } : {}),
@@ -1922,7 +1940,7 @@ export function deploymentStore(stateDir) {
     if (info.status !== "ready" || !info.environment_sha256 || !Object.hasOwn(info.overlay ?? {}, oracle.path)
       || info.overlay[oracle.path] !== oracle.sha256) throw new Error("deployment has no approved reproduction overlay");
     const monotonicGate = input.monotonic_gate === true;
-    const blocked = (reason) => writeRepro(run, input, { class: "unresolved", reason, executed: 0, ...(monotonicGate ? { unresolved_kind: "infra" } : {}) }, info);
+    const blocked = (reason, duration_ms = null) => writeRepro(run, input, { class: "unresolved", reason, executed: 0, ...(monotonicGate ? { unresolved_kind: "infra" } : {}) }, info, null, duration_ms);
     const matching = await services(dir, info).catch(() => []);
     if (matching.filter((row) => row.service === service && healthy(row)).length !== 1
       || matching.filter((row) => row.service === service).length !== 1) return blocked("reproduction service is not uniquely healthy");
@@ -1942,12 +1960,14 @@ export function deploymentStore(stateDir) {
     const vitest = vitestReportFlags(cmd, reportDir);
     const asked = nodeReportContainerScript(vitest?.cmd ?? cmd, reportDir, vitest?.files);
     let output, exit = 0, killed = false, report = null, reportReadError = false;
+    const started = performance.now();
     try { output = await containerExec(dir, info, service, ["sh", "-c", asked.script], timeout); }
     catch (err) {
       output = err;
       exit = Number.isInteger(err.code) ? err.code : null;
       killed = !!err.killed || exit === null;
     }
+    const duration_ms = Math.round(performance.now() - started);
     try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; }
     catch (err) {
       const quoted = asked.report.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1958,10 +1978,10 @@ export function deploymentStore(stateDir) {
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${output.stdout ?? ""}\n${output.stderr ?? ""}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });
-    if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run");
+    if (!await verifyOracle().catch(() => false)) return blocked("container oracle changed during the run", duration_ms);
     const result = classifyRun({ phase, cmd, exit, killed, text, stderr: String(output.stderr ?? ""), report, reportReadError, monotonicGate, source, file, vitestReport });
     if (result.reason) result.reason = redact(result.reason, model);
-    return writeRepro(run, input, result, info, exit);
+    return writeRepro(run, input, result, info, exit, duration_ms);
   };
   const evidenceBytes = (run, id) => {
     if (!/^E-[0-9a-f]{32}$/.test(id ?? "")) return null;

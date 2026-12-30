@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { candidateChanges, runSelection } from "./mutation-select.mjs";
-import { NoWorktree, blobAt, judgePatched, logOf, passedAgain, runProblem, runWithReport, whyNotPassed, withThrowawayWorktree } from "./twin-run.mjs";
+import { NoWorktree, blobAt, judgePatched, logOf, passedAgain, runEntry, runProblem, runWithReport, whyNotPassed, withThrowawayWorktree } from "./twin-run.mjs";
 import { applyMutation } from "../server/mutation-rules.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
 
@@ -68,7 +68,7 @@ function claimOf(row, claims, confirmed) {
   return claim && { reason: claim.reason };
 }
 
-async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, extraEnv, runDir, checkTimeoutSec, onStep }) {
+async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, setup, extraEnv, runDir, checkTimeoutSec, testLifecycle, ran, onStep }) {
   const originals = new Map();
   const originalOf = (file) => {
     if (!originals.has(file)) originals.set(file, Buffer.from(blobAt(lane, headSha, file), "latin1"));
@@ -92,9 +92,13 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
       writeChange(change);
       onStep("check");
     }
+    const entryOf = runEntry("mutation", { cwd: tree.dir, pathEnv, setup, testLifecycle });
     const startedAt = performance.now();
     const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir }, timeoutSec, timeoutsFail: true });
-    return { ...run, took_sec: (performance.now() - startedAt) / 1000 };
+    const took_sec = (performance.now() - startedAt) / 1000;
+    const entry = entryOf(run);
+    if (testLifecycle) ran.push({ cmd: check.cmd, ...entry });
+    return { ...run, took_sec, entry };
   };
 
   const runsOnUnchangedCode = async (folder) => {
@@ -114,7 +118,7 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
   const judgeByCheck = async (k, change, logs, runs) => {
     const runWithin = async (kind, timeoutSec) => {
       const run = await runCheck(checks[k], { logs, kind, timeoutSec, change });
-      runs.push({ ac: checks[k].ac, cmd: checks[k].cmd, limit_sec: timeoutSec, exit: run.exit, timed_out: run.timed_out, log: logOf(logs, kind) });
+      runs.push({ ac: checks[k].ac, cmd: checks[k].cmd, limit_sec: timeoutSec, exit: run.exit, timed_out: run.timed_out, log: logOf(logs, kind), ...run.entry });
       return run;
     };
     try {
@@ -180,11 +184,12 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
   return {
     ran: true,
     head_sha: headSha,
-    checks: checks.map(({ ac, cmd }, k) => ({ ac, cmd, took_sec: controls[k].took_sec, limit_sec: limits[k], log: controls[k].log })),
+    checks: checks.map(({ ac, cmd }, k) => ({ ac, cmd, took_sec: controls[k].took_sec, limit_sec: limits[k], log: controls[k].log, ...controls[k].entry })),
     rows,
     not_run,
     not_run_reason,
     unproven,
+    ...(testLifecycle && { runs: ran }),
   };
 }
 
@@ -210,6 +215,7 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
  * @param {string} o.outDir the iteration's output directory
  * @param {number} o.checkTimeoutSec the lane's time limit for a check
  * @param {number} o.setupTimeoutSec
+ * @param {boolean} [o.testLifecycle] the build has the test lifecycle on: `runs` lists every run of a check, whatever became of it
  * @param {(step: "create"|"setup"|"control"|"apply"|"check"|"restore") => void} [o.onStep] called before each step; a throw fails that step
  * @returns {Promise<{ran: false, why: string} | {ran: true, head_sha: string, checks: object[], rows: object[], not_run: number,
  *   not_run_reason: string|null, unproven: string|null}>} a row is a change of `candidateChanges` with `outcome` ("caught", "survived",
@@ -217,8 +223,9 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
  *   `unproven` says why no change counts as caught.
  */
 export async function runMutations({ repo, worktree, base, headSha, checks, claims = [], confirmed = [], conflict = false, setup = [], secretFiles = [],
-  pathEnv, extraEnv = {}, testGlobs = [], outDir, checkTimeoutSec, setupTimeoutSec, onStep = () => {} }) {
-  const none = (why) => ({ ran: false, why });
+  pathEnv, extraEnv = {}, testGlobs = [], outDir, checkTimeoutSec, setupTimeoutSec, testLifecycle = false, onStep = () => {} }) {
+  const ran = [];
+  const none = (why) => ({ ran: false, why, ...(ran.length && { runs: ran }) });
   if (conflict) return none("the lane resolves a merge conflict");
   const lane = path.resolve(worktree);
   const runDir = path.join(path.resolve(outDir), "mutation-runs");
@@ -233,7 +240,7 @@ export async function runMutations({ repo, worktree, base, headSha, checks, clai
     const treeOptions = { repo, worktree: lane, suffix: "mutation", holds: "changed code", headSha, setup, secretFiles, pathEnv,
       extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: setupQaDir }, setupTimeoutSec, runDir, onStep };
     return await withThrowawayWorktree(treeOptions, (tree) =>
-      judgeChanges(tree, { lane, headSha, candidates, checks: tests, claims, confirmed, testGlobs, pathEnv, extraEnv, runDir, checkTimeoutSec, onStep }));
+      judgeChanges(tree, { lane, headSha, candidates, checks: tests, claims, confirmed, testGlobs, pathEnv, setup, extraEnv, runDir, checkTimeoutSec, testLifecycle, ran, onStep }));
   } catch (e) {
     return none(e.message);
   }

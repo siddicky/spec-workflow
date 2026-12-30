@@ -185,6 +185,7 @@ export async function createNewRulesBuild(tools, root, { name = "build", repo, w
     qa_mcp_servers: { playwright: null },
     runtime: runtime ?? runtimeFor(claims.filter((c) => !Object.hasOwn(unprovable ?? {}, c))),
     ...(unprovable ? { unprovable } : {}),
+    test_lifecycle: false,
     ...params,
   };
   for (const [k, v] of Object.entries(call)) if (v === undefined) delete call[k];

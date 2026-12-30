@@ -5,8 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { applyDelta, checkResult, checkPassed, commandRunsFile } from "./check-delta.mjs";
+import { applyDelta, checkResult, checkPassed, commandRunsFile, environmentReceipt } from "./check-delta.mjs";
 import { InfraError, checkInputs, git, haltIfStopping, newCheckMissingTests, placeSecretFiles, runCheck, runCheckRow } from "./lane-iter.mjs";
+import { identityOf, withIdentity } from "../server/check-identity.mjs";
 import { readTestLines } from "../server/repro-evidence.mjs";
 import { isTestPath } from "../server/test-paths.mjs";
 import { readJUnit, twinRunner } from "../server/test-reports.mjs";
@@ -384,6 +385,15 @@ export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv,
   return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)))) : null, fileFailures: 0 };
 }
 
+/**
+ * Called just before a `runWithReport` in `cwd`; gives the function that makes the finished run's entry: its duration, name, stage, files
+ * and environment. The entry is empty without `testLifecycle`, and when no command ran.
+ */
+export function runEntry(stage, { cwd, pathEnv, setup, testLifecycle }) {
+  const identity = testLifecycle ? { ...identityOf(stage, cwd), environment_fingerprint: environmentReceipt(cwd, pathEnv, setup).fingerprint } : null;
+  return ({ duration_ms }) => withIdentity({ duration_ms }, identity);
+}
+
 /** Why a run of `runWithReport` is no pass of `check` in which a test ran, or null. */
 export function whyNotPassed(check, run, { cwd, headSha, testGlobs }) {
   const problem = runProblem(run);
@@ -413,15 +423,16 @@ export function whyNotPassed(check, run, { cwd, headSha, testGlobs }) {
  * @param {string} o.outDir the iteration's output directory
  * @param {number} o.checkTimeoutSec
  * @param {number} o.setupTimeoutSec
+ * @param {boolean} [o.testLifecycle] store every run of a check in its twin's `runs`
  * @param {(step: "create"|"setup"|"control"|"apply"|"check"|"restore") => void} [o.onStep] called before each step; a throw fails that step
- * @returns {Promise<{pin, ac, cmd, head_sha, outcome: "rejected"|"accepted"|"unchecked"|"refused", reason, failed_tests, edits, file_sha256, control_log, log, confirm_log}[]>}
+ * @returns {Promise<{pin, ac, cmd, head_sha, outcome: "rejected"|"accepted"|"unchecked"|"refused", reason, failed_tests, edits, file_sha256, control_log, log, confirm_log, runs?}[]>}
  */
 export async function runTwins({ repo, worktree, headSha, twins, dir, checks, setup = [], secretFiles = [], pathEnv, extraEnv = {}, testGlobs = [],
-  outDir, checkTimeoutSec, setupTimeoutSec, onStep = () => {} }) {
+  outDir, checkTimeoutSec, setupTimeoutSec, testLifecycle = false, onStep = () => {} }) {
   const lane = path.resolve(worktree);
   const runDir = path.join(path.resolve(outDir), "twin-runs");
   const rows = twins.map(({ pin, ac, cmd }) => ({ pin, ac, cmd, head_sha: headSha, outcome: null, reason: null, failed_tests: [], edits: [],
-    file_sha256: null, control_log: null, log: null, confirm_log: null }));
+    file_sha256: null, control_log: null, log: null, confirm_log: null, ...(testLifecycle && { runs: [] }) }));
   const settle = (row, e) => Object.assign(row, { outcome: e instanceof Refused ? "refused" : "unchecked", reason: e.message, failed_tests: [] });
 
   let checkEdit = null;
@@ -448,9 +459,12 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
       ?? { ac: twin.ac, cmd: twin.cmd, check_kind: "behavioral_test" };
     const logs = path.join(runDir, twin.pin);
     fs.mkdirSync(logs, { recursive: true });
-    const runTheCheck = (kind, logField) => {
+    const runTheCheck = async (kind, logField) => {
       row[logField] = logOf(logs, kind);
-      return runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: env, timeoutSec: checkTimeoutSec });
+      const entryOf = runEntry("twin", { cwd: tree.dir, pathEnv, setup, testLifecycle });
+      const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: env, timeoutSec: checkTimeoutSec });
+      row.runs?.push({ kind, cmd: check.cmd, exit: run.exit, ...entryOf(run) });
+      return run;
     };
     const problemOf = (run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
@@ -461,10 +475,11 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
       const run = await runTheCheck("control", "control_log");
       const controlProblem = problemOf(run);
       if (controlProblem) throw new Unchecked(`the check does not pass without the wrong answer: control run: ${controlProblem}`);
-      passedControls.set(controlKey, { control: run, log: row.control_log });
+      passedControls.set(controlKey, { control: run, log: row.control_log, entry: row.runs?.at(-1) });
     }
-    const { control, log } = passedControls.get(controlKey);
+    const { control, log, entry } = passedControls.get(controlKey);
     row.control_log = log;
+    if (row.runs?.length === 0) row.runs.push(entry);
 
     await tree.ready();
     onStep("apply");
