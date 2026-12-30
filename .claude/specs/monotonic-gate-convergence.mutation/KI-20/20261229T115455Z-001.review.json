@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-29T11:55:03.963Z",
+  "go": "Receipt R-1, chosen in the question dialog on 2026-12-29: \"Now, after the last commit (Recommended)\" - \"I renew the line numbers and rerun the replays and guard runs on the branch, with at most one paid Codex call, so both tests should pass before you merge.\"",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "4fce44d6215b6ffae78a7646bd11303845ec11e22ecce6e652bd06390c203343",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE the first disjunct is true for both review-rule settings, so the comparison change leaves every normal transition unchanged. Broken.cfg still violates the invariant on a repeated unanswered FIXED verdict when reviewRule is FALSE.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE the first disjunct is true for both review-rule settings, so changing the inner conjunction leaves every normal transition unchanged. Broken.cfg still violates the invariant on a repeated unanswered FIXED verdict when reviewRule is FALSE.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}

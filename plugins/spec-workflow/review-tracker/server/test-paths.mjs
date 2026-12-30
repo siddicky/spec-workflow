@@ -30,3 +30,7 @@ export function testPathMatcher(globs = []) {
 }
 
 export const isTestPath = (p, globs = []) => testPathMatcher(globs)(p);
+
+export const TEST_PROGRAM_RE = /(?:^|[\s/])(?:pytest|py\.test|jest|vitest|mocha|ava|jasmine|tox|nox|rspec|phpunit|pest|ctest|behave|playwright|cypress)(?:\s|$)/;
+export const TEST_SUBCOMMAND_RE =
+  /(?:^|\s)(?:(?:go|cargo|dotnet|swift|mix|deno|bun|flutter|dart|zig)\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test[\w:.-]*|(?:make|just)\s+(?:test|check)[\w:.-]*|(?:gradle|\.\/gradlew|mvn|\.\/mvnw)\s.*\btest\b|node\s+(?:\S+\s+)*--test|python[\d.]*\s+-m\s+(?:pytest|unittest))(?:\s|$)/;

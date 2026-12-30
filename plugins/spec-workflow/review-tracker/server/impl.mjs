@@ -30,7 +30,8 @@ import { fileURLToPath } from "node:url";
 import { reviewSkeleton, effortError, cheatList, CHEAT_LIST_HEADING, COMMENT_RULES, SUPPRESSION_DEFECT } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
-import { globToRe, isTestPath } from "./test-paths.mjs";
+import { globToRe, isTestPath, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE } from "./test-paths.mjs";
+import * as DF from "./defect-files.mjs";
 import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
@@ -1168,9 +1169,6 @@ export function propertySource(planPath, alias, rel) {
 }
 
 // Does a check command run tests? It names a test runner, or a file the test-path matcher takes for a test.
-const TEST_PROGRAM_RE = /(?:^|[\s/])(?:pytest|py\.test|jest|vitest|mocha|ava|jasmine|tox|nox|rspec|phpunit|pest|ctest|behave|playwright|cypress)(?:\s|$)/;
-const TEST_SUBCOMMAND_RE =
-  /(?:^|\s)(?:(?:go|cargo|dotnet|swift|mix|deno|bun|flutter|dart|zig)\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test[\w:.-]*|(?:make|just)\s+(?:test|check)[\w:.-]*|(?:gradle|\.\/gradlew|mvn|\.\/mvnw)\s.*\btest\b|node\s+(?:\S+\s+)*--test|python[\d.]*\s+-m\s+(?:pytest|unittest))(?:\s|$)/;
 export function runsTests(cmd, testGlobs = []) {
   const bare = String(cmd ?? "").replace(/^!\s*/, "");
   if (TEST_PROGRAM_RE.test(bare) || TEST_SUBCOMMAND_RE.test(bare)) return true;
@@ -2266,16 +2264,23 @@ const realismRule = (planAdherence) => (planAdherence ? REALISM_RULE_PLAN_ADHERE
 export const REALISM_RULE_NO_CITES = "- REALISM: put one REALISM line in each REPRO block, after its CMD line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, never a check. A block without a REALISM line counts as EXPECTED.";
 const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
 
+const DEFECT_FILES_RULE = [
+  "When the PLAN line says DEVIATES, also write exactly one more bare line before the ATTEST line, on its own with no list marker: ``DEFECT-FILES: `path`, `path` ``. It lists every file that holds the deviation or a defect this review still reports: the file to change, not the file that shows it. Paths are relative to the repo root. Write DEFECT-FILES nowhere else.",
+  "The tracker accepts the deviation when each listed file is test or helper code and your verdict would close the task without the deviation. With one product file, or without a clear list, the hold is answered by the policy's other rules as if there were no list.",
+];
+
 // The attester's PLAN line on a plan_adherence run (D3): one line before the ATTEST line, read by record_lane_attest.
 export function planAdherencePrompt({ reattest = false, holdPolicy = "ask" } = {}) {
   if (holdPolicy === "auto_policy") return planAdherenceAutoPrompt({ reattest });
+  const alwaysBack = holdPolicy === "always_back";
   return [
     "## Plan adherence",
     "Compare the diff with the plan step above and its pins: the functions, mechanisms and files the step names, and the expected value each pin gives.",
     "Write one line before the ATTEST line, on its own with no list marker or backticks:",
     "- `PLAN: FOLLOWS` when the diff uses the design this step names (its functions, mechanisms and files) and every test keeps each pin's expected values.",
     "- `PLAN: DEVIATES — <the named design or pin value, and what the diff does instead>` otherwise.",
-    "A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict. A DEVIATES line stops the lane until the operator decides.",
+    `A design the step does not name, or a pinned expected value changed in a test, is DEVIATES whatever your ATTEST verdict. ${alwaysBack ? "A DEVIATES line holds the lane, and the run's hold policy answers it at once." : "A DEVIATES line stops the lane until the operator decides."}`,
+    ...(alwaysBack ? DEFECT_FILES_RULE : []),
     ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
     "",
   ];
@@ -2294,8 +2299,9 @@ function planAdherenceAutoPrompt({ reattest = false } = {}) {
     "Rate the deviation together with every defect this attestation reports:",
     "- FAILS-CLOSED: each of them can only make the code too strict: it refuses, stops or warns where it should not, gives a missing or wrong reason, or differs from the plan only in test scope or in a pin detail. None can let a false pass, a false score or data loss through.",
     "- FAILS-OPEN: any of them can let a false pass, a false score or data loss through, or you cannot tell.",
-    "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. On the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue, unless a FLAG is answered PROBLEM or left unanswered or the verdict is contradicted; anything else returns the task.",
-    "The tracker reads that line by counting words over your whole answer: write the word plan, DEVIATES, FOLLOWS and the rating only on that one line, the ATTEST line once, and the word problem nowhere unless you mean a FLAG answer of PROBLEM. Any other use of them is read as an unclear answer and returns the task on the last iteration.",
+    "A DEVIATES line without FAILS-CLOSED is read as FAILS-OPEN. By the policy's other rules, on the lane's last iteration a FAILS-CLOSED deviation is accepted and filed as a known issue, unless a FLAG is answered PROBLEM or left unanswered or the verdict is contradicted; anything else returns the task.",
+    "The tracker reads that line by counting words over your whole answer: write the word plan, DEVIATES, FOLLOWS and the rating only on that one line, the ATTEST line once, and the word problem nowhere unless you mean a FLAG answer of PROBLEM. Any other use of them is read as an unclear answer and returns the task on the last iteration. The DEFECT-FILES line is not counted.",
+    ...DEFECT_FILES_RULE,
     ...(reattest ? ["Your previous attestation of this head gave no PLAN line: give one this time."] : []),
     "",
   ];
@@ -6179,7 +6185,7 @@ export function registerImplTools(tools, H) {
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         reachability_rules: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it, its gate lanes are served the reachability rule, and each gate-finding task carries the ACs its finding's CRITICAL/MAJOR requirement claims name" },
         monotonic_gate: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). The build's gate run is created with it: pure test_hardening findings are capped non-blocking, a fix-only wave (gate-finding tasks only) after a full gate that postdates every feature wave is scope-locked to a light verify-only gate, and record_wave_gate settles capped findings so they stay non-blocking on later gates" },
-        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks and never accepts a deviation; record_lane_attest sends every hold back to the plan, and returns the task on its last iteration. auto_policy: record_lane_attest answers it at once by rule (1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem and no reproduction without a pass on the lane's head -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2 and 3 are filed in plan_hold_known_issues), so a hold never stops the run. A resume keeps the stored value; set_hold_policy changes it on an open run" },
+        hold_policy: { type: "string", enum: HOLD_POLICIES, description: "who answers a lane held by a PLAN: DEVIATES line (plan_adherence runs). ask (default): the operator, with answer_plan_hold; --auto and a dispatcher stop for it. ask_timeout: the operator is asked, and answer_plan_hold timed_out: true takes back_to_plan when no answer comes within hold_timeout_sec. always_back: never asks; record_lane_attest answers each hold at once: rule 5, otherwise back to the plan, and the task is returned on its last iteration. auto_policy: record_lane_attest answers it at once by rule (5 before the others; 1 iterations left -> back_to_plan; 2 last iteration and the attester rated it FAILS-CLOSED with no test-integrity problem and no reproduction without a pass on the lane's head -> accept_deviation and the task closes done whatever the verdict, its remaining findings filed as notes; 3 otherwise -> return_task; 2, 3 and 5 are filed in plan_hold_known_issues), so a hold never stops the run. Rule 5, on any iteration under always_back and auto_policy: accept_deviation, and the task closes done, when the verdict would close the task without the deviation, the review's DEFECT-FILES line is usable and lists only test or helper code, and nothing the tracker measured speaks against the close. A resume keeps the stored value; set_hold_policy changes it on an open run" },
         hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         mutation: { type: "boolean", description: "default true; fixed at creation (a resume ignores it and reports the stored value). After an iteration's checks and twins passed, the harness makes small wrong changes on the lines the step changed, one at a time and in a copy, and an iteration with one that no check notices fails. The next executor adds a test that notices it or claims it as equivalent with a reason. false: none are made" },
@@ -9319,6 +9325,7 @@ export function registerImplTools(tools, H) {
       const earlier = earlierFlagsToAsk(s, lane, attestBase);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const planAdherence = s.plan_adherence === true;
+      const planLineAsk = holdAsks(s) ? "the PLAN line" : "the PLAN line, the DEFECT-FILES line if it says DEVIATES";
       const planReattest = planAdherence && prev?.missing_plan_line === true && prev.snapshot === lane.last_head_sha;
       const twinReattest = prev?.unanswered_twins && prev.snapshot === lane.last_head_sha ? prev.unanswered_twins : null;
       const judgedTwins = s.twins === true ? twinsOnHead(lane) : [];
@@ -9428,9 +9435,9 @@ export function registerImplTools(tools, H) {
         ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         ...(earlier.length ? [`Write the ${earlier.length} EARLIER line(s) asked for above before the lines asked for next.`] : []),
         reproOn(s)
-          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${twinsAsked ? `the ${twinsAsked} TWIN line(s), ` : ""}${claims.length ? `the ${claims.length} CLAIM line(s), ` : ""}${planAdherence ? "the PLAN line, " : ""}then exactly one ATTEST line, nothing after it:`
+          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}${twinsAsked ? `the ${twinsAsked} TWIN line(s), ` : ""}${claims.length ? `the ${claims.length} CLAIM line(s), ` : ""}${planAdherence ? `${planLineAsk}, ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length || twinsAsked || claims.length || planAdherence
-            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", twinsAsked ? `the ${twinsAsked} TWIN line(s)` : "", claims.length ? `the ${claims.length} CLAIM line(s)` : "", planAdherence ? "the PLAN line" : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
+            ? `Finish with ${[flags.length ? `the ${flags.length} FLAG line(s)` : "", twinsAsked ? `the ${twinsAsked} TWIN line(s)` : "", claims.length ? `the ${claims.length} CLAIM line(s)` : "", planAdherence ? planLineAsk : ""].filter(Boolean).join(", ")}, then exactly one ATTEST line, nothing after it:`
             : "Finish with exactly one line, nothing after it:",
         `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <concise summary covering every blocking defect and concrete evidence: commands run, files, lines>`,
         "",
@@ -9609,7 +9616,7 @@ export function registerImplTools(tools, H) {
       // hold_policy auto_policy: one fail-safe rule for the attester's spelling (autoPlanReading)
       let planRated = null;
       let unclear = null;
-      if (planAdherence && holdPolicyOf(s) === "auto_policy") ({ planHit, planRated, unclear } = autoPlanReading(text, planHit));
+      if (planAdherence && holdPolicyOf(s) === "auto_policy") ({ planHit, planRated, unclear } = autoPlanReading(DF.withoutDefectLines(text), planHit));
       const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);
       const planReattest = planAdherence && !planHit && !(lane.attest.plan_misses >= 1);
       const twinReattest = unansweredTwins.length > 0 && !(lane.attest.twin_misses >= 1);
@@ -9798,6 +9805,8 @@ export function registerImplTools(tools, H) {
         if (holdReason) {
           const closes = lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial;
           const unsafe = unsafeHold({ plan, problems, unanswered, contradiction, unclear, twins: unconfirmed, claims: unconfirmedClaims });
+          const ownDeviates = plan.verdict === "DEVIATES" && autoPlanReading(scan, null).planHit?.[1].toUpperCase() === "DEVIATES";
+          const defectFiles = ownDeviates && !holdAsks(s) ? judgeHoldFiles(s, lane, scan) : null;
           lane.plan_hold = {
             reason: holdReason,
             by: lane.attest.lane,
@@ -9806,6 +9815,7 @@ export function registerImplTools(tools, H) {
             would: closes ? "done" : lane.iterations >= s.lane_iter_cap ? "returned" : "checking",
             at: H.nowIso(),
             ...(plan?.severity ? { severity: plan.severity } : {}),
+            ...(defectFiles ? { defect_files: defectFiles } : {}),
             // what makes the attester's FAILS-CLOSED untrustworthy, read by hold_policy auto_policy (rule 3 when any)
             ...(holdPolicyOf(s) === "auto_policy" && unsafe.length ? { unsafe } : {}),
             ...(notesOnly || unconfirmedPartial
@@ -9834,7 +9844,8 @@ export function registerImplTools(tools, H) {
           if (holdAsks(s)) note(task, s.wave, `${lane.id} held for an operator decision after ${lane.attest.stance} by ${lane.attest.lane}: ${holdReason}`);
           next = `answer_plan_hold ${lane.id} (operator decision${holdTimeoutHint(s)})`;
           if (!holdAsks(s)) {
-            autoAnswer = answerHoldByPolicy(s, lane, task);
+            const measured = unsafeHold({ problems, unanswered, contradiction, twins: unconfirmed, claims: unconfirmedClaims });
+            autoAnswer = answerHoldByPolicy(s, lane, task, measured);
             next = autoAnswer.next;
           }
         } else if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {
@@ -12149,7 +12160,7 @@ export function registerImplTools(tools, H) {
 
   tools.set_hold_policy = {
     description:
-      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked and no deviation is ever accepted: rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK, a reproduction with no pass on the lane's head) -> return_task. Rules 2, 3 and 4 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules, and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
+      "Set who answers a lane held by a PLAN: DEVIATES line on an open run. ask: the operator, with answer_plan_hold (the default; --auto and a dispatcher stop for it). ask_timeout: the operator is asked and has hold_timeout_sec (default 15) to answer; then answer_plan_hold timed_out: true takes back_to_plan, so a hold never stops the run for longer. always_back: the operator is never asked: rule 5 (below), otherwise rule 1 iterations left -> back_to_plan, rule 4 last iteration -> return_task. Rule 5, under always_back and auto_policy, on any iteration and before the others: the verdict would close the task without the deviation, the review's DEFECT-FILES line is usable and lists only test or helper code, and nothing the tracker measured speaks against the close -> accept_deviation, and the task closes done. auto_policy: record_lane_attest answers each new hold at once by rule, with decision_ref 'hold_policy auto_policy, rule <n> (<name>)': rule 5 first, then 1 iterations left on the lane -> back_to_plan; 2 last iteration and the attester rated the deviation and its defects FAILS-CLOSED with no test-integrity problem -> accept_deviation, and the task closes done whatever the verdict (FIXED, PARTIAL, NOT-FIXED) with every remaining reproduction and the attester's concern filed as notes, never checks; 3 last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a FLAG answered PROBLEM or unanswered, a must-fail twin the attester did not answer OK, a reproduction with no pass on the lane's head) -> return_task. Rules 2 to 5 are filed in plan_hold_known_issues (impl_status, report, close_impl_run). Setting auto_policy or always_back also answers every lane held now, by the same rules (a hold recorded under ask or ask_timeout has no DEFECT-FILES list, so rules 1 to 4 answer it), and ends a pause taken for a plan hold (reason 'plan hold on <lane>: ...') once no lane is held; setting ask_timeout ends such a pause too, and a lane held now stays held until it is answered or timed out; any other pause stays and next names unpause_impl_run. Recorded in impl_status.hold_policy_note and the event log with who set it.",
     schema: {
       type: "object",
       required: ["run_id", "hold_policy", "by", "reason"],
@@ -12875,21 +12886,56 @@ export function registerImplTools(tools, H) {
   }
 
   // hold_policy auto_policy: the rule that answers a held lane, read from what the tracker recorded, never a model judgment.
+  //   5. first, on any iteration: the verdict would close the task without the deviation, the reviewer's DEFECT-FILES list was
+  //      accepted (only test or helper code) and nothing the tracker measured speaks against the close -> accept_deviation,
+  //      filed as a known issue. Otherwise:
   //   1. iterations left on the lane -> back_to_plan;
   //   2. last iteration, the attester rated the deviation and its defects FAILS-CLOSED, and nothing the tracker measured
   //      contradicts it -> accept_deviation, filed as a known issue;
   //   3. last iteration otherwise (FAILS-OPEN, no rating, no PLAN line, a test-integrity problem, a test that did not run on the head) -> return_task, filed as a
   //      known issue. What cannot be judged is rule 3, never a stop.
-  // hold_policy always_back: rule 1, and on the last iteration rule 4: return_task, filed as a known issue. Never rule 2.
+  // hold_policy always_back: rule 5, else rule 1, and on the last iteration rule 4: return_task, filed as a known issue. Never rule 2.
   const HOLD_RULES = {
     1: { answer: "back_to_plan", name: "iterations left" },
     2: { answer: "accept_deviation", name: "last iteration, fails closed" },
     3: { answer: "return_task", name: "last iteration, may fail open" },
     4: { answer: "return_task", name: "last iteration, never accepted" },
+    5: { answer: "accept_deviation", name: "only test or helper code left" },
   };
   const backToPlanReason = (hold) => `The attester found this departs from the plan step (${hold.reason}). Use the design the step names and keep each pin's expected values; do not keep the deviation.`;
-  function holdRuleFor(s, lane) {
+  function latestCheckRows(s, lane) {
+    const recorded = lane.history.findLast((h) => h.head_sha === lane.last_head_sha && h.result_path);
+    try {
+      const result = JSON.parse(fs.readFileSync(recorded.result_path, "utf8"));
+      if (recorded.result_sha256 && sha256(JSON.stringify(result)) !== recorded.result_sha256) return [];
+      return result.checks.filter((row) => !multi(s) || checkRepo(row.cmd) === lane.repo);
+    } catch {
+      return [];
+    }
+  }
+  function planProductFiles(s, lane) {
+    try {
+      const text = fs.readFileSync(s.plan_path, "utf8");
+      if (sha256(text) !== s.plan_sha256) return null;
+      return parseSteps(sectionByPrefix(sections(text), (k) => k.startsWith("steps")) ?? [])
+        .filter((step) => !multi(s) || step.repo === lane.repo)
+        .flatMap((step) => DF.productFilePaths(step.names_text));
+    } catch {
+      return null;
+    }
+  }
+  const judgeHoldFiles = (s, lane, scan) => DF.judgeDefectFiles({
+    scan,
+    repo: repoPath(s, laneRepo(s, lane)),
+    commit: lane.attest.snapshot,
+    worktree: lane.worktree,
+    testGlobs: laneTestPaths(s, lane),
+    rows: latestCheckRows(s, lane),
+    productFiles: planProductFiles(s, lane),
+  });
+  function holdRuleFor(s, lane, measured) {
     const hold = lane.plan_hold;
+    if (hold.defect_files?.accepted && hold.would === "done" && !measured.length) return 5;
     if (lane.iterations < s.lane_iter_cap) return 1;
     if (holdPolicyOf(s) === "always_back") return 4;
     // a hold recorded before this policy existed carries no severity of its own: read the attestation's
@@ -12897,20 +12943,23 @@ export function registerImplTools(tools, H) {
     const unsafe = hold.unsafe ?? (hold.severity === undefined ? unsafeHold({ plan: lane.attest?.plan, problems: (lane.attest?.flags ?? []).filter((f) => f.answer === "PROBLEM"), unanswered: lane.attest?.unanswered_flags ?? [], contradiction: null }) : []);
     return severity === "FAILS-CLOSED" && !unsafe.length ? 2 : 3;
   }
-  function answerHoldByPolicy(s, lane, task) {
+  function answerHoldByPolicy(s, lane, task, measured = []) {
     const hold = lane.plan_hold;
-    const doubts = [
+    const askedAgain = [
       ...twinsUnconfirmed(s, lane, task).map(TW.twinDoubt),
       ...claimsUnconfirmed(lane, task).map(MU.claimDoubt),
       ...testsNotRunOnHead(s, lane, task).map((rep) => `${rep.id}${rep.moved_from ? ` (from ${rep.moved_from})` : ""} was not run on this head`),
-    ].filter((doubt) => !hold.unsafe?.includes(doubt));
+    ];
+    const doubts = askedAgain.filter((doubt) => !hold.unsafe?.includes(doubt));
     if (doubts.length) hold.unsafe = [...(hold.unsafe ?? []), ...doubts];
-    const rule = holdRuleFor(s, lane);
+    const rule = holdRuleFor(s, lane, [...measured, ...askedAgain]);
     const { answer, name } = HOLD_RULES[rule];
     const policy = holdPolicyOf(s);
     const decision_ref = `hold_policy ${policy}, rule ${rule} (${name})`;
     const reason = rule === 1
       ? backToPlanReason(hold)
+      : rule === 5
+        ? `Only test or helper code is left (${hold.defect_files.files.join(", ")}), so the deviation is accepted and filed as a known issue: ${hold.reason}`
       : rule === 4
         ? `Last iteration: this run never accepts a deviation, so the task is returned to routing and filed as a known issue: ${hold.reason}`
       : rule === 2
@@ -12920,7 +12969,7 @@ export function registerImplTools(tools, H) {
     if (rule !== 1) {
       const list = s.plan_hold_known_issues ??= [];
       known_issue = `PH-${list.length + 1}`;
-      list.push({ id: known_issue, lane: lane.id, task: task.id, head: hold.head, rule, answer, severity: hold.severity ?? null, ...(hold.unsafe ? { unsafe: hold.unsafe } : {}), deviates: hold.reason, stance: hold.stance, at: H.nowIso() });
+      list.push({ id: known_issue, lane: lane.id, task: task.id, head: hold.head, rule, answer, severity: hold.severity ?? null, ...(hold.unsafe ? { unsafe: hold.unsafe } : {}), deviates: hold.reason, stance: hold.stance, ...(rule === 5 ? { files: hold.defect_files.files } : {}), at: H.nowIso() });
     }
     const snapshot = { ...hold };
     const answered = applyPlanHoldAnswer(s, lane, task, answer, { reason, decision_ref }, { policy, rule, known_issue });
@@ -13577,9 +13626,9 @@ export function registerImplTools(tools, H) {
     if (holds.length) md.push("", "## Plan holds", "", "| lane | head | DEVIATES | answer | reason | decision ref |", "|---|---|---|---|---|---|",
       ...holds.map((h) => `| ${h.lane} | ${h.head} | ${mdCell(h.deviates)} | ${h.answer} | ${mdCell(h.reason)} | ${mdCell(h.decision_ref)} |`));
     if (s.plan_hold_known_issues?.length)
-      md.push("", "## Plan hold known issues", "", "Answered by the hold policy on a lane's last iteration: write each into the known-issues file beside the spec.", "",
-        "| id | task | lane | head | rule | answer | severity | DEVIATES |", "|---|---|---|---|---|---|---|---|",
-        ...s.plan_hold_known_issues.map((k) => `| ${k.id} | ${k.task} | ${k.lane} | ${k.head} | ${k.rule} | ${k.answer} | ${k.severity ?? "unrated"}${k.unsafe ? ` (${mdCell(k.unsafe.join("; "))})` : ""} | ${mdCell(k.deviates)} |`));
+      md.push("", "## Plan hold known issues", "", "Answered by the hold policy: write each into the known-issues file beside the spec.", "",
+        "| id | task | lane | head | rule | answer | severity | files | DEVIATES |", "|---|---|---|---|---|---|---|---|---|",
+        ...s.plan_hold_known_issues.map((k) => `| ${k.id} | ${k.task} | ${k.lane} | ${k.head} | ${k.rule} | ${k.answer} | ${k.severity ?? "unrated"}${k.unsafe ? ` (${mdCell(k.unsafe.join("; "))})` : ""} | ${mdCell(k.files?.join(", ") ?? "-")} | ${mdCell(k.deviates)} |`));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");

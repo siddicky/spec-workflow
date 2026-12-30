@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30T02:53:50.248Z",
+  "go": "I approve one paid Codex review for KI-20 if the rerun really leaves changes only a review can settle; no more than one without asking again.",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "b2acdf607bc53d7a49b7b1fcaaa3670b0c105c25c6c6678754e068f4efb04062",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4:   DemoteUnanswered = \"always\" BECAUSE this setting makes the demotion condition true regardless of the changed comparison, and Broken.cfg still exposes an unanswered FIXED closure when reviewRule is FALSE.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4:   DemoteUnanswered = \"always\" BECAUSE this setting makes the demotion condition true regardless of the changed connective, and Broken.cfg still exposes an unanswered FIXED closure when reviewRule is FALSE.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}

@@ -103,7 +103,7 @@ WaveGate ==
        THEN [findings[f] EXCEPT !.st = [has |-> TRUE, c |-> cycle, keys |-> {x.seq : x \in Reps(f)}]]
        ELSE findings[f]]
   /\ UNCHANGED <<reports, seq, cycle, intoSettled, settledOut>>
-  \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:11135 "if (!d.capped_settled) d.root.capped_settled = { cycle: gs.cycle, reason: d.capped_reason, settled_at: H.nowIso(), wave: wave.n, settled_report_keys: d.reports.map(GM.reportKey) };"
+  \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:11221 "if (!d.capped_settled) d.root.capped_settled = { cycle: gs.cycle, reason: d.capped_reason, settled_at: H.nowIso(), wave: wave.n, settled_report_keys: d.reports.map(GM.reportKey) };"
 
 NextCycle == /\ gated /\ cycle = 1 /\ cycle' = 2 /\ gated' = FALSE
              /\ UNCHANGED <<findings, reports, seq, intoSettled, settledOut>>
