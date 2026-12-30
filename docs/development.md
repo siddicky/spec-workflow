@@ -270,6 +270,11 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `remote-restoration-newly-readable.test.mjs` | Resolving the hold of the fetch address does not hide a push address that became readable |
 | `defect-files.test.mjs` | `defect-files.mjs`: which scripts of a check are helper code, the `DEFECT-FILES:` line, the lines left out of the word count, the files of the reviewed commit, product files that the PLAN or ATTEST line names |
 | `plan-hold-test-code.test.mjs` | Rule 5 of a plan hold on a build: when it closes the task, when rules 1 to 4 answer, the reviewer's prompt, the known-issue entry |
+| `lifecycle-records.test.mjs` | The `test_lifecycle` setting, the stored check runs with duration, stage and files, the tests and lines of each try, the report's `## Tests and check time` |
+| `extend-existing-test.test.mjs` | `[extends]` checks: the plan rules, what counts as an added case or a changed assertion, the executor's rule for existing tests with the switch on |
+| `temporary-tests.test.mjs` | Reviewers' tests stored outside the commits: which are kept, what counts as a pass, stops, landing merges, `temporary-run.mjs` |
+| `named-test-catches-change.test.mjs` | An existing test named as the answer to a small wrong change |
+| `lifecycle-build.test.mjs` | A small build from start to close with the switch on, off, by default, and resumed from a state without the stored value |
 
 For the Orca companion plugin:
 

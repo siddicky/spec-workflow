@@ -26,10 +26,10 @@ const PINS = ["P-1.1", "P-1.2", "P-1.3"];
 const CLAIMS = ["AC-2", ...claimsOf({ steps: 1, verification: [VERIFY] }), ...PINS];
 installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(CLAIMS) });
 
-const BY_DEFAULT = { test_lifecycle: undefined };
+const SWITCHED_ON = { test_lifecycle: true };
 let builds = 0;
 
-async function startBuild({ plan, claims, files, params = BY_DEFAULT, tasks = ["T-1"], setup_cmds = ["true"] }) {
+async function startBuild({ plan, claims, files, params = SWITCHED_ON, tasks = ["T-1"], setup_cmds = ["true"] }) {
   const name = `records-${++builds}`;
   const repo = makeRepo(T.root, name, { stateDir: T.stateDir, files, recipeOverrides: { setup_cmds } });
   const planFile = path.join(T.root, `${name}.plan.md`);
@@ -137,7 +137,7 @@ const tryOtherBuilds = async () => {
     const change = { [grows(language)]: testCase("a") + testCase("d") + testCase("e"), [shrinks(language)]: testCase("b"), [`src/f${i + 1}.txt`]: "1\n2\n3\n" };
     return recordTry(languageBuild, change, { task: `T-${i + 1}` });
   });
-  offBuild = await startBuild({ plan: planText({ steps: 1 }), claims: claimsOf({ steps: 1 }), files: {}, params: { test_lifecycle: false, health_audit: "flagged" } });
+  offBuild = await startBuild({ plan: planText({ steps: 1 }), claims: claimsOf({ steps: 1 }), files: {}, params: { test_lifecycle: undefined } });
   otherTries = await Promise.allSettled([recordTry(offBuild, { "src/f1.txt": "1\n" }), ...languageTries]);
 };
 
@@ -538,21 +538,18 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
   });
 });
 
-test("test_lifecycle and health_audit are checked, stored at creation and kept on a resume", async (t) => {
-  const stored = { test_lifecycle: true, health_audit: "every" };
-  const settingsOf = ({ test_lifecycle, health_audit }) => ({ test_lifecycle, health_audit });
-  assert.deepEqual(settingsOf(adults), stored);
-  assert.deepEqual(settingsOf(await D.call("impl_status", { run_id: adults.run_id })), stored);
+test("test_lifecycle is off by default, checked, stored at creation and kept on a resume", async (t) => {
+  assert.equal(adults.test_lifecycle, true);
+  assert.equal((await D.call("impl_status", { run_id: adults.run_id })).test_lifecycle, true);
+  assert.deepEqual([offBuild.test_lifecycle, read(offBuild.state_file).test_lifecycle], [false, false]);
   const again = { plan_path: adults.planFile, repo: adults.repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(CLAIMS) };
-  const resumed = await D.call("create_impl_run", { ...again, test_lifecycle: false, health_audit: "off" });
+  const resumed = await D.call("create_impl_run", { ...again, test_lifecycle: false });
   assert.equal(resumed.resumed, true);
-  assert.deepEqual(settingsOf(resumed), stored);
+  assert.equal(resumed.test_lifecycle, true);
   assert.match(await refused(D.call("create_impl_run", { ...again, test_lifecycle: "yes" })), /test_lifecycle must be a boolean/);
-  assert.match(await refused(D.call("create_impl_run", { ...again, health_audit: "never" })), /health_audit must be one of every\|flagged\|off/);
   assert.deepEqual([{ test_lifecycle: true }, { test_lifecycle: false }, { test_lifecycle: "true" }, {}, null].map(lifecycleOn), [true, false, false, false, false]);
 
   await t.test("a build with the switch off stores none of the records", async () => {
-    assert.deepEqual(settingsOf(offBuild), { test_lifecycle: false, health_audit: "flagged" });
     const { stored: tried, result } = otherTries[0].value;
     const state = read(offBuild.state_file);
     const receipts = receiptsOf(T.stateDir, offBuild.run_id);
