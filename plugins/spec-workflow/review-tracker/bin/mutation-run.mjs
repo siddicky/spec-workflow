@@ -5,7 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { candidateChanges, runSelection } from "./mutation-select.mjs";
-import { NoWorktree, blobAt, judgePatched, logOf, passedAgain, runEntry, runProblem, runWithReport, whyNotPassed, withThrowawayWorktree } from "./twin-run.mjs";
+import { NoWorktree, blobAt, judgePatched, logOf, passedAgain, runProblem, runWithReport, whyNotPassed, withThrowawayWorktree } from "./twin-run.mjs";
+import { launchIdentity, recordOf } from "../server/check-identity.mjs";
 import { applyMutation } from "../server/mutation-rules.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
 
@@ -92,11 +93,15 @@ async function judgeChanges(tree, { lane, headSha, candidates, checks, claims, c
       writeChange(change);
       onStep("check");
     }
-    const entryOf = runEntry("mutation", { cwd: tree.dir, pathEnv, setup, testLifecycle });
-    const startedAt = performance.now();
-    const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir }, timeoutSec, timeoutsFail: true });
+    let startedAt = performance.now();
+    const identify = testLifecycle ? (launch) => {
+      const identity = launchIdentity("mutation", setup)(launch);
+      startedAt = performance.now();
+      return identity;
+    } : undefined;
+    const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: { ...extraEnv, SPEC_RALPH_QA_DIR: qaDir }, timeoutSec, timeoutsFail: true, identify });
     const took_sec = (performance.now() - startedAt) / 1000;
-    const entry = entryOf(run);
+    const entry = recordOf(run);
     if (testLifecycle) ran.push({ cmd: check.cmd, ...entry });
     return { ...run, took_sec, entry };
   };

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 const NOT_RECORDED = "not recorded";
+const ENVIRONMENT_NOTE = "The environment is what the run started with: tools, dependency files, setup, and what the harness handed to the command (the content of the changed-file list, and PYTHONDONTWRITEBYTECODE, which only a lane's runs get, so none of them equals a baseline or merge run). Left out are the values that only give a run its own address (port, QA folder, temporary paths) and what the harness's own shell exports. A run of which a part could not be read is not compared, and counts as not recorded.";
 const STAGES = ["base", "lane", "reviewer test", "twin", "mutation", "baseline", "merge"];
 
 /** Whether the build was created with the test lifecycle on. A run without the stored value counts as off. */
@@ -14,7 +15,7 @@ const shortRow = ({ stage, cmd, started_at, duration_ms, files, environment, env
   started_at: started_at ?? null,
   duration_ms: isDuration(duration_ms) ? duration_ms : null,
   files: files ?? null,
-  environment: environment_fingerprint ?? (typeof environment === "string" ? environment : environment?.fingerprint) ?? null,
+  environment: (environment_fingerprint !== undefined ? environment_fingerprint : typeof environment === "string" ? environment : environment?.fingerprint) ?? null,
   run: run ?? log ?? null,
 });
 
@@ -43,14 +44,15 @@ export function runsOfTry(result) {
 // A run without a start time comes first, in the order given.
 const inStartOrder = (runs) => [...runs].sort((a, b) => (a.started_at ?? "").localeCompare(b.started_at ?? ""));
 
-/** The recipe and the images that ran. Null when the images were asked for and not found: nothing says what ran then. */
-function containerEnvironment({ environment_sha256, recipe_digest, images }) {
+/** The recipe, the changed-file list and the images that ran. Null when one of them was asked for and not found: nothing says what ran then. */
+function containerEnvironment({ environment_sha256, recipe_digest, images, changed_files_sha256 }) {
   const recipe = environment_sha256 ?? recipe_digest;
-  if (!recipe || images === undefined) return recipe;
+  if (!recipe || changed_files_sha256 === null) return null;
+  if (images === undefined) return recipe;
   const ran = Object.values(images ?? {});
   if (!ran.length || ran.some(({ image }) => !image)) return null;
   const imagesByService = ran.map(({ service, image }) => JSON.stringify([service, image])).sort();
-  return crypto.createHash("sha256").update(JSON.stringify([recipe, imagesByService])).digest("hex");
+  return crypto.createHash("sha256").update(JSON.stringify([recipe, changed_files_sha256, imagesByService])).digest("hex");
 }
 
 /** What ran for a receipt: its own command, or the runner processes behind its file proofs, which may have served other receipts too. */
@@ -130,6 +132,7 @@ function timeText(ms) {
 }
 
 const isTimed = ({ duration_ms }) => duration_ms !== null;
+const sumOf = (runs) => runs.reduce((total, { duration_ms }) => total + duration_ms, 0);
 
 function partly(text, known, all) {
   if (!known) return NOT_RECORDED;
@@ -138,14 +141,19 @@ function partly(text, known, all) {
 
 function totalTime(runs) {
   const timed = runs.filter(isTimed);
-  return partly(timeText(timed.reduce((total, { duration_ms }) => total + duration_ms, 0)), timed.length, runs.length);
+  return partly(timeText(sumOf(timed)), timed.length, runs.length);
 }
 
 function stageRow(stage, runs) {
   const compared = runs.filter(({ repeated }) => repeated !== null);
   const repeats = compared.filter(({ repeated }) => repeated);
-  const noRepeats = compared.length && runs.some(isTimed) ? "0 s" : NOT_RECORDED;
-  return `| ${[stage, runs.length, totalTime(runs), partly(String(repeats.length), compared.length, runs.length), repeats.length ? totalTime(repeats) : noRepeats].join(" | ")} |`;
+  return `| ${[stage, runs.length, totalTime(runs), partly(String(repeats.length), compared.length, runs.length), repeatedTime(runs, compared, repeats)].join(" | ")} |`;
+}
+
+function repeatedTime(runs, compared, repeats) {
+  const timed = repeats.filter(isTimed);
+  if (!(repeats.length ? timed.length : runs.some(isTimed))) return NOT_RECORDED;
+  return partly(timeText(sumOf(timed)), compared.length - (repeats.length - timed.length), runs.length);
 }
 
 const triesOf = (lane) => (lane.history ?? []).filter(({ failing }) => Array.isArray(failing));
@@ -178,7 +186,8 @@ export function reportLines(s) {
   return [
     "## Tests and check time", "",
     ...(stages.length ? [
-      "Entries that share a run count once. A run is repeated when an earlier one of this build had the same command, files and environment. Files are compared by content, and the ones git ignores by path and size.", "",
+      "Entries that share a run count once. A run is repeated when an earlier one of this build had the same command, files and environment. Files are compared by content, and the ones git ignores by path and size.",
+      ENVIRONMENT_NOTE, "",
       "| stage | runs | time | repeated runs | time of repeated runs |", "|---|---|---|---|---|", ...stages,
     ] : [`Check runs: ${NOT_RECORDED}.`]),
     ...(lanes.length ? [

@@ -35,7 +35,7 @@ import {
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, withOracleSnapshots, checkoutFile, COMPARATOR_VERSION } from "./check-delta.mjs";
 import { oracleDigest } from "../server/reference-oracle.mjs";
-import { filesOf, identityOf, withIdentity } from "../server/check-identity.mjs";
+import { launchIdentity, recordOf, recordedRow } from "../server/check-identity.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "check-concurrency", "workspace-root", "attribute"];
 const DEFAULT_CHECK_CONCURRENCY = 4;
@@ -138,27 +138,15 @@ const withCommandOracle = (manifest, c) => (c.oracle || !manifest.oracleByComman
 
 const readTestFiles = (tests, cwd) => new Map(tests.map(({ file }) => [file, readTestFile(path.join(cwd, String(file)))]));
 
-// `launch()` in `cwd`; its row names the run, the stage and the files it ran on when the build has the test lifecycle on.
-async function identified(manifest, stage, cwd, launch) {
-  if (!manifest.testLifecycle) return withIdentity(await launch(), null);
-  const identity = identityOf(stage, cwd, manifest.repos ? workspaceFiles(manifest.repos, cwd, filesOf(cwd)) : undefined);
-  return withIdentity(await launch(), identity);
-}
-
-// A workspace check can reach every repo of the run, so all of them are among its files.
-function workspaceFiles(repos, cwd, own) {
-  const others = repos.filter(({ worktree }) => path.resolve(worktree) !== path.resolve(cwd));
-  const siblings = Object.fromEntries(others.map(({ alias, worktree }) => [alias, filesOf(path.resolve(worktree))]));
-  return { ...(others.length < repos.length && own), siblings };
-}
+const identifyIn = (manifest, stage) => (manifest.testLifecycle ? launchIdentity(stage, manifest.setup.map(({ cmd }) => cmd)) : undefined);
 
 // A run on the merged head. When any entry of its command names reviewers' tests, their files are read before it starts
 // (`testFiles`), and the reports that prove such a test are asked for (REPRO_REPORTS).
 async function runMerged(manifest, c, options) {
   const tests = manifest.reproTests.get(c.cmd) ?? [];
   const testFiles = readTestFiles(tests, options.cwd);
-  const launch = () => runCheckRow(withCommandOracle(manifest, c), { ...options, ...(tests.length ? REPRO_REPORTS : {}) });
-  return { ...await identified(manifest, "merge", options.cwd, launch), testFiles };
+  const run = await runCheckRow(withCommandOracle(manifest, c), { ...options, ...(tests.length ? REPRO_REPORTS : {}), identify: identifyIn(manifest, "merge") });
+  return { ...recordedRow(run), testFiles };
 }
 
 // The result of an entry when the file of one of its reviewers' tests is not that test, also when another entry ran the command.
@@ -554,8 +542,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
         return baseLogCache.get(log);
       };
       baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
-        launch: (c, log) => identified(manifest, "baseline", cwdOf(c.cmd), () => withOracleSnapshots(withCommandOracle(manifest, c), cwdOf(c.cmd),
-          () => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log }))),
+        launch: async (c, log) => recordedRow(await withOracleSnapshots(withCommandOracle(manifest, c), cwdOf(c.cmd),
+          () => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log, identify: identifyIn(manifest, "baseline") }))),
         settle: (c, r) => {
           const cwd = cwdOf(c.cmd);
           const { ev, integrity } = baseMeta(r.log);
@@ -643,8 +631,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
           const withoutAlias = evidenceAt({ ...heads, [alias]: bases[alias] }, `attr-${alias}`);
           for (const { k, c, known, fresh, attribution } of toBisect) {
             const log = path.join(outDir, `attr-${k + 1}-${alias}.log`);
-            const row = await identified(manifest, "merge", cwdOf(c.cmd),
-              () => runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...withoutAlias(c.cmd).env }, timeoutSec, log }));
+            const row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...withoutAlias(c.cmd).env }, timeoutSec, log, identify: identifyIn(manifest, "merge") });
             let said = "";
             let oversize = false;
             try {
@@ -657,9 +644,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
             // gone without this repo's change: it passes, or none of the new failure lines is left
             const remainingFresh = signatureDelta(known ?? [], left);
             const gone = !row.timed_out && !gitAbsent({ exit: row.exit, text: said, argv: [String(c.cmd)] }) && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
-            attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone,
-              ...(row.run && { run: row.run, stage: row.stage, cmd: c.cmd, started_at: row.started_at, duration_ms: row.duration_ms, files: row.files,
-                environment_fingerprint: environmentFor(manifest, cwdOf(c.cmd), pathEnv, aliasOf(c.cmd)).fingerprint }) });
+            attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone, ...(row.run && { cmd: c.cmd, ...recordOf(row) }) });
             if (gone) attribution.introduced_by.push(alias);
           }
         } finally {
@@ -752,8 +737,8 @@ async function waveMerge(flags, outDir, partial) {
         return baseLogCache.get(log);
       };
       baseline = await runChecks(manifest.verification, "baseline", concurrency, baseRan, outDir, {
-        launch: (c, log) => identified(manifest, "baseline", wt, () => withOracleSnapshots(withCommandOracle(manifest, c), wt,
-          () => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log }))),
+        launch: async (c, log) => recordedRow(await withOracleSnapshots(withCommandOracle(manifest, c), wt,
+          () => runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log, identify: identifyIn(manifest, "baseline") }))),
         settle: (c, r) => {
           const { ev, integrity } = baseMeta(r.log);
           return { ...c, ...checkResult(c, r, { revision: baselineRev, cwd: wt, environment: baseEnvOf(wt), oracle_start: r.oracle_start, oracle_end: r.oracle_end }), sigs: r.exit === 0 ? [] : ev.sigs, failure_evidence: ev, setup_succeeded: true, setup: setupResults, ...integrity };

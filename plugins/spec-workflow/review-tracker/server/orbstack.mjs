@@ -964,13 +964,21 @@ export async function resolveComposeModel({ root, file, projectDir, project, lis
 // This implementation uses structured argv, run-owned projects and tracker-issued receipts.
 
 // What a receipt says about the run of its command, for the build's report only: how long it took (null: nothing ran), the stage its
-// target stands for, and the files it ran on (`test`: the stored test laid over the source).
-const runFacts = (info, { duration_ms, started_at } = {}, test) => ({
+// target stands for, the files it ran on (`test`: the stored test laid over the source), and the changed-file list it was handed.
+const runFacts = (info, { duration_ms, started_at, changed_files_sha256 } = {}, test) => ({
   duration_ms: duration_ms ?? null,
   ...(started_at ? { started_at } : {}),
   stage: /^(base|lane|merge):/.exec(info?.target ?? "")?.[1] ?? null,
   files: { source: info?.source?.digest ?? null, ...(test ? { test } : {}) },
+  ...(changed_files_sha256 === undefined ? {} : { changed_files_sha256 }),
 });
+
+// The digest of the changed-file list that a service has mounted: undefined without a mount, null when it cannot be read.
+function changedFilesDigest(model, service) {
+  const mount = (model?.services?.[service]?.volumes ?? []).find((volume) => volume?.target === CHANGED_FILES_TARGET);
+  if (!mount) return undefined;
+  try { return digest(fs.readFileSync(mount.source)); } catch { return null; }
+}
 
 // The time of the steps a receipt ran itself, or of all its steps when it ran none. A file of a batch counts with its own time.
 function stepsDuration(results, evidenceId) {
@@ -1461,7 +1469,7 @@ export function deploymentStore(stateDir) {
     saveBaselines(run, state);
     return chosen;
   };
-  const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
+  const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true, onFinished = () => {} } = {}) => {
     const delta = await import("../bin/check-delta.mjs");
     const ran = !retained;
     const started_at = ran ? new Date().toISOString() : retained.started_at;
@@ -1478,6 +1486,7 @@ export function deploymentStore(stateDir) {
       killed = !!err.killed || exit === null;
     }
     const duration_ms = ran ? Math.round(performance.now() - started) : retained.duration_ms ?? null;
+    onFinished({ started_at, duration_ms });
     const model = composeModel(dir);
     // Every step of the private observation log (allocate, protect, write, read back) is one unit: a legacy check never
     // needed the observation, so any failure of it keeps the run's own exit and verdict (R-15, R-17).
@@ -1493,13 +1502,13 @@ export function deploymentStore(stateDir) {
     } catch (err) {
       if (lifecycle) throw err;
       const redactForStorage = (value) => redact(String(value ?? ""), model);
-      return { ran, output, exit, error, started_at, duration_ms, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
+      return { ran, output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
     }
     const stderr = String(output.stderr ?? "");
     const environment = info.environment_sha256 ?? null;
     const observation = observeRaw(delta, { exit, killed, text, stderr, environment });
     const { redactForStorage, displayOf, displayFailures, displayNew } = signatureDisplay(delta, { exit, killed, text, stderr, environment }, model);
-    return { ran, output, exit, error, started_at, duration_ms, observation, redactForStorage, displayOf, displayFailures, displayNew };
+    return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures, displayNew };
   };
   // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, comparator, exit, duration_ms, detail}. `ok` is false
   // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight. `sigs` is the
@@ -1658,6 +1667,7 @@ export function deploymentStore(stateDir) {
     const info = owned(run, id);
     if (info.status !== "ready") throw new Error("deployment is not ready");
     const { images } = await snapshotServices(dir, info, service, batch);
+    const changed_files_sha256 = changedFilesDigest(composeModel(dir), service);
     const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
 
     // File-level proof memoization & runner batching path: decomposes structured ({ runner, files }) or
@@ -1749,7 +1759,7 @@ export function deploymentStore(stateDir) {
           observation,
           outcome,
           exit_code: exitCode,
-          ...runFacts(info, { duration_ms: stepsDuration(decomposed.steps.map((step) => batch.fileResults?.get(stepCacheKey(fingerprint, service, step))), evidenceId) }),
+          ...runFacts(info, { changed_files_sha256, duration_ms: stepsDuration(decomposed.steps.map((step) => batch.fileResults?.get(stepCacheKey(fingerprint, service, step))), evidenceId) }),
           executions: unlisted.splice(0),
           ...(level ? { level } : {}),
           ...(reason ? { reason: redact(reason, composeModel(dir)) } : {}),
@@ -1826,11 +1836,11 @@ export function deploymentStore(stateDir) {
       return { record: { ...baseline, sigs, changed }, observation: { ...candidate, sigs: pairs.map(([value]) => value) }, fromDigests };
     };
     let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, judged = null, ran = false;
-    let seen = null, recheckFailed = false, digestBefore = null;
+    let seen = null, recheckFailed = false, digestBefore = null, finished = {};
     try {
       const { checkResult, nonRunReason, reportedTestFailure } = delta;
       digestBefore = artifact_path ? await hashArtifact() : null;
-      seen = await execute(dir, info, service, argv, timeout_sec, retained, { lifecycle });
+      seen = await execute(dir, info, service, argv, timeout_sec, retained, { lifecycle, onFinished: (facts) => { finished = facts; } });
       ({ ran } = seen);
       if (lifecycle) obs = seen.observation;
       if (seen.error) throw seen.error;
@@ -1919,10 +1929,10 @@ export function deploymentStore(stateDir) {
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
-      outcome, exit_code: exitCode, ...runFacts(info, seen ?? {}), ...(unlisted.length ? { executions: unlisted.splice(0) } : {}), ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
+      outcome, exit_code: exitCode, ...runFacts(info, { ...finished, changed_files_sha256 }), ...(unlisted.length ? { executions: unlisted.splice(0) } : {}), ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
       ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline, info.dependency_changes?.[service]) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-    if (key && ran && seen) batch.set(key, { output: seen.output, error: seen.error, started_at: seen.started_at, duration_ms: seen.duration_ms, evidenceId });
+    if (key && ran && seen) batch.set(key, { output: seen.output, error: seen.error, ...finished, evidenceId });
     // run_claim_check only (return_output): a check that did not verify answers with the end of what the command printed,
     // redacted like a stored reason, so a blocked or contradicted diagnostic says why. It is never written to the receipt.
     if (return_output && outcome !== "verified" && seen?.output) {
@@ -1981,6 +1991,7 @@ export function deploymentStore(stateDir) {
     const vitest = vitestReportFlags(cmd, reportDir);
     const asked = nodeReportContainerScript(vitest?.cmd ?? cmd, reportDir, vitest?.files);
     const images = await imagesOf(dir, matching.filter(healthy)).catch(() => null);
+    const changed_files_sha256 = changedFilesDigest(model, service);
     let output, exit = 0, killed = false, report = null, reportReadError = false;
     const started_at = new Date().toISOString();
     const started = performance.now();
@@ -1990,7 +2001,7 @@ export function deploymentStore(stateDir) {
       exit = Number.isInteger(err.code) ? err.code : null;
       killed = !!err.killed || exit === null;
     }
-    const execution = { images, started_at, duration_ms: Math.round(performance.now() - started) };
+    const execution = { images, changed_files_sha256, started_at, duration_ms: Math.round(performance.now() - started) };
     try { report = (await containerExec(dir, info, service, ["cat", "--", asked.report], 20)).stdout || null; }
     catch (err) {
       const quoted = asked.report.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

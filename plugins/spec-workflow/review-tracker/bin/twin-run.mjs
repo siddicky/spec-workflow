@@ -5,9 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { applyDelta, checkResult, checkPassed, commandRunsFile, environmentReceipt } from "./check-delta.mjs";
+import { applyDelta, checkResult, checkPassed, commandRunsFile } from "./check-delta.mjs";
 import { InfraError, checkInputs, git, haltIfStopping, newCheckMissingTests, placeSecretFiles, runCheck, runCheckRow } from "./lane-iter.mjs";
-import { identityOf, withIdentity } from "../server/check-identity.mjs";
+import { launchIdentity, recordOf } from "../server/check-identity.mjs";
 import { readTestLines } from "../server/repro-evidence.mjs";
 import { isTestPath } from "../server/test-paths.mjs";
 import { readJUnit, twinRunner } from "../server/test-reports.mjs";
@@ -369,12 +369,12 @@ export const logOf = (logs, kind) => path.join(logs, `${kind}.log`);
  * Runs `check` in `cwd` with a report that names its tests: `tests`, or null when no report can be read. The log is
  * `logOf(logs, kind)`, and the report lies beside it. `timeoutsFail` is the option of `nodeReportFlags`.
  */
-export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv, timeoutSec, timeoutsFail = false }) {
+export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv, timeoutSec, timeoutsFail = false, identify }) {
   const runner = twinRunner(check.cmd);
   const report = path.join(logs, `${kind}.xml`);
   const cmd = runner.kind === "junit" ? [check.cmd.trimEnd(), ...runner.flags(report).map(shellQuote)].join(" ") : check.cmd;
   const nodeReport = runner.kind === "node" && { keepIn: path.join(logs, `${kind}-node-report`), testLines: true, timeoutsFail };
-  const { report: lines, ...run } = await runCheckRow({ ...check, cmd }, { cwd, log: logOf(logs, kind), pathEnv, extraEnv, timeoutSec, nodeReport });
+  const { report: lines, ...run } = await runCheckRow({ ...check, cmd }, { cwd, log: logOf(logs, kind), pathEnv, extraEnv, timeoutSec, nodeReport, identify });
   await haltIfStopping();
   const realDir = path.join(fs.realpathSync(path.dirname(cwd)), path.basename(cwd));
   const fromRoot = (tests) => tests?.map(({ name, ...test }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${cwd}/`, ""), ...test }));
@@ -383,15 +383,6 @@ export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv,
     return { ...run, tests: fromRoot(parsed?.tests), fileFailures: parsed?.file_failures ?? 0 };
   }
   return { ...run, tests: fs.existsSync(report) ? fromRoot(readJUnit(utf8Text(fs.readFileSync(report)))) : null, fileFailures: 0 };
-}
-
-/**
- * Called just before a `runWithReport` in `cwd`; gives the function that makes the finished run's entry: its duration, name, stage, files
- * and environment. The entry is empty without `testLifecycle`, and when no command ran.
- */
-export function runEntry(stage, { cwd, pathEnv, setup, testLifecycle }) {
-  const identity = testLifecycle ? { ...identityOf(stage, cwd), environment_fingerprint: environmentReceipt(cwd, pathEnv, setup).fingerprint } : null;
-  return ({ duration_ms }) => withIdentity({ duration_ms }, identity);
 }
 
 /** Why a run of `runWithReport` is no pass of `check` in which a test ran, or null. */
@@ -435,6 +426,8 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
     file_sha256: null, control_log: null, log: null, confirm_log: null, ...(testLifecycle && { runs: [] }) }));
   const settle = (row, e) => Object.assign(row, { outcome: e instanceof Refused ? "refused" : "unchecked", reason: e.message, failed_tests: [] });
 
+  const identify = testLifecycle ? launchIdentity("twin", setup) : undefined;
+
   let checkEdit = null;
   for (const [i, twin] of twins.entries()) {
     try {
@@ -461,9 +454,8 @@ export async function runTwins({ repo, worktree, headSha, twins, dir, checks, se
     fs.mkdirSync(logs, { recursive: true });
     const runTheCheck = async (kind, logField) => {
       row[logField] = logOf(logs, kind);
-      const entryOf = runEntry("twin", { cwd: tree.dir, pathEnv, setup, testLifecycle });
-      const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: env, timeoutSec: checkTimeoutSec });
-      row.runs?.push({ kind, cmd: check.cmd, exit: run.exit, ...entryOf(run) });
+      const run = await runWithReport(check, { cwd: tree.dir, logs, kind, pathEnv, extraEnv: env, timeoutSec: checkTimeoutSec, identify });
+      row.runs?.push({ kind, cmd: check.cmd, exit: run.exit, ...recordOf(run) });
       return run;
     };
     const problemOf = (run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });

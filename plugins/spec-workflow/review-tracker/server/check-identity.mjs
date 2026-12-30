@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { environmentReceipt } from "../bin/check-delta.mjs";
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -64,9 +65,47 @@ export function filesOf(dir) {
   return { tree, loose: tree && orNull(() => looseOf(dir)) };
 }
 
-/** What a run in `dir` that starts now is stored with. `run` is its name: entries that share the run carry the same one. */
-export const identityOf = (stage, dir, files = filesOf(dir)) => ({ run: crypto.randomUUID(), stage, files, started_at: new Date().toISOString() });
+const HANDED_FILE_LIST = "SPEC_RALPH_CHANGED_FILES";
+const OWN_ADDRESS = new Set(["PORT", "SPEC_RALPH_PORT", "SPEC_RALPH_QA_DIR", "SPEC_RALPH_WS"]);
 
-/** The row of a check with its duration and its `identity`: neither is stored without an identity, or when no command ran. */
-export const withIdentity = ({ duration_ms, ...row }, identity) =>
-  (identity && Number.isInteger(duration_ms) ? { ...row, duration_ms, ...identity } : row);
+const handedInputs = (extraEnv) => Object.entries(extraEnv).filter(([name]) => !OWN_ADDRESS.has(name)).sort()
+  .map(([name, value]) => [name, name === HANDED_FILE_LIST ? sha256(fs.readFileSync(value)) : value]);
+
+function environmentOf(worktrees, { setup, pathEnv, extraEnv, pipefail }) {
+  const receipts = worktrees.map((dir) => environmentReceipt(dir, pathEnv, setup));
+  if (!receipts.every(({ dependencies }) => dependencies.traversal_complete)) throw new Error("not every dependency file was read");
+  return sha256(JSON.stringify([receipts.map(({ fingerprint }) => fingerprint), pipefail, handedInputs(extraEnv)]));
+}
+
+function worktreesBelow(dir) {
+  if (!fs.existsSync(dir)) return [];
+  if (fs.existsSync(path.join(dir, ".git"))) return [dir];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (!entry.isDirectory()) throw new Error(`${path.join(dir, entry.name)} is in no worktree`);
+    return worktreesBelow(path.join(dir, entry.name));
+  });
+}
+
+/**
+ * The function that `runCheck` calls as it starts a command, with the options the command is started with. It gives what the run is stored
+ * with: its name (entries that share the run carry the same one), its stage, the files and the environment it starts with, and the time. The
+ * environment is null when a part of it cannot be read. A command can reach every worktree below SPEC_RALPH_WS, so those count as well.
+ */
+export const launchIdentity = (stage, setup = []) => ({ cwd, pathEnv, extraEnv = {}, pipefail = false }) => {
+  const [dir, root] = [path.resolve(cwd), extraEnv.SPEC_RALPH_WS && path.resolve(extraEnv.SPEC_RALPH_WS)];
+  const own = dir === root ? [] : [dir];
+  const others = root ? orNull(() => worktreesBelow(root).filter((worktree) => worktree !== dir)) : [];
+  const files = {
+    ...(own.length && filesOf(dir)),
+    ...(root && { siblings: others && Object.fromEntries(others.map((worktree) => [path.relative(root, worktree), filesOf(worktree)])) }),
+  };
+  const environment_fingerprint = others && orNull(() => environmentOf([...own, ...others], { setup, pathEnv, extraEnv, pipefail }));
+  return { run: crypto.randomUUID(), stage, files, environment_fingerprint, started_at: new Date().toISOString() };
+};
+
+/** What `launchIdentity` said of a finished run, with its duration. Empty for a run that was not asked for it, and when no command ran. */
+export const recordOf = ({ run, stage, started_at, duration_ms, files, environment_fingerprint }) =>
+  (run ? { run, stage, started_at, duration_ms, files, environment_fingerprint } : {});
+
+/** The row of a finished run: its duration stays only beside the rest of its record. */
+export const recordedRow = ({ duration_ms, ...row }) => ({ ...row, ...recordOf({ ...row, duration_ms }) });

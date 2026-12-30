@@ -2,11 +2,12 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { diffFacts, runGroup } from "../bin/lane-iter.mjs";
 import { runMutations } from "../bin/mutation-run.mjs";
 import { runTwins } from "../bin/twin-run.mjs";
-import { filesOf, withIdentity } from "../server/check-identity.mjs";
+import { filesOf, launchIdentity, recordedRow } from "../server/check-identity.mjs";
 import { KNOWN_PLAYWRIGHT_CLAIM_SHA256, buildPhpAssertArgv, buildPlaywrightRunnerArgv } from "../server/runtime-proof-batch.mjs";
 import { containerRuns, lifecycleOn, reportLines, runsOf, runsOfTry } from "../server/test-lifecycle.mjs";
 import { TRACKER_ROOT, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
@@ -127,11 +128,15 @@ const testCase = (name) => `test("${name}", () => {\n  check("${name}");\n});\n`
 const [grows, shrinks] = ["grows", "shrinks"].map((name) => (language) => `test/${name}.test.${language}`);
 const LANGUAGES = ["mjs", "lua"];
 const languageFiles = Object.fromEntries(LANGUAGES.flatMap((language) => [[grows(language), testCase("a")], [shrinks(language), testCase("b") + testCase("c")]]));
-let languageBuild;
 let offBuild;
-const createOtherBuilds = async () => {
-  languageBuild = await startBuild({ plan: planText({ steps: 2 }), claims: claimsOf({ steps: 2 }), files: languageFiles, tasks: ["T-1", "T-2"] });
+let otherTries;
+const tryOtherBuilds = async () => {
+  const languageBuild = await startBuild({ plan: planText({ steps: 2 }), claims: claimsOf({ steps: 2 }), files: languageFiles, tasks: ["T-1", "T-2"] });
   offBuild = await startBuild({ plan: planText({ steps: 1 }), claims: claimsOf({ steps: 1 }), files: {}, params: { test_lifecycle: false, health_audit: "flagged" } });
+  otherTries = await Promise.allSettled([recordTry(offBuild, { "src/f1.txt": "1\n" }), ...LANGUAGES.map((language, i) => {
+    const change = { [grows(language)]: testCase("a") + testCase("d") + testCase("e"), [shrinks(language)]: testCase("b"), [`src/f${i + 1}.txt`]: "1\n2\n3\n" };
+    return recordTry(languageBuild, change, { task: `T-${i + 1}` });
+  })]);
 };
 
 const workspaceMerges = Promise.allSettled([mergeWorkspace("ws-on", true), mergeWorkspace("ws-off", false)]);
@@ -142,7 +147,7 @@ import assert from "node:assert/strict";
 import { adult } from "../src/adult.mjs";
 test("adults", () => assert.deepEqual([17, 18, 19].map(adult), [false, true, true]));
 `,
-}, { twins: { "P-1.1": fromAge(19), "P-1.2": fromAge(17), "P-1.3": fromAge(19) }, meanwhile: createOtherBuilds });
+}, { twins: { "P-1.1": fromAge(19), "P-1.2": fromAge(17), "P-1.3": fromAge(19) }, meanwhile: tryOtherBuilds });
 const stateOfTry = read(adults.state_file);
 const review = await D.call("assign_lane_attest", { run_id: adults.run_id, lane_id: adultsTry.lane.lane_id });
 write(review.output_file, [...PINS.map((pin) => `TWIN ${pin}: OK — the edit gives the wrong answer`), "ATTEST T-1: FIXED — read the diff and ran it", ""].join("\n"));
@@ -165,7 +170,9 @@ function containerStore(run) {
   const dir = path.join(T.stateDir, "orbstack", run, deployment_id);
   write(path.join(dir, "deployment.json"), { deployment_id, project: "specwf-test", status: "ready", target: "lane:L-1", source: { digest: "source-1" },
     recipe_digest: "recipe-1", environment_sha256: "e".repeat(64), overlay: { [ORACLE.path]: ORACLE.sha256 } });
-  write(path.join(dir, "compose.json"), { services: { web: { image: "web" } } });
+  const list = path.join(dir, "changed-files.txt");
+  write(list, "a.txt\n");
+  write(path.join(dir, "compose.json"), { services: { web: { image: "web", volumes: [{ type: "bind", source: list, target: "/spec-ralph/changed-files.txt" }] } } });
   write(path.join(dir, "source", ORACLE.path), "def test_bug():\n    assert True\n");
   const bin = path.join(T.root, "short-docker");
   write(path.join(bin, "docker"), `#!/bin/sh
@@ -195,6 +202,7 @@ esac
   const claim = { deployment_id, service: "web", expected: "ok", observation: "it holds" };
   return {
     bin,
+    list,
     check: (params, batch) => store.check(run, { ...claim, claim: "AC-1", ...params }, undefined, batch),
     prewarm: (checks, batch) => store.prewarmFileBatch(run, { deployment_id, service: "web", checks }, batch),
     repro: async () => (await store.runRepro(run, { deployment_id, task: "T-1", id: "R-1", oracle: ORACLE, service: "web", cmd: "pytest tests/test_bug.py", phase: "fix", attempt: 1 })).receipt,
@@ -226,7 +234,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.ok(Number.isInteger(row.duration_ms) && row.duration_ms >= 0, JSON.stringify(row));
       assert.equal(row.stage, stage);
       assert.equal(row.files.tree, treeAt(adults.repo, commit));
-      assert.match(row.files.loose, /^[0-9a-f]{64}$/);
+      for (const digest of [row.files.loose, row.environment_fingerprint]) assert.match(digest, /^[0-9a-f]{64}$/);
       assert.equal(new Date(row.started_at).toISOString(), row.started_at);
     }
   };
@@ -276,10 +284,9 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.ok(Number.isInteger(duration_ms) && duration_ms <= performance.now() - started, `${script}: ${duration_ms} ms`);
       assert.ok(!run.timed_out || duration_ms >= 90, `${duration_ms} ms`);
     }
-    const identity = { run: "run-1", stage: "lane", files: { tree: "t", loose: "l" } };
-    assert.deepEqual(withIdentity({ exit: 0, duration_ms: 0 }, identity), { exit: 0, duration_ms: 0, ...identity });
-    assert.deepEqual(withIdentity({ exit: 0, duration_ms: 5 }, null), { exit: 0 });
-    assert.deepEqual(withIdentity({ not_run: true }, identity), { not_run: true });
+    const recorded = { exit: 0, run: "run-1", stage: "lane", started_at: "now", duration_ms: 0, files: { tree: "t", loose: "l" }, environment_fingerprint: null };
+    assert.deepEqual(recordedRow(recorded), recorded);
+    assert.deepEqual([recordedRow({ exit: 0, duration_ms: 5 }), recordedRow({ not_run: true })], [{ exit: 0 }, { not_run: true }]);
   });
 
   await t.test("a workspace's checks name the files of every repo, and a rerun without one repo's change those it ran on", async () => {
@@ -296,7 +303,8 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       ["b", "merge", inA.cmd, true, true, { own: a.after, siblings: { b: b.before } }],
     ]);
     const [withoutA, withoutB] = inA.attribution.reruns.map(({ environment_fingerprint }) => environment_fingerprint);
-    assert.deepEqual([withoutA, withoutB], [on.result.baseline[0].environment.fingerprint, inA.environment.fingerprint]);
+    assert.deepEqual([withoutA, withoutB], [on.result.baseline[0].environment_fingerprint, inA.environment_fingerprint]);
+    assert.match(inRoot.environment_fingerprint, /^[0-9a-f]{64}$/);
     assert.notEqual(withoutA, withoutB, "a changes its package.json");
     for (const row of [...off.result.baseline, ...off.result.verification]) assert.deepEqual([row.run, row.stage, row.files, row.duration_ms], [undefined, undefined, undefined, undefined]);
     for (const rerun of off.result.verification[0].attribution.reruns) assert.deepEqual(Object.keys(rerun), ["without", "exit", "timed_out", "log", "gone"]);
@@ -313,6 +321,9 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.deepEqual([alone.outcome, alone.stage, alone.files, "observation_log" in alone], ["verified", "lane", { source: "source-1" }, false]);
       const unlogged = await within({ TMPDIR: path.join(T.root, "no-such-folder") }, () => check({ argv }));
       assert.deepEqual([unlogged.outcome, unlogged.observation_log, Number.isInteger(unlogged.duration_ms)], ["verified", "unavailable", true]);
+
+      const unobserved = await within({ TMPDIR: path.join(T.root, "no-such-folder") }, () => check({ argv, lifecycle: true }));
+      assert.deepEqual([unobserved.outcome, Number.isInteger(unobserved.duration_ms), typeof unobserved.started_at], ["blocked", true, "string"], "the command ended before its log failed");
 
       const batch = new Map();
       const first = await check({ argv }, batch);
@@ -363,6 +374,10 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       const passed = await repro();
       assert.deepEqual([passed.outcome, passed.stage, passed.files, passed.repro.executed], ["verified", "lane", { source: "source-1", test: ORACLE.sha256 }, 1]);
       assert.deepEqual(passed.images, alone.images);
+      const listed = crypto.createHash("sha256").update("a.txt\n").digest("hex");
+      assert.deepEqual([alone, byRunner, passed].map(({ changed_files_sha256 }) => changed_files_sha256), [listed, listed, listed]);
+      fs.rmSync(box.list);
+      assert.equal((await check({ argv })).changed_files_sha256, null);
       write(path.join(box.bin, "vanishes"), "");
       const vanished = await repro();
       assert.deepEqual([vanished.outcome, vanished.repro.executed], ["blocked", 0]);
@@ -370,6 +385,37 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       assert.ok(alone.started_at < unlogged.started_at && unlogged.started_at < first.started_at && first.started_at < passed.started_at && passed.started_at < vanished.started_at);
       for (const { duration_ms } of [alone, unlogged, first, passed, vanished]) assert.ok(Number.isInteger(duration_ms) && duration_ms <= took, `${duration_ms} ms of ${took} ms`);
     });
+  });
+
+  await t.test("the environment a run starts with", () => {
+    const workspace = path.join(T.root, "environment");
+    const [api, web] = ["api", "libs/web"].map((name) => makeRepo(path.join(workspace, path.dirname(name)), path.basename(name), { recipe: "none", files: { "package.json": "{}\n" } }));
+    const lists = ["a.txt\n", "b.txt\n", "a.txt\n"].map((text, i) => {
+      const list = path.join(T.root, `list-${i}.txt`);
+      write(list, text);
+      return list;
+    });
+    const handed = { SPEC_RALPH_CHANGED_FILES: lists[0], SPEC_RALPH_PORT: "1", PORT: "1", SPEC_RALPH_QA_DIR: "/qa-1" };
+    const start = (extraEnv, { cwd = api, setup, ...more } = {}) => launchIdentity("lane", setup)({ cwd, pathEnv: "/no/tools", extraEnv: { ...handed, ...extraEnv }, ...more });
+    const environmentWith = (...args) => start(...args).environment_fingerprint;
+    const first = environmentWith();
+    assert.match(first, /^[0-9a-f]{64}$/);
+    assert.equal(environmentWith({ SPEC_RALPH_CHANGED_FILES: lists[2], SPEC_RALPH_PORT: "2", PORT: "2", SPEC_RALPH_QA_DIR: "/qa-2" }), first, "another address");
+    const others = [environmentWith({ SPEC_RALPH_CHANGED_FILES: lists[1] }), environmentWith({ PYTHONDONTWRITEBYTECODE: "1" }),
+      environmentWith({}, { pipefail: true }), environmentWith({}, { setup: ["npm ci"] })];
+    assert.equal(new Set([first, ...others]).size, 5);
+    assert.deepEqual([environmentWith({ SPEC_RALPH_CHANGED_FILES: "/no/such/list" }), environmentWith({}, { cwd: T.root })], [null, null], "a part that cannot be read");
+
+    const inWorkspace = { SPEC_RALPH_WS: workspace };
+    const before = start(inWorkspace);
+    assert.deepEqual(before.files, { ...filesOf(api), siblings: { "libs/web": filesOf(web) } });
+    write(path.join(web, "package.json"), '{"name":"web"}\n');
+    const after = start(inWorkspace);
+    assert.notEqual(after.environment_fingerprint, before.environment_fingerprint, "another repo of the workspace changed its dependencies");
+    write(path.join(workspace, "stray.txt"), "");
+    const beside = start(inWorkspace);
+    assert.deepEqual([beside.files.siblings, beside.environment_fingerprint], [null, null]);
+    assert.deepEqual(start({ SPEC_RALPH_WS: path.join(workspace, "none") }).files.siblings, {});
   });
 
   await t.test("the files of a worktree", async (t) => {
@@ -440,7 +486,7 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
 
   await t.test("a build with the switch off stores none of the records", async () => {
     assert.deepEqual(settingsOf(offBuild), { test_lifecycle: false, health_audit: "flagged" });
-    const { stored: tried, result } = await recordTry(offBuild, { "src/f1.txt": "1\n" });
+    const { stored: tried, result } = otherTries[0].value;
     const state = read(offBuild.state_file);
     assert.ok(receiptsOf(T.stateDir, offBuild.run_id).length > 0);
     assert.deepEqual([tried.runs, tried.test_change, state.container_runs], [undefined, undefined, undefined]);
@@ -481,6 +527,8 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
     assert.deepEqual([ran, rows.map(({ outcome }) => outcome), "runs" in rest], [true, ["caught"], false]);
     assert.ok(Number.isInteger(control.took_sec) && control.took_sec > 0 && control.took_sec < 60, `${control.took_sec} s`);
     for (const row of [control, ...rows[0].runs]) assert.deepEqual([row.run, row.stage, row.duration_ms], [undefined, undefined, undefined]);
+    const recorded = await runMutations({ ...options, checks: checkOf("flag"), testLifecycle: true });
+    assert.equal(recorded.checks[0].took_sec, control.took_sec, "reading what a run starts with is no part of the check's time");
   });
 
   await t.test("the prompt after a try names its unnoticed change, and a rerun of a rerun keeps the runs of both", async () => {
@@ -508,11 +556,8 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
   });
 });
 
-test("P-1.2 a try stores the tests, the test lines and the code lines it added and removed", async () => {
-  const [mjs, lua] = await Promise.all(LANGUAGES.map(async (language, i) => {
-    const change = { [grows(language)]: testCase("a") + testCase("d") + testCase("e"), [shrinks(language)]: testCase("b"), [`src/f${i + 1}.txt`]: "1\n2\n3\n" };
-    return (await recordTry(languageBuild, change, { task: `T-${i + 1}` })).stored.test_change;
-  }));
+test("P-1.2 a try stores the tests, the test lines and the code lines it added and removed", () => {
+  const [mjs, lua] = otherTries.slice(1).map(({ value }) => value.stored.test_change);
   const lines = { test_files: { added: 0, deleted: 0 }, test_lines: { added: 6, removed: 3 }, code_lines: { added: 3, removed: 0 } };
   assert.deepEqual(mjs, { ...lines, tests: { added: 2, removed: 1 } });
   assert.deepEqual(lua, { ...lines, tests: { added: null, removed: null } });
@@ -579,7 +624,11 @@ test("P-1.3 the report shows the runs and the time of each stage, and how much r
     ["no files", [ran(1000, { files: null })], ["1", "1 s", none, none]],
     ["no environment", [ran(1000, { environment: null })], ["1", "1 s", none, none]],
     ["files, but no time", [ran(null)], ["1", none, "0", none]],
-    ["comparable runs beside one that is not", [ran(1000), ran(2000), ran(4000, { files: null })], ["3", "7 s", "1, 1 of 3 runs not recorded", "2 s"]],
+    ["comparable runs beside one that is not", [ran(1000), ran(2000), ran(4000, { files: null })], ["3", "7 s", "1, 1 of 3 runs not recorded", "2 s, 1 of 3 runs not recorded"]],
+    ["one of two timed runs that cannot be compared", [ran(1000, { files: null }), other(5000)], ["2", "6 s", "0, 1 of 2 runs not recorded", "0 s, 1 of 2 runs not recorded"]],
+    ["a repeat without a time beside one with it", [ran(1000), ran(2000), ran(null)], ["3", "3 s, 1 of 3 runs not recorded", "2", "2 s, 1 of 3 runs not recorded"]],
+    ["only a repeat without a time", [ran(1000), ran(null)], ["2", "1 s, 1 of 2 runs not recorded", "1", none]],
+    ["an environment that could not be read before the runs", [1000, 2000].map((ms) => ran(ms, { environment_fingerprint: null })), ["2", "3 s", none, none]],
     ["entries that share a run", [ran(1000, { run: "shared" }), ran(1000, { run: "shared" })], ["1", "1 s", "0", "0 s"]],
     ["a run listed before the one it repeats", [ran(1000, { started_at: "2026-12-29T00:00:02.000Z" }), ran(2000, { started_at: "2026-12-29T00:00:01.000Z" })], ["2", "3 s", "1", "1 s"]],
     ["a run without a start time after one that has it", [ran(1000, { started_at: "2026-12-29T00:00:01.000Z" }), ran(2000)], ["2", "3 s", "1", "1 s"]],
@@ -625,10 +674,11 @@ test("P-1.3 the report shows the runs and the time of each stage, and how much r
   const [web, db] = [{ service: "web", image: "image-1" }, { service: "db", image: "image-2" }];
   assert.equal(environmentWith({ images: null }), null, "the images could not be read");
   assert.equal(environmentWith({ images: { c1: web, c2: { service: "db", image: null } } }), null, "one image could not be read");
+  assert.equal(environmentWith({ images: { c1: web }, changed_files_sha256: null }), null, "the changed-file list could not be read");
   assert.equal(environmentWith({ environment_sha256: undefined, recipe_digest: "recipe-1" }), "recipe-1");
   assert.equal(environmentWith({ images: { c1: web, c2: db } }), environmentWith({ images: { c3: db, c4: web } }));
-  const environments = [{}, { images: { c1: web } }, { images: { c1: web, c2: db } }, { images: { c1: { ...web, image: "image-2" } } }, { images: { c1: web }, environment_sha256: "env-2" }].map(environmentWith);
-  assert.equal(new Set(environments).size, environments.length, "another recipe or image is another environment");
+  const environments = [{}, { images: { c1: web } }, { images: { c1: web, c2: db } }, { images: { c1: { ...web, image: "image-2" } } }, { images: { c1: web }, environment_sha256: "env-2" }, { images: { c1: web }, changed_files_sha256: "list-1" }].map(environmentWith);
+  assert.equal(new Set(environments).size, environments.length, "another recipe, image or changed-file list is another environment");
 
   const inBatch = (n, proof) => ({ ...receipt(n, "test-1"), file_proofs: [{ runner: "playwright", batch_execution_id: "PW-1", wall_ms: 1500, ...proof }] });
   assert.deepEqual(containerRuns([inBatch(1, { file: "b.spec.ts" }), receipt(2, "test-1"), inBatch(3, { pin: "P-1.1" })]).map(({ run, duration_ms, cmd }) => [run, duration_ms, JSON.parse(cmd)]), [

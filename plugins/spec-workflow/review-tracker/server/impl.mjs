@@ -8949,7 +8949,7 @@ export function registerImplTools(tools, H) {
           ...(c.non_run ? { ran_no_test: true } : {}),
           ...(typeof c.vacuous === "string" && c.vacuous ? { vacuous: c.vacuous } : {}),
           ...(Array.isArray(c.missing_tests) && c.missing_tests.length ? { missing_tests: c.missing_tests.filter((f) => typeof f === "string") } : {}),
-          ...(c.run ? { run: c.run, stage: c.stage, started_at: c.started_at, duration_ms: c.duration_ms, files: c.files, environment_fingerprint: c.environment?.fingerprint ?? null } : {}),
+          ...(c.run ? { run: c.run, stage: c.stage, started_at: c.started_at, duration_ms: c.duration_ms, files: c.files, environment_fingerprint: c.environment_fingerprint ?? null } : {}),
         }));
         // An AC check that passes on the run's ORIGINAL base passes without the feature: it does not test
         // the AC (a plan defect, kind passed_on_base). On a later wave's base it may pass because an earlier wave delivered

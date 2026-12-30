@@ -25,7 +25,7 @@ import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
-import { identityOf, withIdentity } from "../server/check-identity.mjs";
+import { launchIdentity, recordOf, recordedRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
 
@@ -399,8 +399,17 @@ function askForVitestReport(cmd) {
   return { cmd: plan?.cmd ?? cmd, collect };
 }
 
+/**
+ * Runs a check. `identify` (see `launchIdentity`) is called with the options as the command starts, and the run carries what it gives.
+ */
+export async function runCheck(cmd, { identify, ...options }) {
+  const identity = identify?.(options);
+  const run = await startCheck(cmd, options);
+  return Number.isInteger(run.duration_ms) ? { ...run, ...identity } : run;
+}
+
 // A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false }) {
+async function startCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false }) {
   const repo = String(cmd).match(LEADING_REPO_RE);
   if (repo) {
     cmd = String(cmd).slice(repo[0].length);
@@ -409,7 +418,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
   if (vitestReport) {
     const asked = askForVitestReport(cmd);
     try {
-      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport });
+      const run = await startCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport });
       return { ...run, vitestReport: asked.collect() };
     } catch (e) { asked.collect(); throw e; }
   }
@@ -417,7 +426,7 @@ export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, l
     // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
     const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
-      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
+      const run = await startCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
       return { ...run, report: report.collect() };
     } catch (e) { report.collect(); throw e; }
   }
@@ -1053,14 +1062,13 @@ export function reproVerdict(run, log, wt, cmd, testGlobs, test) {
 }
 
 // The start of an iteration: verify the proposed reproductions, put back the verified ones and run them.
-async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host", identify, environmentFingerprint }) {
+async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, timeoutSec, testGlobs, judge = "host", identify }) {
   const kept = []; // verified now or earlier: checks of this iteration
   const outcomes = []; // one per reproduction handled, for result.json
   const rejected = []; // shown to the executor as prose
   const runIt = async (r, log, outcome) => {
-    const identity = identify("reviewer test");
-    const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-    if (identity) outcome.start_run = { ...identity, cmd: r.cmd, duration_ms: run.duration_ms, environment_fingerprint: environmentFingerprint() };
+    const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS, identify: identify("reviewer test") });
+    if (run.run) outcome.start_run = { cmd: r.cmd, ...recordOf(run) };
     await haltIfStopping();
     return run;
   };
@@ -1351,9 +1359,8 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
       continue;
     }
     const log = path.join(outDir, `repro-check-${k.id}.log`);
-    const identity = identify("reviewer test");
-    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS });
-    let row = applyDelta(check, checkResult(check, withIdentity(run, identity), { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const { report, vitestReport, ...run } = await runCheck(k.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log, ...REPRO_REPORTS, identify: identify("reviewer test") });
+    let row = applyDelta(check, checkResult(check, recordedRow(run), { revision: head, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     const blocked = reproCannotStart(run, logText(log).replace(ANSI_STRIP, ""));
     if (blocked) {
       rows.push({ ...row, blocked, execution_status: "did_not_run", acceptance_valid: false, acceptance_reason: `not run: ${blocked}` });
@@ -1385,7 +1392,7 @@ function readMutationFile(file) {
   const j = readJson(path.resolve(file), "mutation file");
   if (typeof j?.base !== "string" || !j.base || !["string", "undefined"].includes(typeof j.claims_file) || !Array.isArray(j.confirmed ?? []))
     throw new InfraError(`mutation file ${file}: want {"base", "claims_file", "confirmed": []}`);
-  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [], testLifecycle: j.test_lifecycle === true };
+  return { base: j.base, claimsFile: j.claims_file, confirmed: j.confirmed ?? [] };
 }
 
 function readSetup(file) {
@@ -1758,12 +1765,9 @@ async function laneIter(flags, outDir, partial) {
   const changedEnv = (revision, name) => ({ ...checkEnv, SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, name), changedPathList(wt, changedFrom, revision)) });
 
   const testLifecycle = flags["test-lifecycle"] === "1";
-  const identify = (stage) => (testLifecycle ? identityOf(stage, wt) : null);
-  const environmentFingerprint = () => environmentReceipt(wt, pathEnv, setup).fingerprint;
-  const runRow = async (stage, c, options) => {
-    const identity = identify(stage);
-    return withIdentity(await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec: checkTimeout, ...options }), identity);
-  };
+  const identify = (stage) => (testLifecycle ? launchIdentity(stage, setup) : undefined);
+  const runRow = async (stage, c, options) =>
+    recordedRow(await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec: checkTimeout, ...options, identify: identify(stage) }));
 
   const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
@@ -1775,7 +1779,7 @@ async function laneIter(flags, outDir, partial) {
     const { readClaims, runMutations } = await import("./mutation-run.mjs");
     const { claimsFile, ...plan } = mutationPlan;
     const { claims, problem } = readClaims(claimsFile);
-    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch) });
+    const mutation = await runMutations({ ...runOptions, ...plan, claims, conflict: Boolean(conflictBranch), testLifecycle });
     return { mutation: { ...mutation, ...(problem && { claims_problem: problem }) } };
   };
   const wrongCodeRows = async (allPassed, revision, extraEnv) => {
@@ -1917,7 +1921,7 @@ async function laneIter(flags, outDir, partial) {
   const reproList = readRepros(abs("repros-file"));
   const judge = reproJudge(abs("repros-file"));
   const repro = reproList.length
-    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify, environmentFingerprint })
+    ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify })
     : null;
   if (repro) partial.repros = repro.outcomes;
   const reproText = repro ? reproSection(repro, base_sha) : "";
