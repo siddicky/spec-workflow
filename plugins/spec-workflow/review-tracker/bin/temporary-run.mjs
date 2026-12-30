@@ -54,7 +54,7 @@ async function run(tracker, name, mode, revision) {
     ...(state.repos && { SPEC_RALPH_WS: path.join(stateDir, "worktrees", "_merge") }),
   };
   stopOnSignals(here ? () => takeOut(here, [test]) : () => {}, async () => {});
-  const runIn = (dir) => storedTestRow({}, test, commit, { dir, log, environment: environmentReceipt(dir, state.path_env, repo.setup), pathEnv: state.path_env, extraEnv, timeoutSec: state.check_timeout_sec, identify: () => undefined });
+  const runIn = (dir) => storedTestRow({}, test, commit, { dir, log, ...(here && { tracked: null }), environment: environmentReceipt(dir, state.path_env, repo.setup), pathEnv: state.path_env, extraEnv, timeoutSec: state.check_timeout_sec, identify: () => undefined });
   const inThrowaway = () => withThrowawayWorktree({
     repo: repo.path, worktree: path.join(stateDir, "worktrees", `temporary-run-${process.pid}`), suffix: "commit", holds: `commit ${commit}`, headSha: commit,
     setup: repo.setup, secretFiles: repo.secretFiles, pathEnv: state.path_env, extraEnv, setupTimeoutSec: SETUP_TIMEOUT_SEC, runDir, onStep: () => {},

@@ -3,7 +3,7 @@ import { twinRunner, vitestFlags } from "./test-reports.mjs";
 const REPORTER_SOURCE = (report) => `import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 const realPath = (file) => { try { return fs.realpathSync(file.startsWith("file:") ? fileURLToPath(file) : file); } catch { return file; } };
-const testsIn = (task) => task.type === "suite" ? task.tasks.flatMap(testsIn) : [task];
+const testsIn = (tasks, suites) => tasks.flatMap((task) => task.type === "suite" ? testsIn(task.tasks, [...suites, task.name]) : [{ task, suites }]);
 const FRAME = /^\\s*at (?:.*?\\((.+):(\\d+):(\\d+)\\)|(?:async )?(.+):(\\d+):(\\d+))$/;
 const afterMessage = (message, stack) => stack.includes(message) ? stack.slice(stack.indexOf(message) + message.length) : stack;
 const framesOf = ({ message, stack }) => afterMessage(String(message ?? ""), String(stack ?? "")).split("\\n")
@@ -15,8 +15,8 @@ export default class {
   #write(files) {
     if (this.#written) return;
     this.#written = true;
-    const tests = files.filter(({ meta }) => !meta?.typecheck).flatMap((file) => testsIn(file).map(({ name, mode, fails, result }) => ({
-      file: realPath(file.filepath), title: name, state: result?.state ?? mode, hooks: result?.hooks ?? {}, fails: Boolean(fails),
+    const tests = files.filter(({ meta }) => !meta?.typecheck).flatMap((file) => testsIn(file.tasks, []).map(({ task: { name, mode, fails, result }, suites }) => ({
+      file: realPath(file.filepath), title: name, suites, state: result?.state ?? mode, hooks: result?.hooks ?? {}, fails: Boolean(fails),
       errors: (result?.errors ?? []).map((error) => ({ message: String(error.message ?? "").split("\\n")[0], frames: framesOf(error) })),
     })));
     fs.writeFileSync(${JSON.stringify(report)}, [...tests, { end: true }].map((line) => JSON.stringify(line) + "\\n").join(""));
@@ -28,7 +28,7 @@ export default class {
 const NAMES_REPORTER = /(?<![\w-])--reporter(?![\w-])/;
 
 /**
- * The tracker's own Vitest report of a run: which tests of which file ran, how each ended, how far its hooks came, whether it is
+ * The tracker's own Vitest report of a run: which tests of which file and which suites ran, how each ended, how far its hooks came, whether it is
  * marked as an expected failure (`fails`), and the message and stack frames of its errors. `dir` is an
  * absolute path that is private to the run and needs no quoting in a shell. `cmd` is the command with the reporter added; the caller
  * writes `files` before it runs that, and reads `report` afterwards (`bodyProof` reads its text). The reporter writes one JSON line per

@@ -1453,8 +1453,12 @@ async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraE
 
 const STORED_REPORTS = { ...REPRO_REPORTS, nodeReport: { named: true } };
 
-/** Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. */
-async function runStoredTest(test, { dir, log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
+/**
+ * Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. Before
+ * that the tracked files go back to the commit `tracked`, whatever a command changed in them; null leaves them as they are.
+ */
+async function runStoredTest(test, { dir, tracked, log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
+  if (tracked) git(dir, ["read-tree", "--reset", "-u", tracked]);
   try {
     return await whilePlaced(dir, test, async () => {
       const run = await runCheck(test.cmd, { cwd: dir, pathEnv, extraEnv, timeoutSec, log, ...STORED_REPORTS, identify: identify(stage) });
@@ -1473,7 +1477,7 @@ const recordAt = (commit, cmd, { exit, ...run }) => ({ commit, cmd, exit, ...rec
 
 /** The run on the reviewed commit, where the test has to fail: `failed_tests`, or `not_kept` with the reason; `passes` when it demonstrates nothing. */
 async function runOnReviewedCommit(test, commit, testGlobs, options) {
-  const judged = await runStoredTest(test, { ...options, stage: "reviewer test" }, (run, evidence) => {
+  const judged = await runStoredTest(test, { ...options, tracked: commit, stage: "reviewer test" }, (run, evidence) => {
     const { ok, reason } = reproVerdict(run, options.log, options.dir, test.cmd, testGlobs, judgedTest(test));
     return { run: recordAt(commit, test.cmd, run), passes: run.exit === 0 && !run.timed_out, tail: outputTail(options.log), ...(ok ? failedOnReview(evidence) : { not_kept: reason }) };
   });
@@ -1482,13 +1486,14 @@ async function runOnReviewedCommit(test, commit, testGlobs, options) {
 
 /**
  * The row of a run of a stored test on `commit`, on a lane and at a merge: accepted only when every test that failed on the reviewed
- * commit has passed. `check` names the row; `options` are those of the run, with `environment`, the receipt of the checkout.
+ * commit has passed. `check` names the row; `options` are those of the run, with `environment`, the receipt of the checkout. `tracked` is
+ * the commit of this checkout when `commit` names those of several repos, or null to run on files that are not committed yet.
  */
-export async function storedTestRow(check, test, commit, { environment, stage = "reviewer test", ...options }) {
+export async function storedTestRow(check, test, commit, { environment, stage = "reviewer test", tracked = commit, ...options }) {
   const { dir, log } = options;
   const own = { ...check, cmd: test.cmd, commit, check_kind: "static_assertion" };
   const refuse = (row, reason) => ({ ...row, acceptance_valid: false, acceptance_reason: reason });
-  const row = await runStoredTest(test, { ...options, stage }, (run, evidence) => {
+  const row = await runStoredTest(test, { ...options, tracked, stage }, (run, evidence) => {
     const { report, vitestReport, testLines, ...ran } = run;
     const result = applyDelta(own, checkResult(own, recordedRow(ran), { revision: commit, cwd: dir, environment }));
     const text = evidence.text.replace(ANSI_STRIP, "");
@@ -2308,6 +2313,7 @@ async function laneIter(flags, outDir, partial) {
     }
   }
 
+  takeOut(wt, keptTests);
   const committed = commitWork(wt, branch, iter, secretFiles);
   const head_sha = headSha(wt);
   if (conflict && setupFailed(setupResults)) {

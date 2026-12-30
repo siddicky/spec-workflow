@@ -326,9 +326,10 @@ async function runStoredTests(manifest, { outcome, outDir, pathEnv, timeoutSec, 
     for (const [k, { test, carried, ...check }] of list.entries()) {
       const alias = check.cmd.match(SR_REPO_RE)?.[1];
       const dir = cwdOf(check.cmd);
-      const row = await storedTestRow(check, test, revision, { environment: environmentFor(manifest, dir, pathEnv, alias), stage: "merge", dir, log: path.join(outDir, `tcheck-${k + 1}.log`),
+      const commit = alias ? revision[alias] : revision;
+      const row = await storedTestRow(check, test, revision, { tracked: commit, environment: environmentFor(manifest, dir, pathEnv, alias), stage: "merge", dir, log: path.join(outDir, `tcheck-${k + 1}.log`),
         pathEnv, extraEnv: envOf(check.cmd), timeoutSec, identify: (stage) => identifyIn(manifest, stage) });
-      rows.push({ ...row, commit: alias ? revision[alias] : revision });
+      rows.push({ ...row, commit });
     }
     return rows;
   });

@@ -438,7 +438,7 @@ export function reportedTests({ text, testLines, vitestReport, file }) {
   if (testLines || vitestReport) {
     const tests = testLines
       ? readTestLines(testLines, { parts: true })?.tests.map(({ suites, title, result }) => ({ name: [...suites, title].join(" > "), result }))
-      : vitestTestsOf(file, vitestReport)?.map(({ title, state }) => ({ name: title, result: VITEST_RESULTS[state] ?? "skipped" }));
+      : vitestTestsOf(file, vitestReport)?.map(({ suites = [], title, state }) => ({ name: [...suites, title].join(" > "), result: VITEST_RESULTS[state] ?? "skipped" }));
     if (!tests) return { problem: "the runner's report was cut off, so it does not show which tests ran" };
     const names = tests.map(({ name }) => name);
     const twice = names.find((name, i) => names.indexOf(name) !== i);

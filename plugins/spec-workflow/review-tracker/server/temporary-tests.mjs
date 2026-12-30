@@ -33,6 +33,16 @@ export function pathIn(dir, rel) {
   return { abs };
 }
 
+/** pathIn for a stored test, which has no place behind a symbolic link either: the file there is another one than the path names. */
+function ownPathIn(dir, file) {
+  const found = pathIn(dir, file);
+  if (found.problem) return found;
+  for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) {
+    if (fs.lstatSync(path.join(dir, folder), { throwIfNoEntry: false })?.isSymbolicLink()) return { problem: `FILE ${file} lies behind the symbolic link ${folder}` };
+  }
+  return found;
+}
+
 /** The stored bytes of a test. Throws NotPlaced when they are gone or no longer have the digest they were stored with. */
 export function storedBytes({ file, content_file, content_sha256 }) {
   let bytes;
@@ -46,7 +56,7 @@ export function storedBytes({ file, content_file, content_sha256 }) {
 }
 
 function targetOf(dir, { file }) {
-  const { abs, problem } = pathIn(dir, file);
+  const { abs, problem } = ownPathIn(dir, file);
   if (problem) throw new NotPlaced(problem);
   if (isTracked(dir, "HEAD", file)) throw new NotPlaced(`${file} is a tracked file of this commit, so the stored test cannot be put there`);
   if (isIgnored(dir, file)) throw new NotPlaced(`${file} is ignored by git, so a copy left there would not be noticed`);
@@ -82,7 +92,7 @@ function removeEmptyFolders(dir, folder) {
  */
 export function takeOut(dir, tests) {
   return tests.filter(({ file }) => {
-    const { abs, problem } = pathIn(dir, file);
+    const { abs, problem } = ownPathIn(dir, file);
     if (problem || isTracked(dir, "HEAD", file)) return false;
     runGit(dir, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", file]);
     const isThere = fs.lstatSync(abs, { throwIfNoEntry: false }) !== undefined;

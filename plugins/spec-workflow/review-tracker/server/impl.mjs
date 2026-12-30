@@ -2984,11 +2984,12 @@ export function registerImplTools(tools, H) {
   // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
   // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
   const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
+  /** With the test lifecycle on, a reviewer's test is a check of its task, so nothing asks for a receipt under the task's own id. */
+  const isCheckedByTest = (s, task, checks = []) => LC.lifecycleOn(s) && (checks.some((row) => row.repro) || verifiedRepros(task).length > 0);
   /** laneRuntimeClaims with the test lifecycle on: a reviewer's test has receipts of its own or needs none, and it is a check of its task. */
   const claimsBesideStoredTests = (s, task, checks) => {
     const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...checks.filter((row) => !row.repro)]);
-    const isCheckedByTest = checks.some((row) => row.repro) || verifiedRepros(task).length > 0;
-    return ids.length || isCheckedByTest ? ids : [task.id];
+    return ids.length || isCheckedByTest(s, task, checks) ? ids : [task.id];
   };
   const laneRuntimeClaims = (s, task, checks = []) => {
     if (LC.lifecycleOn(s)) return claimsBesideStoredTests(s, task, checks);
@@ -3005,7 +3006,8 @@ export function registerImplTools(tools, H) {
     if (!Array.isArray(checks)) checks = [];
     return [...new Set([...laneRuntimeClaims(s, task, checks), ...Object.keys(row?.runtime_evidence ?? {})])];
   };
-  const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
+  const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))))
+    .filter((t) => !isCheckedByTest(s, t));
 
   // ---------- the environment a deployment starts from (PD-3, PD-7, P-4, P-8) ----------
   // The approved environment of a new-rules build's repos, read now.
@@ -6720,11 +6722,12 @@ export function registerImplTools(tools, H) {
     const held = heldBranches(s);
     return s.lanes.filter((l) => l.status === "done" && !l.merged && !held.has(l.branch));
   };
-  // The first commit of the lane's branch since the build's base that has a file at the path of one of its task's stored tests.
-  const heldStoredTest = (s, lane) => {
+  const laneTip = (s, lane) => git(repoPath(s, laneRepo(s, lane)), ["rev-parse", "--verify", "-q", `refs/heads/${lane.branch}`], { allowFail: true });
+  // The first commit up to `tip`, the lane's, since the build's base that has a file at the path of one of its task's stored tests.
+  const heldStoredTest = (s, lane, tip) => {
     const { path: repo, base_sha } = repoOf(s, laneRepo(s, lane));
     const tests = (taskOf(s, lane.task_id).repros ?? []).filter(isActiveRepro);
-    const held = commitWithTest(repo, base_sha, lane.accepted_head ?? `refs/heads/${lane.branch}`, tests);
+    const held = commitWithTest(repo, base_sha, tip, tests);
     return held ? [{ lane, ...held }] : [];
   };
   const mergeOnlyCall = (s) => `route_wave {"run_id":"${s.run_id}","candidates":[]}`;
@@ -10088,7 +10091,9 @@ export function registerImplTools(tools, H) {
       if (staleMerge.length) {
         throw new ToolError(`cannot merge lane(s) with unverified or pre-upgrade divergent diff evidence: ${staleMerge.map(({ issue }) => issue.reason).join("; ")}`);
       }
-      const holders = LC.lifecycleOn(s) ? mergeable(s).flatMap((lane) => heldStoredTest(s, lane)) : [];
+      // a lane without a branch is left to the worker, which reports it
+      const scanned = LC.lifecycleOn(s) ? mergeable(s).map((lane) => ({ lane, tip: laneTip(s, lane) })).filter(({ tip }) => tip) : [];
+      const holders = scanned.flatMap(({ lane, tip }) => heldStoredTest(s, lane, tip));
       if (holders.length) throw new ToolError(`cannot merge ${holders.map(({ lane, commit, test }) => `${lane.id}: commit ${commit} of its branch ${lane.branch} holds ${test.file}, the path of the stored test ${lane.task_id}/${test.id}`).join("; ")}. No commit may hold it: reset_lane the lane and run its task again`);
       const moved = mergeable(s).filter((l) => l.accepted).map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) })).filter(({ l, tip }) => tip !== l.accepted_head);
       if (moved.length) throw new ToolError(`accepted lane(s) moved since the operator accepted them: ${moved.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip ?? "(missing)"}, accepted_head ${l.accepted_head}`).join("; ")} — reset the branch to its accepted_head, then assign_wave_merge again`);
@@ -10100,6 +10105,8 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`lane branch(es) moved since their recorded head: ${drifted.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip}, recorded head ${l.last_head_sha}`).join("; ")} — reset the branch to its recorded head or reset_lane before merging`);
       }
       const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(l.accepted ? { sha: l.accepted_head } : {}), ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
+      // the worker merges the commit that was scanned, wherever the branch is by then
+      for (const { lane, tip } of scanned) lanes.find(({ id }) => id === lane.id).sha = tip;
       const dir = wave.verification_attempts?.length ? od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : od(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
