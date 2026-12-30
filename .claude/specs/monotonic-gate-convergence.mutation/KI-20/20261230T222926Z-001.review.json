@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-30T22:29:59.743Z",
+  "go": "Approve one review (Recommended)",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "096f1b592de8313733efdb39b4e5d10181cd24c7c2f8f24a5410689fcacd33db",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4:   DemoteUnanswered = \"always\" BECAUSE the always branch still demotes every unanswered FIXED verdict in the normal check, and Broken.cfg still detects a second unanswered FIXED verdict closing a task with no review rule.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4:   DemoteUnanswered = \"always\" BECAUSE the always branch still covers both review-rule settings, and the new disjunction is false in Broken.cfg when the task has no review rule, preserving the counterexample there.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}
