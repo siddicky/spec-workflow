@@ -18,9 +18,10 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
-import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { TEST_PATH_RE, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
@@ -28,8 +29,10 @@ import { gitReportedPath } from "../server/reference-oracle.mjs";
 import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
-import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
+import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, STATIC_TOOLS, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
+
+const shellSyntax = createRequire(new URL("../server/package.json", import.meta.url))("sh-syntax/sync");
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -702,15 +705,75 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
   return missing;
 }
 
-const NAME_FILTER = String.raw`(?:--test-(?:name|skip)-pattern|--testNamePattern|-[tk])`;
-const NAME_FILTERS = new RegExp(String.raw`(?<=\s)(?:(["'])${NAME_FILTER}=.*?\1|${NAME_FILTER}(?:=|\s+)(?:"[^"]*"|'[^']*'|[^\s"';&|])+)`, "g");
+const wordText = ({ parts }) => parts.map((part) => {
+  if (part.type === "Lit") return part.value.replace(/\\([^])/g, "$1");
+  if (part.type === "DblQuoted") return wordText(part);
+  return part.type === "SglQuoted" ? part.value : "";
+}).join("");
 
-/** The test files of `commit` that `cmd` names and runs: those an [extends] check can extend. The value of a name filter names none. */
+// The options of test runners and of what starts them that take no value. Any other option takes the next word.
+const OPTION_WITHOUT_VALUE = new RegExp(`^(?:-[ilqsvxy]+|--(?:no-[\\w-]+|${[
+  "test|test-only|test-force-exit|test-update-snapshots|enable-source-maps|expose-gc|trace-(?:warnings|uncaught|deprecation)|throw-deprecation",
+  "experimental-(?:strip-types|transform-types|test-coverage|test-module-mocks|test-snapshots|vm-modules|sqlite)",
+  "run|globals|coverage|silent|passWithNoTests|typecheck|runInBand|ci|verbose|quiet|colors|json|detectOpenHandles|forceExit|findRelatedTests|runTestsByPath",
+  "lf|ff|nf|last-failed|failed-first|exitfirst|showlocals|strict|strict-markers|strict-config|disable-warnings|stepwise",
+  "testdox|stop-on-failure|stop-on-error|headed|forbid-only|yes|offline|recursive|if-present|release",
+].join("|")})?)$`);
+const MOVES_SHELL = new Set(["cd", "pushd", "popd"]);
+const STARTS_ANOTHER = new Set(["env", "command"]);
+
+/** `cmd` with `_` for each word that is no file operand of its test runner, or of its programs when it names no known runner. Empty when no shell can read it. */
+function withRunnerOperands(cmd) {
+  const calls = [];
+  const changes = [];
+  const replace = ({ start, end }, by = "_") => changes.push({ start, end, by });
+  try {
+    shellSyntax.walk(shellSyntax.parse(cmd), (node) => {
+      if (node?.type === "CallExpr" && node.args?.length) calls.push(node.args.map((word) => ({ start: word.start, end: word.end, text: wordText(word) })));
+      if (node?.type === "Assign") replace(node, "_=");
+      if (node?.type === "Redirect" && !node.hdoc) replace(node, ">_");
+      if (node?.type === "TestClause") replace(node, "true");
+      return true;
+    });
+  } catch {
+    return "";
+  }
+  const programOf = (words) => path.basename(words.find(({ text }) => !STARTS_ANOTHER.has(text) && !/^\w+=/.test(text))?.text ?? "");
+  const others = calls.filter((words) => !MOVES_SHELL.has(programOf(words)));
+  const programs = others.filter((words) => !INSPECT_ONLY.has(programOf(words)));
+  const runners = programs.filter((words) => [TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE].some((names) => names.test(words.map(({ text }) => text).join(" "))));
+  const counted = runners.length ? runners : programs.filter((words) => !words.some(({ text }) => STATIC_TOOLS.has(path.basename(text))));
+  for (const words of others) {
+    if (!counted.includes(words)) {
+      for (const word of words) replace(word);
+      continue;
+    }
+    const isShell = /^(?:ba|da|z)?sh$/.test(programOf(words));
+    for (const [i, { text, ...word }] of words.entries()) {
+      const before = words[i - 1]?.text ?? "";
+      if (isShell && /^-[a-z]*c$/.test(before)) replace(word, `'${withRunnerOperands(text).replaceAll("'", "'\\''")}'`);
+      else if (text.startsWith("-") ? /[=/]/.test(text) : /^\w+=/.test(text)) replace(word);
+      // a value without a dot and a slash names no file: `-m pytest`, `--filter app`
+      else if (/^-[^=]*$/.test(before) && !OPTION_WITHOUT_VALUE.test(before) && /[./]/.test(text)) replace(word);
+    }
+  }
+  const bytes = Buffer.from(cmd);
+  let text = "";
+  let at = 0;
+  for (const { start, end, by } of changes.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (start < at) continue;
+    text += bytes.subarray(at, start) + by;
+    at = end;
+  }
+  return text + bytes.subarray(at);
+}
+
+/** The test files of `commit` that `cmd` gives its test runner as a file: those an [extends] check can extend. */
 export function namedTestsAt(wt, cmd, testGlobs, commit) {
   const isTest = testPathMatcher(testGlobs);
   const tracked = git(wt, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", `${commit}`], null).out.split("\0");
-  const unfiltered = cmd.replace(NAME_FILTERS, "");
-  return tracked.filter((file) => isTest(file) && commandRunsFile(unfiltered, file));
+  const operands = withRunnerOperands(cmd);
+  return tracked.filter((file) => isTest(file) && commandRunsFile(operands, file));
 }
 
 // The missing test files of a [new] or [extends] test check that exited 0 (else []): exit 0 with files absent means the runner
@@ -718,7 +781,10 @@ export function namedTestsAt(wt, cmd, testGlobs, commit) {
 const NEW_TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
 export function newCheckMissingTests(wt, check, row, testGlobs = []) {
   if (!["new", "extends"].includes(row.behavior) || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
-  return missingNamedTests(wt, check.cmd, testGlobs);
+  const missing = missingNamedTests(wt, check.cmd, testGlobs);
+  if (row.behavior === "new") return missing;
+  const operands = checkTokens(withRunnerOperands(check.cmd)).map(({ token }) => normRel(token));
+  return missing.filter((file) => operands.includes(file));
 }
 
 // Resolve the effective diff base for fromSha..toSha: when fromSha is not an ancestor of toSha

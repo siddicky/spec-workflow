@@ -177,7 +177,7 @@ Tag a check `[extends]`, beside or in place of `[new]`, when its step adds cases
 | AC-2 | 2 | [behavioral_test] [extends] `npx vitest run src/price.test.ts` |
 ```
 
-- The command names the test file to extend by its path from the folder the command runs in (`cd app && ...` is followed), and that file is on the base. Otherwise the plan is refused. A folder, a glob or a package script names no file.
+- The command names the test file to extend by its path from the folder the command runs in (`cd app && ...` is followed), and that file is on the base. Otherwise the plan is refused. A folder, a glob or a package script names no file. Neither does the value of an option, a redirection or a word of another command in the same line (`echo <file> && ...`). An option the harness does not know is read as taking the next word as its value, so write the file before such an option.
 - The check may pass on the base. That is no plan defect, and the lane is told to add its cases to that file.
 - The lane's check counts only when the lane's own diff of that file adds a test case, a new row in a table of cases included, or adds or changes an assertion. A comment, a blank line, a new layout, text inside a string or a test marked as skipped is no such change.
 - The wrong answers of the pins run against the check as for any criterion. They show whether the added case checks the behaviour.
