@@ -2113,7 +2113,7 @@ export function reproCmdProblem(cmd, file) {
 
 // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones
 // with the command that was rejected, so the next reviewer sees what did not run).
-export function reproFactLines(task, lane, { monotonicGate = false, storedOnly = false } = {}) {
+export function reproFactLines(task, lane, { monotonicGate = false } = {}) {
   const clip = (t) => (String(t).length > 160 ? `${String(t).slice(0, 160)}…` : String(t));
   return (task.repros ?? []).flatMap((r) => {
     if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}`];
@@ -2121,7 +2121,7 @@ export function reproFactLines(task, lane, { monotonicGate = false, storedOnly =
       return [`- Reproduction ${r.id} (${r.behaviour}) could not be confirmed or refuted in the container: ${r.unresolved_reason ?? "no reason was recorded"}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}${r.unresolved_kind === "command_shape" ? `. ${REPRO_DIRECT_RUNNER_HINT}` : ""}`];
     if (r.status !== "verified") return [];
     const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
-    const file = storedOnly ? `stored at \`${r.content_file}\` (no commit holds it; it runs as \`${r.file}\`)` : `\`${r.file}\``;
+    const file = r.verified_on?.failed_tests === undefined ? `\`${r.file}\`` : `stored at \`${r.content_file}\` (no commit holds it; it runs as \`${r.file}\`)`;
     return [`- Reproduction ${r.id} (${r.behaviour}): ${file}, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
   }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
 }
@@ -2158,6 +2158,7 @@ const STORED_TEST_RULES = [
   "- The tests and their names must not depend on the product: write them out, and never make them from what the code under test returns.",
   "",
 ];
+const storedTestRules = (s) => (LC.lifecycleOn(s) ? STORED_TEST_RULES : []);
 
 const REPRO_WRAPPER_RULE = "- CMD must start the same way the step's own check commands do, run from the repo root, except when they go through a repository wrapper script (`npm test`, `make test`, `./scripts/test.sh` and the like): then CMD calls the test runner that wrapper calls. A command whose program cannot start (exit 126 or 127) is dropped with its test.";
 const REPRO_DIRECT_RUNNER_RULE = "- Run the one file with the test runner directly, as a single-file command (`node --test tests/x.test.mjs`, `python -m pytest tests/test_x.py`, `npx vitest run tests/x.test.ts`): a wrapper runs the whole suite or picks its own files, so its result says nothing about this one.";
@@ -2983,13 +2984,17 @@ export function registerImplTools(tools, H) {
   // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
   // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
   const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
-  // Whether a reviewer's test has no container claim of a check: its own receipts judge it, or no commit holds the file it needs.
-  const hasOwnProof = (s) => s.repro_container?.on || LC.lifecycleOn(s);
+  /** laneRuntimeClaims with the test lifecycle on: a reviewer's test has receipts of its own or needs none, and it is a check of its task. */
+  const claimsBesideStoredTests = (s, task, checks) => {
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...checks.filter((row) => !row.repro)]);
+    const isCheckedByTest = checks.some((row) => row.repro) || verifiedRepros(task).length > 0;
+    return ids.length || isCheckedByTest ? ids : [task.id];
+  };
   const laneRuntimeClaims = (s, task, checks = []) => {
+    if (LC.lifecycleOn(s)) return claimsBesideStoredTests(s, task, checks);
     const kept = checks.filter((row) => !reproRetired(task, row));
-    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept.filter((row) => !row.repro || !hasOwnProof(s))]);
-    const isCheckedByTest = LC.lifecycleOn(s) && (kept.some((row) => row.repro) || verifiedRepros(task).length > 0);
-    return ids.length || kept.length < checks.length || isCheckedByTest ? ids : [task.id];
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept.filter((row) => !s.repro_container?.on || !row.repro)]);
+    return ids.length || kept.length < checks.length ? ids : [task.id];
   };
   // The claims of a lane's latest recorded iteration (D3): those of the row's own result checks, plus the receipts the row
   // holds. Not the task-level fallback alone: a row whose checks carry claims never needed a receipt for the task id.
@@ -7344,8 +7349,8 @@ export function registerImplTools(tools, H) {
   const mutationDir = (s, lane) => od(s, "lanes", lane.id, "mutation");
   const claimsUnconfirmed = (lane, task) => MU.unconfirmedClaims({ lane, confirmed: task.confirmed_claims });
 
-  const storedTestsText = (task) => {
-    const tests = (task.repros ?? []).filter(isActiveRepro);
+  const storedTestsText = (s, task) => {
+    const tests = LC.lifecycleOn(s) ? (task.repros ?? []).filter(isActiveRepro) : [];
     if (!tests.length) return null;
     const unproven = tests.every(({ status }) => status === "proposed") ? ` If that section keeps none of them: ${LC.withoutCheckText(task)}` : "";
     return `This task is checked by the reviewer's stored test ${tests.map(({ id }) => `${task.id}/${id}`).join(", ")}, listed below under "Stored tests of a reviewer". It has to pass.${unproven}`;
@@ -7378,10 +7383,12 @@ export function registerImplTools(tools, H) {
       out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
       for (const c of laneCks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\`${Number.isInteger(c.delta_of) && s.verification_baseline?.checks.some((x) => x.cmd === c.cmd && x.exit !== 0) ? " (this command already fails on the run's base: it passes when no failure line beyond the baseline ones remains, so fix the new failures named in the plan step)" : ""}`);
       out.push("Run them yourself before you stop; fix the code until they pass. Fix the code, not the checks.");
+    } else if (storedTestsText(s, task)) {
+      out.push("## Acceptance", storedTestsText(s, task));
     } else {
       out.push("## Acceptance");
       out.push(
-        LC.lifecycleOn(s) ? storedTestsText(task) ?? LC.withoutCheckText(task) : task.source === "gate-finding"
+        LC.lifecycleOn(s) ? LC.withoutCheckText(task) : task.source === "gate-finding"
           ? "This task has no automated check yet. Start with a test that reproduces the finding and fails on the current code, then make it pass. An independent reviewer attests from the diff."
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
@@ -7445,7 +7452,8 @@ export function registerImplTools(tools, H) {
           // a delta check lists only the failure lines that are new since the run's base, never the baseline noise
           if (Array.isArray(c.new_sigs) && c.new_sigs.length)
             out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
-          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), ...(c.note ? [`Note: ${c.note}.`] : []), "```", logTail(c.log), "```");
+          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
+        for (const c of failing) if (c.note) out.push(`Note on ${c.ac}: ${c.note}.`);
         for (const d of dropped) out.push(`### ${d.exit} \`${d.path}\``, `${d.reason}.`);
       }
       // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult
@@ -7582,7 +7590,7 @@ export function registerImplTools(tools, H) {
   const fixAttempt = (lane, iter) => ({ lane: lane.id, iter, attempt_id: lane.attempt_id });
   const verifiedRepros = (task) => (task.repros ?? []).filter((rep) => rep.status === "verified");
   const appendReproRun = (rep, run) => { (rep.runs ??= []).push(run); };
-  const isConvergeableUnconfirmed = (rep) => (rep.status === "rejected" && !rep.failed_on_review) ||
+  const isConvergeableUnconfirmed = (rep) => rep.status === "rejected" ||
     (rep.status === "unresolved" && ["command_shape", "test_shape"].includes(rep.unresolved_kind) && !rep.cites_stakes && parseCite(rep.cites).id !== "STAKES");
   const creditOnHead = (s, lane, task) => {
     const target = implRuntimeTarget(s, lane.id);
@@ -7821,10 +7829,6 @@ export function registerImplTools(tools, H) {
     return checks.every((row, i) => row === r.checks[i]) ? r : { ...r, all_passed: false, checks };
   }
 
-  // The head of the lane's last recorded try, or what its first one starts from.
-  const headAtAssignment = (s, lane) =>
-    lane.last_head_sha ?? git(repoPath(s, laneRepo(s, lane)), ["rev-parse", "-q", "--verify", `${lane.start_from}^{commit}`], { allowFail: true }) ?? lane.start_from;
-
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
   // there, verified ones put back and run, rejected ones shown in prose. A workspace run's command carries its repo like a plan check.
   function writeReprosFile(s, task, lane, outDir) {
@@ -7837,12 +7841,12 @@ export function registerImplTools(tools, H) {
       id: r.id, name: `${task.id}/${r.id}`, file: r.file, cmd: withRepo(multi(s) ? (r.repo ?? lr) : null, r.cmd), behaviour: r.behaviour, status: r.status,
       reviewed_sha: r.reviewed_sha, from_lane: r.from_lane, content_file: r.content_file, ...testFileDigests(s, r),
       last_run: r.last_run ?? null, reject_reason: r.reject_reason ?? null,
-      ...(isStored ? { failed_tests: r.verified_on?.failed_tests ?? null, refuted: r.refuted === true } : {}),
+      ...(isStored ? { failed_tests: r.verified_on?.failed_tests ?? null, refuted: r.refuted === true, tracker: s.tracker_file } : {}),
     }));
     const file = path.join(outDir, "repros.json");
     // judge "container": the tracker reruns verified reproductions in the approved service (runRepros), so lane-iter never
     // runs them on the host, whose runtime may not be the recipe's (a host PHP 7.4 for a PHPUnit that needs 8.4)
-    fs.writeFileSync(file, JSON.stringify({ judge: s.repro_container?.on ? "container" : "host", ...(isStored ? { tracker: s.tracker_file } : {}), repros: rows }, null, 2) + "\n");
+    fs.writeFileSync(file, JSON.stringify({ judge: s.repro_container?.on ? "container" : "host", repros: rows }, null, 2) + "\n");
     const ids = (st) => reps.filter((r) => r.status === st).map((r) => r.id);
     return { file, to_verify: ids("proposed"), carried: ids("verified"), not_kept: ids("rejected") };
   }
@@ -7875,11 +7879,13 @@ export function registerImplTools(tools, H) {
       }
       if (x.outcome === "verified" && !s.repro_container?.on) {
         rep.status = "verified";
-        rep.verified_on = { sha: isStored ? x.reviewed_sha : x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: (isStored ? x.reviewed_run : x).exit ?? null, at: H.nowIso(),
-          ...(isStored ? { failed_tests: x.failed_tests } : {}) };
-        if (isStored) addTestResult(rep, "reviewed commit", x.reviewed_run, false);
+        rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
+        if (isStored) {
+          rep.verified_on.failed_tests = x.failed_tests;
+          addTestResult(rep, "reviewed commit", x.reviewed_run, false);
+        }
         out.verified.push(rep.id);
-        H.pushEvent(s, `repro ${tag} verified: it fails on ${String(rep.verified_on.sha).slice(0, 10)}${x.same_commit === true ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);
+        H.pushEvent(s, `repro ${tag} verified: it fails on ${String(x.base_sha).slice(0, 10)}${x.same_commit === true ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);
       }
       if (rep.status !== "verified") continue;
       if (x.restored) out.restored.push(rep.id);
@@ -8711,7 +8717,8 @@ export function registerImplTools(tools, H) {
       const mutationFile = s.mutation === true ? path.join(outDir, "mutation.json") : null;
       if (mutationFile) {
         fs.mkdirSync(mutationDir(s, lane), { recursive: true });
-        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, headAtAssignment(s, lane)), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: task.confirmed_claims ?? [], ...(LC.lifecycleOn(s) ? { test_lifecycle: true } : {}) };
+        const laneHead = lane.last_head_sha ?? git(repoPath(s, lr), ["rev-parse", "-q", "--verify", `${lane.start_from}^{commit}`], { allowFail: true }) ?? lane.start_from;
+        const mutationPlan = { base: effectiveDiffBase(repoPath(s, lr), laneBase, laneHead), claims_file: MU.claimsPath(mutationDir(s, lane)), confirmed: task.confirmed_claims ?? [], ...(LC.lifecycleOn(s) ? { test_lifecycle: true } : {}) };
         fs.writeFileSync(mutationFile, JSON.stringify(mutationPlan, null, 2) + "\n");
       }
       fs.writeFileSync(setupFile, JSON.stringify(repoOf(s, lr).setup_cmds ?? [], null, 2) + "\n");
@@ -8815,7 +8822,8 @@ export function registerImplTools(tools, H) {
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         ...(twinsFile ? ["--twins-file", twinsFile] : []),
         ...(mutationFile ? ["--mutation-file", mutationFile] : []),
-        ...(LC.lifecycleOn(s) ? ["--test-lifecycle", "1", "--try-base", headAtAssignment(s, lane)] : []),
+        ...(LC.lifecycleOn(s) ? ["--test-lifecycle", "1"] : []),
+        ...(LC.lifecycleOn(s) ? ["--try-base", lane.last_head_sha ?? lane.start_from] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -9312,7 +9320,7 @@ export function registerImplTools(tools, H) {
   ];
 
   // What the harness measured, stated as facts for the attester.
-  function harnessFacts(task, lane, { monotonicGate, storedOnly }) {
+  function harnessFacts(task, lane, { monotonicGate = false } = {}) {
     const out = ["## Harness facts (measured by code, not reported by the implementer)", ...executionContext(lane)];
     const base = lane.base_checks;
     // A check that failed on the base says little: in one build it only ever meant "the test file does not exist
@@ -9336,7 +9344,7 @@ export function registerImplTools(tools, H) {
       // likely_weakened / test_disabled are listed with ids under "Test-integrity flags" for a FLAG answer each
       for (const x of fl.unclear ?? []) out.push(`- ${x.source === integrity.HEURISTIC_SOURCE ? "Heuristic" : "Jev"}: unclear, look closely at \`${x.file}\` (${x.why})`);
     }
-    out.push(...reproFacts(task, lane, { monotonicGate, storedOnly }));
+    out.push(...reproFacts(task, lane, { monotonicGate }));
     if (f.heuristic_review)
       out.push(`- Test edits were checked by the deterministic heuristic only (${f.jev_skipped ?? "TypeSafe did not run"}): it flags removed or loosened assertions and skip markers by their text and can miss subtler weakening, so read the changed tests yourself.`);
     out.push("");
@@ -9498,7 +9506,7 @@ export function registerImplTools(tools, H) {
         `QA receipts the implementer saved (screenshots/logs of the real run) are in ${lane.qa_dir}. Receipts are required only for a change to a UI a person sees or clicks (a web page, an app screen); for such a change, missing receipts mean NOT-FIXED. A library API, CLI output, config or docs change needs none, so do not count their absence against it.`,
         "",
         ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
-        ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true, storedOnly: LC.lifecycleOn(s) }),
+        ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
         ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, notRun: twinsNotRun, dir: twinsDir(s, lane), read: twinsRead, unanswered: twinReattest ?? [] }),
         ...MU.claimsSection({ claims, unanswered: claimReattest ?? [], unplainLine: prev?.unplain_line }),
         ...(flags.length
@@ -9542,7 +9550,8 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true })), ...(LC.lifecycleOn(s) ? STORED_TEST_RULES : [])] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...(reproOn(s) ? storedTestRules(s) : []),
         ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         ...(earlier.length ? [`Write the ${earlier.length} EARLIER line(s) asked for above before the lines asked for next.`] : []),
         reproOn(s)
@@ -10023,10 +10032,14 @@ export function registerImplTools(tools, H) {
           appendReproRun(rep, run);
           const reason = reproCredit(s, task, rep, target, "validate", attempt, false);
           if (!reason && run.not_kept) {
-            Object.assign(rep, { status: "rejected", reject_reason: run.not_kept, failed_on_review: true });
-          } else if (!reason && run.class === "confirmed") {
+            Object.assign(rep, { status: "rejected", reject_reason: run.not_kept });
+            ro.blocked_convergence?.push({ attester_id: rep.id, why: run.not_kept });
+            continue;
+          }
+          if (!reason && run.class === "confirmed") {
             rep.status = "verified";
-            rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id, ...(LC.lifecycleOn(s) ? { failed_tests: run.failed_tests } : {}) };
+            rep.verified_on = { sha: lane.attest.snapshot, kind: "container", evidence_id: run.evidence_id };
+            if (LC.lifecycleOn(s)) rep.verified_on.failed_tests = run.failed_tests;
           } else if (!reason && run.class === "refuted") {
             rep.status = "rejected";
             rep.reject_reason = "reproduction passed on the reviewed head";
@@ -10147,7 +10160,8 @@ export function registerImplTools(tools, H) {
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
       // repro_rows: every reproduction a merge row of this manifest names, kept in run state (the worker writes only its
       // result): record_wave_merge requires a result for each, whatever the result or an edited manifest says
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, [...mergeRows, ...storedRows]), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, repro_rows: reproRowsOf(s, mergeRows), seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      wave.merge_assigned.repro_rows.push(...reproRowsOf(s, storedRows));
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -10259,7 +10273,9 @@ export function registerImplTools(tools, H) {
   function mergeRuntimeProof(s, wave, result) {
     if (!s.runtime || result.errors?.length || result.conflicts?.length) return { claims: [], passing: false };
     const manifest = readJson(wave.merge_assigned.manifest_file, "merge manifest");
-    const rows = Object.values(manifest.checks).flat().filter((row) => !hasOwnProof(s) || !row.repro || row.ac);
+    // no commit holds the file that a container would need for such a row
+    delete manifest.checks.stored_tests;
+    const rows = Object.values(manifest.checks).flat().filter((row) => !s.repro_container?.on || !row.repro || row.ac);
     const deferred = new Set(wave.merge_assigned.deferred_merge_checks?.map((check) => check.ac));
     const completed = liveAcs(s).filter((ac) => !deferred.has(ac.ac) && !openTasks(s).some((task) => deliversAcs(task).includes(ac.ac)));
     const claims = withoutFinalManual(s, [

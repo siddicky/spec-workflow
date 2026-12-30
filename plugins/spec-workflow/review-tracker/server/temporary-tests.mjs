@@ -16,11 +16,11 @@ const isTracked = (dir, commit, file) => runGit(dir, ["cat-file", "-e", `${commi
  * @returns {{abs: string} | {problem: string}}
  */
 export function pathIn(dir, rel) {
-  if (!rel || rel.startsWith("/") || rel.includes("\0") || rel.split("/").some((part) => !part || part === ".." || part === "."))
+  if (rel.includes("\0") || rel.split("/").some((part) => ["", ".", ".."].includes(part)))
     return { problem: `FILE ${JSON.stringify(rel)} is not a plain path relative to the repo root` };
   const abs = path.join(dir, rel);
   let parent = path.dirname(abs);
-  while (!fs.existsSync(parent) && parent !== dir) parent = path.dirname(parent);
+  while (!fs.existsSync(parent)) parent = path.dirname(parent);
   let real;
   let root;
   try {

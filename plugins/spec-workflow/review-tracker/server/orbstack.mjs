@@ -169,6 +169,7 @@ function* snapshotSteps(repos, destination, { setupOutput = false, pathEnv, setu
 }
 
 const SETUP_TIMEOUT_SEC = 900;
+export { SETUP_TIMEOUT_SEC };
 const SKIPPED_PARTS = [".git", ".spec-ralph", "review-run"];
 
 // The setup commands and secret files of the valid recipe in `dir`, or null when it has none or an invalid one.
@@ -1955,8 +1956,8 @@ export function deploymentStore(stateDir) {
         : result.class === "unresolved" ? "blocked" : "contradicted",
       ...(result.reason ? { reason: result.reason } : {}),
       repro: { task, id, oracle_path: oracle.path, oracle_sha256: oracle.sha256, phase, attempt, class: result.class, executed: result.executed,
-        ...(input.monotonic_gate === true && result.unresolved_kind ? { unresolved_kind: result.unresolved_kind } : {}),
-        ...(result.failed_tests !== undefined ? { failed_tests: result.failed_tests } : {}), ...(result.not_kept ? { not_kept: result.not_kept } : {}) },
+        ...(result.failed_tests !== undefined ? { failed_tests: result.failed_tests } : {}), ...(result.not_kept ? { not_kept: result.not_kept } : {}),
+        ...(input.monotonic_gate === true && result.unresolved_kind ? { unresolved_kind: result.unresolved_kind } : {}) },
       finished_at: new Date().toISOString(),
     };
     fs.mkdirSync(runDir(run), { recursive: true, mode: 0o700 });
@@ -2003,9 +2004,8 @@ export function deploymentStore(stateDir) {
       const absent = new RegExp(`^cat: (?:${quoted}|can't open '${quoted}'): No such file or directory$`);
       reportReadError = Boolean(err.killed) || err.code !== 1 || !absent.test(String(err.stderr ?? "").trim());
     }
-    const reportAt = (file) => containerExec(dir, info, service, ["cat", "--", file], 20).then(({ stdout }) => stdout, () => null);
-    const vitestReport = vitest && await reportAt(vitest.report);
-    const testLines = isStoredTest ? await reportAt(asked.lines) : null;
+    const vitestReport = vitest && await containerExec(dir, info, service, ["cat", "--", vitest.report], 20).then(({ stdout }) => stdout, () => null);
+    const testLines = isStoredTest ? await containerExec(dir, info, service, ["cat", "--", asked.lines], timeout).then(({ stdout }) => stdout, () => null) : null;
     await containerExec(dir, info, service, ["rm", "-rf", "--", asked.dir], 20).catch(() => {});
     const text = `${stdout}\n${stderr}`.trim();
     if (log_file) fs.writeFileSync(log_file, redact(text, model).split("\n").slice(-200).join("\n"), { mode: 0o600, flag: "wx" });

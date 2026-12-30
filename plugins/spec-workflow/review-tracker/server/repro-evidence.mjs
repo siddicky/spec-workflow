@@ -485,7 +485,7 @@ export function classifyStoredRun(run, failed_tests) {
   const result = classifyRun(run);
   if (result.class === "confirmed") return { ...result, ...failedOnReview(run) };
   const reason = result.class === "passed" ? whyNotFixed(run, failed_tests) : null;
-  return reason ? { class: "unresolved", reason, executed: 0, ...(run.monotonicGate ? { unresolved_kind: "test_shape" } : {}) } : result;
+  return reason ? { class: "unresolved", reason, executed: 0 } : result;
 }
 
 // Runner options whose next word is a value (a project or working directory, a config, a name filter), not a file the

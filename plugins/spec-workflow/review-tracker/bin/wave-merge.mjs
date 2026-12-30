@@ -272,10 +272,10 @@ function changedEvidence(file, wt, fromSha, toSha) {
 }
 const withDependencyChanges = (row, paths) => ({ ...row, dependency_changes: dependencyChangesOf(paths) });
 
-const setupOf = (manifest, alias = null) =>
-  manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
-
-const environmentFor = (manifest, cwd, pathEnv, alias = null) => environmentReceipt(cwd, pathEnv, setupOf(manifest, alias));
+function environmentFor(manifest, cwd, pathEnv, alias = null) {
+  const setup = manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
+  return environmentReceipt(cwd, pathEnv, setup);
+}
 
 function makeEnvCache(manifest, pathEnv) {
   const cache = new Map();
@@ -325,7 +325,8 @@ async function runStoredTests(manifest, { outcome, outDir, pathEnv, timeoutSec, 
     const rows = [];
     for (const [k, { test, carried, ...check }] of list.entries()) {
       const alias = check.cmd.match(SR_REPO_RE)?.[1];
-      const row = await storedTestRow(check, test, revision, { setup: setupOf(manifest, alias), stage: "merge", dir: cwdOf(check.cmd), log: path.join(outDir, `tcheck-${k + 1}.log`),
+      const dir = cwdOf(check.cmd);
+      const row = await storedTestRow(check, test, revision, { environment: environmentFor(manifest, dir, pathEnv, alias), stage: "merge", dir, log: path.join(outDir, `tcheck-${k + 1}.log`),
         pathEnv, extraEnv: envOf(check.cmd), timeoutSec, identify: (stage) => identifyIn(manifest, stage) });
       rows.push({ ...row, commit: alias ? revision[alias] : revision });
     }

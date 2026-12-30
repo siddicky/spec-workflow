@@ -1482,15 +1482,15 @@ async function runOnReviewedCommit(test, commit, testGlobs, options) {
 
 /**
  * The row of a run of a stored test on `commit`, on a lane and at a merge: accepted only when every test that failed on the reviewed
- * commit has passed. `check` names the row; `options` are those of the run, with `setup`, the commands that prepared the checkout.
+ * commit has passed. `check` names the row; `options` are those of the run, with `environment`, the receipt of the checkout.
  */
-export async function storedTestRow(check, test, commit, { setup, stage = "reviewer test", ...options }) {
-  const { dir, log, pathEnv } = options;
+export async function storedTestRow(check, test, commit, { environment, stage = "reviewer test", ...options }) {
+  const { dir, log } = options;
   const own = { ...check, cmd: test.cmd, commit, check_kind: "static_assertion" };
   const refuse = (row, reason) => ({ ...row, acceptance_valid: false, acceptance_reason: reason });
   const row = await runStoredTest(test, { ...options, stage }, (run, evidence) => {
     const { report, vitestReport, testLines, ...ran } = run;
-    const result = applyDelta(own, checkResult(own, recordedRow(ran), { revision: commit, cwd: dir, environment: environmentReceipt(dir, pathEnv, setup) }));
+    const result = applyDelta(own, checkResult(own, recordedRow(ran), { revision: commit, cwd: dir, environment }));
     const text = evidence.text.replace(ANSI_STRIP, "");
     const blocked = reproCannotStart(run, text);
     if (blocked) return refuse({ ...result, blocked, execution_status: "did_not_run" }, `not run: ${blocked}`);
@@ -1545,7 +1545,7 @@ async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, 
       continue;
     }
     const own = { ...test, ...(review && { failed_tests: review.failed_tests, tail: review.tail }) };
-    Object.assign(outcome, { outcome: review ? "verified" : "carried", ...(review && { failed_tests: review.failed_tests, same_commit: true }) });
+    Object.assign(outcome, { outcome: review ? "verified" : "carried", ...(review && { failed_tests: review.failed_tests, same_commit: true, base_sha: reviewed_sha, exit: review.run.exit }) });
     if (judge === "container") own.now = { state: "container" };
     else if (holdsAMerge) own.now = { state: "not run", reason: "the worktree holds a merge that is not finished" };
     else if (review && reviewed_sha === baseSha) own.now = { state: "fails", exit: review.run.exit, tail: review.tail };
@@ -1563,12 +1563,12 @@ async function startStoredTests({ tests, wt, outDir, baseSha, judge, testGlobs, 
 }
 
 /** The stored tests in the executor's prompt: where each can be read, and the one command that runs it in the lane's worktree. */
-function storedTestSection({ kept, rejected }, baseSha, tracker) {
+function storedTestSection({ kept, rejected }, baseSha) {
   const lines = [];
   if (kept.length) {
     lines.push("", "## Stored tests of a reviewer (the harness runs each after you finish, and each must pass)",
       "Each shows a defect: fix the code, not the test. The files are not in your worktree, and no commit may hold them. The harness puts one in place only to run it, and git refuses a commit with a file at its path. That path is taken: whatever you leave there is removed, so a test you want to keep needs another path. A test passes only when every case of it that failed on the commit the reviewer examined has passed.");
-    for (const { name, behaviour, content_file, file, reviewed_sha, now } of kept) {
+    for (const { name, behaviour, content_file, file, reviewed_sha, now, tracker } of kept) {
       const here = baseSha.slice(0, 10);
       const states = {
         fails: `fails (exit ${now.exit})`,
@@ -1592,7 +1592,7 @@ function storedTestSection({ kept, rejected }, baseSha, tracker) {
  * off can make one. The worktree of a conflict lane is removed, so that its merge starts again.
  */
 function moveBranchBack({ repo, wt, branch, start, conflictBranch }) {
-  if (conflictBranch) fs.rmSync(wt, { recursive: true, force: true });
+  if (conflictBranch && fs.existsSync(wt)) fs.rmSync(wt, { recursive: true });
   git(repo, ["update-ref", `refs/heads/${branch}`, start]);
   if (fs.existsSync(wt)) git(wt, ["reset", "--hard"]);
 }
@@ -2200,8 +2200,8 @@ async function laneIter(flags, outDir, partial) {
     partial.placed = placeModelFiles(placeList, wt);
     prompt += placedSection(partial.placed);
   }
-  const storedOptions = (extraEnv) => ({ setup, pathEnv, extraEnv, timeoutSec: checkTimeout, identify });
-  const holdsAMerge = Boolean(conflict) || mergeInProgress(wt);
+  const storedOptions = (extraEnv) => ({ environment: environmentReceipt(wt, pathEnv, setup), pathEnv, extraEnv, timeoutSec: checkTimeout, identify });
+  const holdsAMerge = mergeInProgress(wt);
   const treeAt = async (commit, use) => {
     if (commit === base_sha && !holdsAMerge) return use({ dir: wt, ready: () => {} });
     const { withThrowawayWorktree } = await import("./twin-run.mjs");
@@ -2214,7 +2214,7 @@ async function laneIter(flags, outDir, partial) {
     : startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: baseCheckEnv, timeoutSec: checkTimeout, testGlobs, judge, identify }));
   const repro = reproList.length ? await startTests() : null;
   if (repro) partial.repros = repro.outcomes;
-  const reproText = !repro ? "" : testLifecycle ? storedTestSection(repro, base_sha, readJson(abs("repros-file"), "repros file").tracker) : reproSection(repro, base_sha);
+  const reproText = !repro ? "" : testLifecycle ? storedTestSection(repro, base_sha) : reproSection(repro, base_sha);
   const keptTests = testLifecycle ? takingTheirPath(wt, base_sha, repro?.kept ?? []) : [];
   refuseCommitsWith(laneHooks, { worktree: wt, from: base_sha, tests: keptTests });
   if (keptTests.length) writeJsonAtomic(path.join(outDir, FAILED_ON_REVIEW), Object.fromEntries(keptTests.map(({ id, failed_tests }) => [id, failed_tests ?? null])));

@@ -10,9 +10,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { FAILED_ON_REVIEW, changedPathList, git, headSha, readJson, stopOnSignals, storedTestRow, writeChangedFiles } from "./lane-iter.mjs";
-import { checkPassed } from "./check-delta.mjs";
+import { checkPassed, environmentReceipt } from "./check-delta.mjs";
 import { withThrowawayWorktree } from "./twin-run.mjs";
 import { loadRecipe } from "../server/environment.mjs";
+import { SETUP_TIMEOUT_SEC } from "../server/orbstack.mjs";
 import { takeOut } from "../server/temporary-tests.mjs";
 
 const USAGE = "usage: temporary-run.mjs <tracker.json> <task>/<id> --commit <sha> | --here";
@@ -52,11 +53,11 @@ async function run(tracker, name, mode, revision) {
     SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(runDir, "changed-files.txt"), changedPathList(repo.path, repo.base, commit)),
     ...(state.repos && { SPEC_RALPH_WS: path.join(stateDir, "worktrees", "_merge") }),
   };
-  stopOnSignals(() => here && takeOut(here, [test]), async () => {});
-  const runIn = (dir) => storedTestRow({}, test, commit, { dir, log, setup: repo.setup, pathEnv: state.path_env, extraEnv, timeoutSec: state.check_timeout_sec, identify: () => undefined });
+  stopOnSignals(here ? () => takeOut(here, [test]) : () => {}, async () => {});
+  const runIn = (dir) => storedTestRow({}, test, commit, { dir, log, environment: environmentReceipt(dir, state.path_env, repo.setup), pathEnv: state.path_env, extraEnv, timeoutSec: state.check_timeout_sec, identify: () => undefined });
   const inThrowaway = () => withThrowawayWorktree({
     repo: repo.path, worktree: path.join(stateDir, "worktrees", `temporary-run-${process.pid}`), suffix: "commit", holds: `commit ${commit}`, headSha: commit,
-    setup: repo.setup, secretFiles: repo.secretFiles, pathEnv: state.path_env, extraEnv, setupTimeoutSec: 900, runDir, onStep: () => {},
+    setup: repo.setup, secretFiles: repo.secretFiles, pathEnv: state.path_env, extraEnv, setupTimeoutSec: SETUP_TIMEOUT_SEC, runDir, onStep: () => {},
   }, async (tree) => {
     await tree.ready();
     return runIn(tree.dir);
