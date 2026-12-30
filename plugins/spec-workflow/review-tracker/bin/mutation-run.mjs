@@ -74,7 +74,7 @@ function claimOf(row, claims, confirmed) {
   return claim && { reason: claim.reason };
 }
 
-function namedFileOf({ command, test }, { lane, startedFrom, testGlobs }) {
+function namedFileOf({ command, test }, { lane, startedFrom, headSha, testGlobs }) {
   const refuse = (why) => { throw new Error(why); };
   if (![command, test].every((text) => typeof text === "string" && text.trim())) refuse("it needs the texts `command` and `test`");
   if (!twinRunner(command)) refuse("the command has no report that names its tests");
@@ -83,15 +83,17 @@ function namedFileOf({ command, test }, { lane, startedFrom, testGlobs }) {
   const { folder, operands } = named;
   if (operands.length !== 1) refuse(`beside options written as \`--option=value\` the command must name one test file alone, and it names ${operands.length}: ${operands.join(", ")}`);
   const file = path.posix.join(folder, operands[0].replace(TEST_SELECTOR, ""));
-  const tracked = git(lane, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", startedFrom]).out.split("\0");
-  if (!isTestPath(file, testGlobs) || !tracked.includes(file)) refuse(`${file} is no test file of the commit that the lane started from`);
+  const entryAt = (commit) => git(lane, ["ls-tree", "-r", "-z", "--full-tree", commit]).out.split("\0").find((entry) => entry.slice(entry.indexOf("\t") + 1) === file);
+  const asFound = isTestPath(file, testGlobs) && entryAt(startedFrom);
+  if (!asFound) refuse(`${file} is no test file of the commit that the lane started from`);
+  if (entryAt(headSha) !== asFound) refuse(`the lane changed ${file}, and only a test file that is as the lane found it counts`);
   return { file, folder };
 }
 
 /** Whether a report of a runner that started in `folder` names `file` as the `source` of a test: by its path, or as pytest's module and class. */
 function isSource(source, { file, folder, dir }) {
   const module = file.endsWith(".py") && path.posix.relative(folder, file).replace(/py$/, "").replaceAll("/", ".");
-  return path.resolve(dir, folder, source) === path.join(dir, file) || (module && `${source}.`.startsWith(module));
+  return path.resolve(dir, folder, `${source}`) === path.join(dir, file) || (module && `${source}.`.startsWith(module));
 }
 
 async function judgeChanges(tree, { lane, startedFrom, headSha, candidates, checks, claims, confirmed, testGlobs, pathEnv, setup, extraEnv, runDir, checkTimeoutSec, testLifecycle, ran, onStep }) {
@@ -111,11 +113,10 @@ async function judgeChanges(tree, { lane, startedFrom, headSha, candidates, chec
   const nowWithoutIdentity = () => performance.now() - identityMs;
   const whyNoPassOf = (check, run) => whyNotPassed(check, run, { cwd: tree.dir, headSha, testGlobs });
 
-  const runCheck = async (check, { logs, kind, timeoutSec, change, fileAsFound, timeoutsFail = true }) => {
+  const runCheck = async (check, { logs, kind, timeoutSec, change, timeoutsFail = true }) => {
     const qaDir = path.join(logs, `${kind}-qa`);
     fs.mkdirSync(qaDir, { recursive: true });
     await tree.ready();
-    if (fileAsFound) git(tree.dir, ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "checkout", "-q", startedFrom, "--", fileAsFound]);
     onStep(change ? "apply" : "control");
     if (change) {
       writeChange(change);
@@ -210,29 +211,33 @@ async function judgeChanges(tree, { lane, startedFrom, headSha, candidates, chec
   };
   const unproven = await whyUnproven();
 
-  const runNamedTest = async ({ command, test }, run) => {
-    const { file, folder } = namedFileOf({ command, test }, { lane, startedFrom, testGlobs });
-    const dir = fs.realpathSync(tree.dir);
-    const check = { cmd: command, check_kind: "behavioral_test" };
-    const before = await run(check, "named-before", file);
+  const runNamedTest = async (caught_by, change, run) => {
+    const { file, folder } = namedFileOf(caught_by, { lane, startedFrom, headSha, testGlobs });
+    const check = { cmd: caught_by.command, check_kind: "behavioral_test" };
+    const before = await run(check, "named-before");
+    const changed = await run(check, "named-changed", change);
+    const again = await run(check, "named-after");
+
     const problem = whyNoPassOf(check, before);
-    if (problem) return { why: `the command does not pass without the change, with ${file} as the lane found it: ${problem}` };
-    const titled = before.tests.filter(({ result, title, suites }) => result === "passed" && (title === test || [...suites, title].join(" > ") === test));
-    if (!titled.length) return { why: `no test with this title passed without the change, with ${file} as the lane found it` };
-    const names = new Set(titled.filter(({ source }) => isSource(source, { file, folder, dir })).map(({ name }) => name));
-    if (!names.size) return { why: `the report does not name ${file} as the file of this test: ${titled[0].name}` };
-    const changed = await run(check, "named-changed", file);
+    if (problem) return { why: `the command does not pass without the change: ${problem}` };
     const changedProblem = runProblem(changed);
     if (changedProblem) return { why: `with the change, ${changedProblem}` };
+    const againProblem = whyNoPassOf(check, again);
+    if (againProblem) return { why: `the command does not pass again without the change: ${againProblem}` };
+
+    const dir = fs.realpathSync(tree.dir);
+    const elsewhere = [before, changed, again].flatMap(({ tests }) => tests).find(({ source }) => !isSource(source, { file, folder, dir }));
+    if (elsewhere) return { why: `the command must run the tests of ${file} alone, and a report has a test that is not placed in it: ${elsewhere.name}` };
+    const isNamed = ({ title, suites }) => [title, [...suites, title].join(" > ")].includes(caught_by.test);
+    const names = new Set(before.tests.filter((test) => test.result === "passed" && isNamed(test)).map(({ name }) => name));
+    if (!names.size) return { why: "no test with this title passed without the change" };
+
     const { reason = "other tests fail with the change, but no assertion of this one does", newlyFailed = [] } = judgePatched(before, changed, THE_CHANGE);
     const failures = newlyFailed.filter(([name]) => names.has(name));
     if (!failures.length) return { why: reason };
     const byAnError = new Set(changed.tests.filter(({ result, assertion }) => result === "error" || (result === "failed" && !assertion)).map(({ name }) => name));
     const failed = failures.filter(([name]) => !byAnError.has(name));
     if (!failed.length) return { why: "the test fails with the change by an error and not by an assertion" };
-    const again = await run(check, "named-after", file);
-    const againProblem = whyNoPassOf(check, again);
-    if (againProblem) return { why: `the command does not pass again without the change: ${againProblem}` };
     const [caught] = passedAgain(failed, again);
     return caught ? { caught: caught[0] } : { why: "the test is not reported as passed again without the change" };
   };
@@ -240,14 +245,15 @@ async function judgeChanges(tree, { lane, startedFrom, headSha, candidates, chec
   const answerByNamedTest = async (row, i, { command, test }) => {
     const caught_by = { command, test };
     const caught_by_logs = [];
-    const run = (check, kind, fileAsFound) => {
+    const run = async (check, kind, change) => {
       const logs = path.join(runDir, `change-${i + 1}`);
+      const done = await runCheck(check, { logs, kind, timeoutSec: checkTimeoutSec, timeoutsFail: false, change });
       caught_by_logs.push(logOf(logs, kind));
-      return runCheck(check, { logs, kind, timeoutSec: checkTimeoutSec, timeoutsFail: false, fileAsFound, change: kind === "named-changed" ? row : undefined });
+      return done;
     };
     const verdict = async () => {
       try {
-        return await runNamedTest(caught_by, run);
+        return await runNamedTest(caught_by, row, run);
       } catch (e) {
         return { why: e.message };
       }
@@ -266,7 +272,7 @@ async function judgeChanges(tree, { lane, startedFrom, headSha, candidates, chec
     }
     const named = testLifecycle && row.outcome === "survived" && namedTestFor(claims, row);
     const answered = named ? await answerByNamedTest(row, i, named) : row;
-    const claim = answered.outcome === "survived" && claimOf(row, testLifecycle ? claims.filter((entry) => !entry?.caught_by) : claims, confirmed);
+    const claim = answered.outcome === "survived" && claimOf(row, named ? [] : claims, confirmed);
     rows.push(claim ? { ...answered, claim } : answered);
   }
   return {
@@ -289,7 +295,7 @@ async function judgeChanges(tree, { lane, startedFrom, headSha, candidates, chec
  * @param {string} o.repo the main checkout, which holds the secret files
  * @param {string} o.worktree the lane's worktree (never written)
  * @param {string} o.base the commit the lane's own lines are counted from
- * @param {string} [o.startedFrom] the commit the lane started from; a named test runs in its file as it was there; `base` when absent
+ * @param {string} [o.startedFrom] the commit the lane started from; a named test file must be unchanged since then; `base` when absent
  * @param {string} o.headSha the lane's committed head
  * @param {object[]} o.checks the lane's acceptance checks
  * @param {{file: string, change: string, reason?: string, caught_by?: {command: string, test: string}}[]} [o.claims] changes claimed as

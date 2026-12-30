@@ -162,8 +162,8 @@ const failedOnMutationAlone = ({ failing }) => failing.length > 0 && failing.eve
 /**
  * Whether an iteration without a commit is judged by its claims: the task's iteration before it failed on mutation alone, and the
  * lane's claims file now gives a reason for a survivor that had none there then, or, with the test lifecycle on, names another
- * test for one that is not confirmed as equivalent. The file lies outside git, so writing it makes no commit.
- * Another lane's claims are not in this lane's file.
+ * test for one that is not confirmed as equivalent. A reason does not count beside a named test for the
+ * same change. The file lies outside git, so writing it makes no commit. Another lane's claims are not in this lane's file.
  * @param {{lanes: object[], lane: object, dir: string, confirmed?: object[]}} o `dir`: the lane's mutation folder; `confirmed`: the
  *   task's confirmed claims
  */
@@ -171,8 +171,8 @@ export function claimWasAdded({ lanes, lane, dir, confirmed = [] }) {
   const last = lastIteration({ lanes, lane });
   if (!last || !failedOnMutationAlone(last.before)) return false;
   const claims = claimsIn(claimsPath(dir));
-  const reasoned = claims.filter((claim) => isText(claim.reason) && !(ranWithTestLifecycle(last) && claim.caught_by));
-  return survivorsToClaim(last, confirmed).some((row) => reasoned.some((claim) => isAbout(claim, row)))
+  const isReasoned = (row) => claims.some((claim) => isAbout(claim, row) && isText(claim.reason)) && !(ranWithTestLifecycle(last) && namedTestFor(claims, row));
+  return survivorsToClaim(last, confirmed).some(isReasoned)
     || (ranWithTestLifecycle(last) && unconfirmedSurvivors(last, confirmed).some((row) => hasNewNamedTest(row, claims, last)));
 }
 
@@ -374,7 +374,7 @@ function survivorsSection(last, dir, claims, testLifecycle) {
     "For each one, except where it says that there is nothing to do, do one of these:",
     "- Add or strengthen a test so that it fails with this change.",
     ...(testLifecycle ? [
-      `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(dir)}\`. The command is one call of the test runner from the repo root (\`cd <folder> && <command>\` is fine). It names one test file, which was there when this lane started, and nothing else beside options written as \`--option=value\`. The title is the whole title as the runner reports it, or the suites and the title joined by \` > \`. The harness puts that file back as it was then, and runs the command without the change, with it and without it again: that test must pass, fail by an assertion and pass again. Another error is no catch, and neither is a test that this lane added. Leave the entries that the file already has.`,
+      `- Or name an existing test that fails with it, as \`caught_by\` in \`${claimsPath(dir)}\`. The command is one call of the test runner from the repo root (\`cd <folder> && <command>\` is fine). It names one test file, which was there when this lane started and which this lane has not changed, and nothing else beside options written as \`--option=value\`. The title is the whole title as the runner reports it, or the suites and the title joined by \` > \`. The harness runs the command without the change, with it and without it again: that test must pass, fail by an assertion and pass again. Another error is no catch, and neither is a run that also has tests of another file. Leave the entries for other changes in the file. A named test counts before a reason for the same change, so take its entry out when you claim that change instead.`,
     ] : []),
     `- Or, when no input can tell the two apart, claim it with the reason in \`${claimsPath(dir)}\`. The file lies outside the worktree, and you may write it.`,
     "Never change the production code only to remove the place.",
