@@ -104,6 +104,11 @@
       "model": "gpt-6-luna",
       "effort": "high"
     },
+    "health": {
+      "provider": "codex",
+      "model": "gpt-6-luna",
+      "effort": "high"
+    },
     "pr-review": {
       "default_effort": "high",
       "providers": {

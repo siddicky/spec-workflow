@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:4a7852b75893e47d6c0669c96ec99dcb849ab0a32dd16cc1fc74ed542d2bf5cf",
+  "pageVersion": "sha256:d90baf54738a1c438595a6ad50c9a0a59a1583b64bb00ef77adb5a172312f7e1",
   "claims": [
     {
       "id": "claim_6e7dd13deea5421d9e9012986886eb29",
@@ -185,7 +185,7 @@
       "statement": "The tracker rejects new build plans with marked property pins, a Property files section, or selected build check commands naming tlc-check.sh, directing property checks to spec-guard. It does not inspect prose or the bodies of project commands.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5432-L5505",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5462-L5535",
           "version": "repo-lines-v1:sha256:db1d3891441873dc31557cd888b9686821a7d6f9c474f0a08a9eae35e9974355:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2M2M1ZjgyOTk0ODFiZWU5ZTgxMjU0ZjE0ZGQ1OGVmNjNmMTBjYjA3NWQxODM3MDA1ZmU2NDNlYmI1MmE1YjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwMWViY2I5YmI4MDJjNTIxOGVkZjMyOGVjMTc1MTRlYjMyZDU0ZWRlOWJmNTY5MTkwZDFjNTQ5NzczZmE0ZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhMGZjMWJjNjJhNjc4OGI2MDc1YzU5M2UyZmU3N2VjNjdlM2FjZDAxZTU2ZjM1NmZkZTAyZTg2OTc1NzY2ZmUifQ"
         }
       ]
@@ -294,19 +294,19 @@
     },
     {
       "id": "claim_20a8a49a6a0246fe85c08ec1efd5b586",
-      "statement": "KI-20 retains its original failure and records a later bounded pass at e65b2721732e. The guard index reports 133 agreeing model/code runs at 831aefeb1cdc and complete mutation evidence separately. The recorder did not run a counterexample replay; the historical local reproduction is a separate investigation.",
+      "statement": "KI-20 retains its original failure and lists attempt 20261230T025426Z-001 as the current bounded pass at 69ad912e804c. The guard index separately reports 133 agreeing model/code runs at e5c443121fa4 and complete mutation evidence. The recorder did not run a counterexample replay; the historical local reproduction is a separate investigation.",
       "evidence": [
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence-ki-20.trace.md#L4-L20",
           "version": "repo-lines-v1:sha256:8b977b4a40c6a770d384dc1472436cb233760befbccbaa9f2c9ccc1025d29f66:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkMDBmMTJjODU4NWI5ZjdkMTBlMjNmZTMzYTY2MWM5M2MxYjQ0MGY3ZWJkYmMwYjI4NDljZGM3MDhiYTg2ZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzNmM2MmNhN2NhNzEyZTMyYmY1NzY1MTgwMDNjZWZlOTUxYjU3ODFlZjNjMTU5YjY3NGE3M2Y0OGQ2YWJhZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFhY2FlNDM5MDAzNTUyOWNkN2EzMjQ4M2IxN2I1NGEyMmY1NWQ5YzBhNzBjNmFlZTkwNTUzZjU0MzIyMmJlZmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1MzgyOGE1OGE1N2RmMzdkMTZlYTQ1MzEwMWVmMTBjMTkzNWRiNTc4YThkZGRjZWY3YTYxZWVhOTQ0NjlhMWQifQ"
         },
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L14-L25",
-          "version": "repo-lines-v1:sha256:d5e19665cfef8aeaa685ac8519b12ff75cf6d7cc76f03202d56f07ec263e93b2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4YjBkNmJkOTRiZTM3MDkzOGIyYjVkMjg3NTg0MDAwODY1MDVmNDFjMWI5NmI4ZGYyOWRmNmIyZTVlYjAyMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJlODE5MzAwNTc0ODJmYzk2MjQ0YzQ5NTc2MjdkYWZkYjcyNWZjMDg3NWJjMTU2ZmM4NmE2MTk2NzM0MzBmZGUifQ"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L14-L32",
+          "version": "repo-lines-v1:sha256:62a13e567e4567e9d98ba096f0a46d14bbbba088f91dc4a0b2cc75b1d20702f4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4NTQ0ZTY1YzkyZTRkZDhlMmI4MGZkNzcxZTk3OTNlZTgyNGFkZTQ4MzQ0YjJhMTk2YWM0MmVjMzk5OTJmNWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQyMDhhYmI3ODVkM2FlODIwMDJkMGE0Y2YzYWViZDA0ZDJkZmZkN2E4ZDg0Njc1YmMyMjZjZDQxOTMyNmVjZTAifQ"
         },
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L40-L44",
-          "version": "repo-lines-v1:sha256:3cfd38581eefed059894b9cc3fd65507dc989c029e4c04acf30a58c59f1f282c:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMWY2OGI0MmNmZjJlNDhhZjMzNGRkZjVhODZjZjUxNzkxZjA3Zjk4NDNmODQ4YzkwYWRjYTg1NjlkMjhlZTBjOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOWQ5ODRhYjY1Y2FlOTFjZjBhMzlmZTZhMGQ5MzA5MzI4YTAyNDAwNzJiOTc0NDZhMTE3NDliNzIxODgyN2JkYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExZDcwNGYzMWE4MDkxNDMyNjQ1ODIyMjUyZTIxZDMxNWRlMTYzNjJiNGEyYjI5MGEyOGJmYjMxZmJiN2RiMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmQyODU2M2NjODIyNDM3YzhjNDg4NDc1YTRiZGM5ZGUzNjcyOWVlYTY3ODdhZmY4N2Y2ZGUwMDE1ODkyOTBkOSJ9"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L43-L47",
+          "version": "repo-lines-v1:sha256:b3e0b8d556bebb860de8f24790660e9875bb9b6251b1b53f7d1c0838f15644c1:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTA2ZDY4NjMxMDgxYzllZjU1NTJiYjdlMWZmZjU1MWI2MmMxOWRjN2E0NWNjMDhmNjhjNDkxOThjMDJhNjM1OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDU4MjE5NDRhOTBhODdiZjA2MzJkNWNlMjBhZmJkYWRiOTRlNmJhYzFmNjZmYTYyMjAwMDZjZDAwZTIyODdlNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMmU2ZjIyYWI5MTE4ZjUyMWE3N2Q4MzA3MWFlODQwNzYxYjUxMjg3MTUyNTU5YWE3ZTExNTI2ZDBhY2YzZWQ3MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTU5ZjZiMzUwNGNkN2QwNDFhYWM0YTgwNmJkYWU2YjAwM2MxYmU5ZGViNzVhNzAyYTJmNTRhZTQ4MjM1MTIwNCJ9"
         }
       ]
     },
@@ -564,7 +564,7 @@
         },
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence.known-issues.md#L28-L28",
-          "version": "repo-lines-v1:sha256:9502abb33677a20241d817ad38c2bae43251961505106b5ff773dbe86f7a6960:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTUwMmFiYjMzNjc3YTIwMjQxZDgxN2FkMzhjMmJhZTQzMjUxOTYxNTA1MTA2YjVmZjc3M2RiZTg2ZjdhNjk2MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTUwMmFiYjMzNjc3YTIwMjQxZDgxN2FkMzhjMmJhZTQzMjUxOTYxNTA1MTA2YjVmZjc3M2RiZTg2ZjdhNjk2MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ2ZGNlOTBjZTU3MmMzMGMwNTRkZmIzNDk2N2YwYTVhMmQ4Y2Q4MGQwYTIxMWJiYWJkZGU2OWFiY2ZjODE1NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjg4OGQ5NTUyYTJhODJhZDg1MDlhYjYyOGI3YmQzOGMwYWUwYjk3ZmI3NjliNDVlMDc1MTFlZTVmNWZjYjQxMCJ9"
+          "version": "repo-lines-v1:sha256:2fb240e09d2550c6234713bf1074ba0352916e47b70249da0d73403c450293d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmZiMjQwZTA5ZDI1NTBjNjIzNDcxM2JmMTA3NGJhMDM1MjkxNmU0N2I3MDI0OWRhMGQ3MzQwM2M0NTAyOTNkOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMmZiMjQwZTA5ZDI1NTBjNjIzNDcxM2JmMTA3NGJhMDM1MjkxNmU0N2I3MDI0OWRhMGQ3MzQwM2M0NTAyOTNkOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ2ZGNlOTBjZTU3MmMzMGMwNTRkZmIzNDk2N2YwYTVhMmQ4Y2Q4MGQwYTIxMWJiYWJkZGU2OWFiY2ZjODE1NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjg4OGQ5NTUyYTJhODJhZDg1MDlhYjYyOGI3YmQzOGMwYWUwYjk3ZmI3NjliNDVlMDc1MTFlZTVmNWZjYjQxMCJ9"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L9-L16",
@@ -593,6 +593,6 @@
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-29T08:12:32.456Z"
+    "at": "2026-12-30T08:11:53.572Z"
   }
 }

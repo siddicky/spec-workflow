@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Plan Review and Build Handoff
+title: Plan Review and Build Contract
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -17,6 +17,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
   - id: openwiki-source-3d740f1a6105c92219473f2b
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
+  - id: openwiki-source-2791c59fa0612df59020bfee
+    resource: repo://plugins/spec-workflow/review-tracker/server/defect-files.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
     resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -47,10 +49,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
-# Plan Review and Build Handoff
+# Plan Review and Build Contract
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -75,6 +77,8 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except when the changed paths include the plan and are otherwise limited to its matching spec and known-issues file. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
 **Lane text is not routing or tamper state.** [`parsePlan`'s step parser](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L578-L627) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1673-L1716) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1725-L1764) fails an iteration that edits a protected path or modifies or deletes a check's program script unless the path has an applicable approved edit or `names_text` names the path or basename. The naming exception does not apply to strictly protected paths. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+
+**Declare product code that runs tests.** If a check runs tests through a program that is itself the product, name that program under `Product files:` in a step for its repo. Use backticked repo-relative paths; continuation lines containing only backticked paths also count. An exact file entry overrides even a test glob; a directory entry only covers non-test files. This is a classification, not a replacement for `Files:`. Without it, the tracker can classify a script as a helper when a recorded check ran tests through it. Under `always_back` and `auto_policy`, rule 5 can accept a deviation and file a known issue only when the reviewer's `DEFECT-FILES:` list identifies only test or helper code, the task would otherwise close, and measured evidence does not oppose closing. The tracker reads the hash-bound plan and uses declarations from the lane's own repo. See the [step format](../../docs/plan-format.md#steps) and [hold policy implementation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12888-L12955).
 
 ## Checks, pins, and proof
 
@@ -106,7 +110,7 @@ Write one bullet per oracle, starting with a plain `AC-n:` after `-`, `*`, or `+
 
 ### Legacy model-checker pins are not accepted in new builds
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5436-L5495) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5466-L5510) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 

@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Tracker Test Suite
+title: Test Suite and Regression Coverage
 description: Choose focused regressions, end-to-end fixtures, and release checks for tracker proof and orchestration changes. Distinguish offline coverage from live validation and build runtime evidence.
 tags: [testing, review-tracker, runtime-evidence, orca]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
@@ -35,10 +35,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs
   - id: openwiki-source-28be34796d2fd9a095b72d36
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-citation-verdict.test.mjs
+  - id: openwiki-source-25ebbe1390460f9b35535671
+    resource: repo://plugins/spec-workflow/review-tracker/test/plan-hold-test-code.test.mjs
   - id: openwiki-source-bbe821fa652c790cde0e6813
     resource: repo://plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs
   - id: openwiki-source-792cfdc621546173c3780ed0
     resource: repo://plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs
+  - id: openwiki-source-fa6ee2cf5a5515717771fed5
+    resource: repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs
   - id: openwiki-source-e08c4e0ab178189ce06000b3
     resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
   - id: openwiki-source-7ce183d918bc2d44b1682662
@@ -47,10 +51,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
   - id: openwiki-source-c31adb2927d246b40e3f66c9
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+  - id: openwiki-source-df24feaf96b347ca60b29b5a
+    resource: repo://plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
-# Tracker Test Suite
+# Test Suite and Regression Coverage
 
 Start with the invariant that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -72,6 +78,7 @@ The [wrapper](../../plugins/spec-workflow/review-tracker/test/run-all.sh) accept
 | If you changed… | Start here |
 |---|---|
 | Plan parsing, `Builds on:`, or workspace discovery | [Plan parser](../../plugins/spec-workflow/review-tracker/test/plan-parser.test.mjs) for parsing and grounding; [workspace](../../plugins/spec-workflow/review-tracker/test/workspace.test.mjs) for aliases, discovery, and locks. |
+| Routing policy or model selection | [Routing and models](../../plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs) exercises the router offline; use the workspace build loop below for routing and running lanes across repositories. See [Build Waves](../workflows/build-waves.md). |
 | Review, consensus, or gate decisions | [Review lifecycle](../../plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs) covers review creation, structured results, adjudication, and gate decisions. It is not the old PR-stage stdio contract. |
 | Recipe approval, preflight, or creation refusals | [Environment](../../plugins/spec-workflow/review-tracker/test/environment.test.mjs) for recipes and approval; [deployments and preflight](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs) for fake-Docker readiness; [build creation](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs) for missing approval, preflight, runtime coverage, and retired property-pin refusals. |
 | Lane, merge, gate, or close | [Single-repo build loop](../../plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs) takes one task through close and checks the report for `## Proof` and `AC-1`. [Workspace build loop](../../plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs) runs two lane commands concurrently for distinct repos, then records, attests, merges, and closes. |
@@ -105,6 +112,12 @@ In a workspace build, a hold follows the check after `on_base` or `superseded_by
 The same fixture checks that repository aliases resolve to their configured folders, and that a workspace hold can still block `complete` after `on_base`. Do not generalize the handover rule to single-repo builds: the single-repo regression expects the hold to clear when the task is resolved `on_base`.
 
 Use [earlier test flags](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs) for acknowledgments in later lane reviews. A blockquoted or fenced `EARLIER …: OK` does not clear the flag. The fixture checks that an `OK` names the exact flag, appears in normal text before the verdict, and releases held clauses only after the repair lands. A `PROBLEM` outweighs an `OK` in the review.
+
+### Plan holds and must-fail twins
+
+Use [plan-hold test code](../../plugins/spec-workflow/review-tracker/test/plan-hold-test-code.test.mjs) when changing automatic hold resolution. Rule 5 can close a deviation limited to eligible tests or check helpers, including on the last iteration. Product files disqualify the list; in a workspace, the lane's own repo determines which checks and `Product files` declarations apply. An accepted `DEFECT-FILES` list does not override unresolved evidence such as a `WRONG` twin or a test flag answered `PROBLEM`. The fixture also checks that a rule-5 close appears as a known issue in status, close output, and the report.
+
+Use [twin isolation](../../plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs) when changing execution or cleanup. Twins for the same check share the initial control run, but timeout, setup failure, and injected runner errors must leave the lane and operator checkout unchanged. The runner fixture also checks interruption and leftover cleanup, that wrong-answer edits never enter lane history, and that twin receipts stay out of the lane QA directory without changing ordinary check results.
 
 ### Receipt credit and remote recovery
 

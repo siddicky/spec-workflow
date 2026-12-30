@@ -169,7 +169,7 @@ export function validateModelsCatalog(parsed, file) {
   if (parsed.stages.build?.legacy_gate_lanes !== undefined) {
     validateGateLanesList(parsed.stages.build.legacy_gate_lanes, parsed, "models.json stages.build.legacy_gate_lanes");
   }
-  for (const key of ["decider", "light"]) {
+  for (const key of ["decider", "light", "health"]) {
     const st = parsed.stages[key];
     if (!isObj(st)) throw new Error(`models.json stages.${key} must be an object`);
     if (key === "decider" && st.provider !== "claude") {
@@ -197,10 +197,16 @@ export function checkExecutorHigh(raw, provider, where, env = process.env) {
   return { model, effort };
 }
 
+// The health audit's model when only a provider is named: the preset's own, else that provider's build model.
+export function healthModelFor(provider, cat) {
+  const base = cat.stages?.health;
+  return provider === base?.provider ? base.model : (cat.stages?.build?.providers?.[provider] ?? cat.providers[provider]?.default_model);
+}
+
 export function validateStageModels(raw, cat) {
   if (!isObj(raw)) throw new Error("stage_models must be a JSON object");
   const knownProviders = Object.keys(cat.providers);
-  const allowedTop = ["ralplan", "ralph", "decider", "light"];
+  const allowedTop = ["ralplan", "ralph", "decider", "light", "health"];
   for (const k of Object.keys(raw)) {
     if (!allowedTop.includes(k)) throw new Error(`stage_models.${k}: is not allowed (expected ${allowedTop.join("|")})`);
   }
@@ -251,7 +257,7 @@ export function validateStageModels(raw, cat) {
     }
     out.ralph = r;
   }
-  for (const key of ["decider", "light"]) {
+  for (const key of ["decider", "light", "health"]) {
     if (raw[key] === undefined) continue;
     const spec = raw[key];
     if (!isObj(spec)) throw new Error(`stage_models.${key} must be an object`);
@@ -269,6 +275,7 @@ export function validateStageModels(raw, cat) {
       entry.provider = spec.provider;
     }
     if (spec.model !== undefined) entry.model = assertModelId(spec.model, `stage_models.${key}.model`);
+    else if (key === "health" && spec.provider !== undefined) entry.model = healthModelFor(spec.provider, cat);
     if (spec.effort !== undefined) entry.effort = assertProviderEffort(cat, prov, spec.effort, `stage_models.${key}.effort`);
     if (spec.subagent_model !== undefined) entry.subagent_model = assertModelId(spec.subagent_model, `stage_models.${key}.subagent_model`);
     out[key] = entry;
@@ -520,6 +527,17 @@ export function lightConfig(env = process.env, { tolerant = false } = {}) {
   return { provider, model, effort };
 }
 
+// The lane of the cycle health audit (spec-ralph): stages.health, or the operator's stage_models.health.
+export function healthConfig(env = process.env) {
+  const cat = loadModelsCatalog(env);
+  const op = readOperatorSettings(env, cat)?.stage_models?.health ?? {};
+  const base = cat.stages.health ?? {};
+  const provider = op.provider ?? base.provider;
+  const model = assertModelId(op.model ?? base.model, "health.model");
+  const effort = assertProviderEffort(cat, provider, op.effort ?? base.effort, "health.effort");
+  return { provider, model, effort };
+}
+
 export function guidanceProfileFor(vendor, model, env = process.env) {
   const profiles = loadModelsCatalog(env).guidance_profiles ?? {};
   if (!vendor || !model) return "";
@@ -642,6 +660,7 @@ export function resolveStageRoleDefaults(env = process.env) {
       cross_vendor_fallback_order: crossVendorOrder,
     },
     light: lightConfig(env),
+    health: healthConfig(env),
     decider: deciderConfig(env),
   };
 }
@@ -665,7 +684,7 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
   const roles = resolveStageRoleDefaults(env);
   const resolvedProvider = provider
     ?? (stage === "visual" ? roles.ralph.visual.provider : null)
-    ?? (stage === "light" ? roles.light.provider : null)
+    ?? (stage === "light" || stage === "health" ? roles[stage].provider : null)
     ?? (stage === "decider" ? roles.decider.provider : null)
     ?? stageCfg.default_provider
     ?? stageCfg.provider;
@@ -680,9 +699,9 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
     stageModel = (resolvedProvider === roles.ralph.visual.provider ? roles.ralph.visual.model : null)
       ?? stageCfg.providers?.[resolvedProvider]
       ?? roles.ralph.providers[resolvedProvider];
-  } else if (stage === "light") {
-    stageModel = resolvedProvider === roles.light.provider
-      ? roles.light.model
+  } else if (stage === "light" || stage === "health") {
+    stageModel = resolvedProvider === roles[stage].provider
+      ? roles[stage].model
       : (roles.ralph.providers[resolvedProvider] ?? provCfg.default_model);
   } else if (stage === "decider") {
     stageModel = resolvedProvider === roles.decider.provider
@@ -694,8 +713,8 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
   const effort = overrides.effort ?? (
     stage === "build"
       ? null
-      : stage === "light"
-        ? (resolvedProvider === roles.light.provider ? roles.light.effort : provCfg.default_build_effort)
+      : stage === "light" || stage === "health"
+        ? (resolvedProvider === roles[stage].provider ? roles[stage].effort : provCfg.default_build_effort)
         : stage === "decider"
           ? (resolvedProvider === roles.decider.provider ? roles.decider.effort : provCfg.default_build_effort)
           : (stageCfg.default_effort ?? stageCfg.effort ?? "high")
@@ -713,7 +732,7 @@ export function resolveModelConfig(stage, provider, overrides = {}, env = proces
     // when resolving the configured visual provider (never the general companion env var CODEX_COMPANION_MODEL).
     const visEnv = resolvedProvider === roles.ralph.visual.provider ? env?.SPEC_WORKFLOW_VISUAL_MODEL?.trim() : null;
     rawModel = visEnv || fallback;
-  } else if (stage === "light" || stage === "decider") {
+  } else if (stage === "light" || stage === "health" || stage === "decider") {
     rawModel = fallback;
   } else if (stage === "build") {
     rawModel = env[key] === "" ? null : env[key]?.trim() || fallback;

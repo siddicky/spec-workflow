@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Pipeline Panel
+title: Orca Panel
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-29T08:12:32.456Z
+    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,10 +37,10 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-29T08:12:32.456Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
 ---
 
-# Orca Pipeline Panel
+# Orca Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and Claude Code applies the workflow’s human or automatic checkpoint rules. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
@@ -105,7 +105,8 @@ sequenceDiagram
     Claude->>Claude: Re-derive stage and run preflight
     Note over Claude: Brief the operator and omit stage Go when blocked
     Note over Claude: Stage authorization comes from spec-flow, not panel confirmation
-    Note over Claude: Eligible stages can use saved auto mode, which is separate from unattended execution
+    Note over Claude: Saved auto can select Go for eligible stages but cannot clear blockers
+    Note over Claude: Unattended execution is a separate build choice
 ```
 *The worker turns file changes into UI updates; Go hands off to Claude Code without approving a stage.*
 
@@ -119,11 +120,11 @@ The card previews a stage command, but Go sends **`/spec-workflow:spec-flow <spe
 
 The worker asks Orca for agents and selects the most recently entered `waiting` or `done` Claude agent with a terminal from the returned list. It submits the command with `terminal.sendText` and Enter. If no agent qualifies or the host returns `accepted: false`, it uses `agent.launch` with the focused workspace ID and the command as the Claude prompt. A thrown host error is shown in the panel rather than treated as a refusal. Success here means the command was sent or an agent was launched—not that a review, build, or approval occurred. The panel’s paid confirmation authorizes only the handoff.
 
-Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. Normally it asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization.
+Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. Normally it asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization. For an open plan review, the skill briefs the current cycle, lanes, next action, gate, and late findings, then offers **Continue** or **Close and restart**. Continuing uses the saved run settings and `--resume <run_id>`; closing requires the operator’s explicit approval, and restarting carries forward the previous review ledger.
 
 Before the first checkpoint brief, `spec-flow` asks about optional flags and features once per invocation, including on resume. It offers only choices relevant to the stages ahead, marks command-line and saved choices as already on, and lets the operator turn them off. Those choices carry across the invocation; settings fixed by an open run, such as its lane roster, are shown rather than offered again. In auto mode, `spec-flow` skips the options question and prints the flags it resolved from the command line, saved settings, and defaults. This options step belongs to Claude Code, not the Orca panel.
 
-The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup, and build invocations, including resumes. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
+The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup (including verification-map follow-ups), and build invocations, including resumes. This keeps an explicit `--no-auto` from being overridden by a saved auto setting in a child skill. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. It also does not supply operator-only decisions such as reasons a claim cannot be proven locally, verification preflight bypass reasons, or approval of a held contract change. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
 For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
 

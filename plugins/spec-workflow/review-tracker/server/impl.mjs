@@ -94,7 +94,6 @@ const EXECUTORS = ["claude", "codex", "agy", "muse"]; // companions that support
 const VISUAL_PROVIDERS = ["claude", "codex", "agy"];
 const ATTESTERS = ["claude", "codex", "grok", "muse", "agy"];
 const OUTCOMES = ["complete", "wave_cap", "aborted"];
-const HEALTH_AUDITS = ["every", "flagged", "off"];
 const LANE_ACTIVE = new Set(["running", "checking", "attesting", "interrupted"]);
 const LANE_TERMINAL = new Set(["done", "returned", "superseded"]);
 const OPEN_TASK = new Set(["pending", "returned", "active"]);
@@ -5291,7 +5290,6 @@ export function registerImplTools(tools, H) {
 
   const lifecycleView = (s) => ({
     ...(typeof s.test_lifecycle === "boolean" ? { test_lifecycle: s.test_lifecycle } : {}),
-    ...(s.health_audit !== undefined ? { health_audit: s.health_audit } : {}),
   });
   const syncContainerRuns = (s) => {
     if (!LC.lifecycleOn(s) || !s.runtime) return;
@@ -5909,7 +5907,6 @@ export function registerImplTools(tools, H) {
     cheat_list: true,
     mutation: cfg.mutation,
     test_lifecycle: cfg.testLifecycle,
-    health_audit: cfg.healthAudit,
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
     ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
     light_gate_max_lines: cfg.lightGateMax,
@@ -6230,8 +6227,7 @@ export function registerImplTools(tools, H) {
         hold_timeout_sec: { type: "integer", minimum: HOLD_TIMEOUT_MIN_SEC, maximum: HOLD_TIMEOUT_MAX_SEC, description: "with hold_policy ask_timeout only: how long the operator has to answer a hold before back_to_plan is taken (default 15)" },
         plan_adherence: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). Echoed as plan_adherence: true|false in the result, impl_status and report.md, and copied onto the build's gate run. On a flagged run a REPRO block rated REALISM: EDGE is filed on its task as a note, never a check, whatever it cites and with repro_citations off too; one citing STAKES is marked cites_stakes" },
         mutation: { type: "boolean", description: "default true; fixed at creation (a resume ignores it and reports the stored value). After an iteration's checks and twins passed, the harness makes small wrong changes on the lines the step changed, one at a time and in a copy, and an iteration with one that no check notices fails. The next executor adds a test that notices it or claims it as equivalent with a reason. false: none are made" },
-        test_lifecycle: { type: "boolean", description: "default true; fixed at creation (a resume ignores it and reports the stored value). Each check run is stored with its duration, the files it ran on and its stage, each lane try with the tests and lines it added and removed, and report.md shows both. A run without the stored value counts as off" },
-        health_audit: { type: "string", enum: HEALTH_AUDITS, description: "default every; fixed at creation (a resume ignores it and reports the stored value). When the paid audit of a wave's health runs: after every wave that landed something, only when a measured flag asks for it, or never" },
+        test_lifecycle: { type: "boolean", description: "default false; fixed at creation (a resume ignores it and reports the stored value). true turns the new test rules on, and with them a reviewer's stored test can be recorded as passed although it did not pass on the committed code (KI-32, KI-36). Each check run is stored with its duration, the files it ran on and its stage, each lane try with the tests and lines it added and removed, and report.md shows both. A run without the stored value counts as off" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -6319,7 +6315,6 @@ export function registerImplTools(tools, H) {
       if (params.plan_adherence !== undefined && typeof params.plan_adherence !== "boolean") throw new ToolError("plan_adherence must be a boolean");
       if (params.mutation !== undefined && typeof params.mutation !== "boolean") throw new ToolError("mutation must be a boolean");
       if (params.test_lifecycle !== undefined && typeof params.test_lifecycle !== "boolean") throw new ToolError("test_lifecycle must be a boolean");
-      if (params.health_audit !== undefined && !HEALTH_AUDITS.includes(params.health_audit)) throw new ToolError(`health_audit must be one of ${HEALTH_AUDITS.join("|")}`);
       const holdError = holdPolicyError(params);
       if (holdError) throw new ToolError(holdError);
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
@@ -6421,8 +6416,7 @@ export function registerImplTools(tools, H) {
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.mutation = params.mutation !== false;
-      cfg.testLifecycle = params.test_lifecycle !== false;
-      cfg.healthAudit = params.health_audit ?? "every";
+      cfg.testLifecycle = params.test_lifecycle === true;
       cfg.preflight = preflight;
       Object.assign(cfg, preflightPolicy(params));
       cfg.generations = generations ?? {};
@@ -6578,7 +6572,6 @@ export function registerImplTools(tools, H) {
           cheat_list: true,
           mutation: cfg.mutation,
           test_lifecycle: cfg.testLifecycle,
-          health_audit: cfg.healthAudit,
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
           ...(cfg.holdPolicy !== "ask" ? { ...holdPolicyFields(cfg.holdPolicy, cfg.holdTimeoutSec), hold_policy_note: { at: H.nowIso(), set: cfg.holdPolicy, by: "create_impl_run", reason: null } } : {}),
           light_gate_max_lines: lightGateMax,
@@ -13696,7 +13689,7 @@ export function registerImplTools(tools, H) {
       return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
     });
     md.push(...(qaLines.length ? qaLines : ["none recorded"]));
-    md.push("", ...TW.twinReportSection(s, approvedPins(s)), ...MU.mutationReportSection(s), ...LC.reportLines(s), "", "## Gate cycles", "");
+    md.push("", ...TW.twinReportSection(s, approvedPins(s)), ...MU.mutationReportSection(s), ...(LC.lifecycleOn(s) ? [...LC.reportLines(s), ""] : []), "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));

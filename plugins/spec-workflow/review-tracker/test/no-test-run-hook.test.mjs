@@ -62,6 +62,7 @@ describe("no-test-run PreToolUse hook", () => {
       `zsh ${TEST_REL}/run-all.sh workspace.test.mjs`,
       `zsh ${TEST_REL}/run-all.sh ${TEST_REL}/workspace.test.mjs check-delta.test.mjs`,
       `node --test ${TEST_REL}/workspace.test.mjs 2>&1`,
+      `node --test ${TEST_REL}/fixtures/no-test-run/sample.test.ts`,
       "git status",
       "echo run-all.sh",
     ];
