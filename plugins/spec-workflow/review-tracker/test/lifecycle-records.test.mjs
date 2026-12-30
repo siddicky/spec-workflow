@@ -6,8 +6,10 @@ import { containerRuns, reportLines } from "../server/test-lifecycle.mjs";
 import { setupTestEnv } from "./helpers/env.mjs";
 import { claimsOf, createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, planText, read, receiptsOf, refused, runtimeFor, write } from "./helpers/realign.mjs";
 
-const T = setupTestEnv("rt-lifecycle-records-");
-after(T.cleanup);
+let T;
+// Node reads NODE_TEST_CONTEXT when a file registers its first hook or test, and setupTestEnv deletes it.
+after(() => T.cleanup());
+T = setupTestEnv("rt-lifecycle-records-");
 
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
