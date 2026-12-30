@@ -246,13 +246,16 @@ function testsIn(tests, file) {
 }
 
 const passedOnly = (tests) => tests.filter(({ result }) => result === "passed");
-const namesOf = (tests) => tests.map(({ name }) => name);
+const namesOf = (entries) => entries.map(({ name }) => name);
 
-/** The names of the tests of `file` that a report lists as passed, or null when it names no test of the file. */
+/** The names of the passed tests of `file` in a report, or of all its passed tests when it does not say which ones are in the file. */
 export function passedIn(tests, file) {
   const own = testsIn(tests, file);
-  return own.length ? namesOf(passedOnly(own)) : null;
+  return namesOf(passedOnly(own.length ? own : tests));
 }
+
+/** Whether `counted`, a part of `now`, holds more names that `known` lacks than were renamed or removed since. */
+const hasMore = (known, now, counted) => beyond(namesOf(counted), namesOf(known)).length > beyond(namesOf(known), namesOf(now)).length;
 
 /**
  * Whether more tests of `file` passed in the report `after` than `before` knows, renamed ones left out. Null when a report is missing,
@@ -261,9 +264,9 @@ export function passedIn(tests, file) {
 export function addsACase(before, after, file) {
   const known = before && after ? testsIn(before, file) : [];
   if (!known.length || known.some(({ file_failure }) => file_failure)) return null;
-  const titles = (tests) => namesOf(tests).map((name) => name.replace(/:\d+:\d+(?=[ )])/g, ""));
-  const now = testsIn(after, file);
-  return beyond(titles(passedOnly(now)), titles(known)).length > beyond(titles(known), titles(now)).length;
+  const withoutLines = (tests) => tests.map((test) => ({ ...test, name: test.name.replace(/:\d+:\d+(?=[ )])/g, "") }));
+  const now = withoutLines(testsIn(after, file));
+  return hasMore(withoutLines(known), now, passedOnly(now));
 }
 
 const SCRIPT = /\.[cm]?[jt]sx?$/;
@@ -305,24 +308,19 @@ const IS_OFF = /\bx(?:test|it|describe)\b|\.(?:skip|todo|fixme)\b/;
 const hasOffOption = ({ items }) => items.some(({ label, value }, i) => label === "name" && ["skip", "todo"].includes(value)
   && items[i + 1]?.label === ":" && items[i + 2]?.label !== "false");
 
-/** What a reported name of the test with these arguments ends with, or null when its title is no text. */
-function titleOf(args) {
-  const title = args.slice(0, [...args, { label: "," }].findIndex(({ label }) => label === ","));
-  if (!title.every(({ label }) => ["string", "template", "`", "${"].includes(label))) return null;
-  const pieces = title.filter(({ label }) => label !== "`").map(({ label, value }) => (label === "${" ? "[^]*" : value.split(/%[\w#]|\$[\w.#]+/).map(escaped).join("[^]*")));
-  return new RegExp(`(?:> |\\| |:\\d+ )${pieces.join("")}$`);
+/** The text of a title, `${}` for each value in it, or null when it is no text. */
+const titleOf = (tokens) => (tokens.every(({ label }) => ["string", "template", "`", "${"].includes(label))
+  ? tokens.map(({ label, value }) => (label === "${" ? "${}" : value ?? "")).join("") : null);
+
+/** Whether a test with this title is among the names of the tests that passed. */
+function isListed(title, passed) {
+  const text = title.split(/\$\{.*?\}|%[\w#]|\$[\w.#]+/).map(escaped).join("[^]*");
+  const listed = new RegExp(`(?:> |\\| |:\\d+ )${text}(?:$|\\[| with data set )`);
+  return passed.some((name) => listed.test(name));
 }
 
-/** Whether the test or suite that `chain` declares is on: by the names of the tests that passed, else by how it is declared. */
-function isOn(chain, passed) {
-  const callee = calleeOf(chain);
-  const { items } = chain.findLast(({ label }) => label === "(");
-  const title = passed && !IS_SUITE.test(callee) ? titleOf(items) : null;
-  if (title) return passed.some((name) => title.test(name));
-  return !IS_OFF.test(callee) && !items.some((item) => item.label === "{" && hasOffOption(item));
-}
-
-function assertionsAmong(items, isLive) {
+/** The tests and assertions among a script's tokens. `on`: whether they run, by `passed` when it is given, else by how they are declared. */
+function entriesAmong(items, passed, on = true) {
   const found = [];
   let next = 0;
   for (const [at, item] of items.entries()) {
@@ -330,41 +328,58 @@ function assertionsAmong(items, isLive) {
     const chain = item.label === "name" ? chainAt(items, at) : [item];
     next = at + chain.length;
     const callee = item.label === "name" ? calleeOf(chain) : "";
-    const isTest = IS_TEST.test(callee);
-    if (isTest && !isLive(chain)) continue;
-    if (!isTest && callee.includes("(") && isAssertionLine(callee) && items[next]?.label !== "{") found.push(JSON.stringify(chain));
-    else found.push(...chain.flatMap((part) => (part.items ? assertionsAmong(part.items, isLive) : [])));
+    let runs = on;
+    if (IS_TEST.test(callee)) {
+      const args = chain.findLast(({ label }) => label === "(").items;
+      const comma = args.findIndex(({ label }) => label === ",");
+      const isCase = comma !== -1 && !IS_SUITE.test(callee);
+      const title = isCase ? titleOf(args.slice(0, comma)) : null;
+      const isDeclaredOn = !IS_OFF.test(callee) && !args.some((arg) => arg.label === "{" && hasOffOption(arg));
+      runs = on && (passed && title !== null ? isListed(title, passed) : isDeclaredOn);
+      if (isCase) found.push({ isCase, name: title, on: runs && !(passed && title === null) });
+    } else if (callee.includes("(") && isAssertionLine(callee) && items[next]?.label !== "{") {
+      found.push({ name: JSON.stringify(chain), on });
+      continue;
+    }
+    found.push(...chain.flatMap((part) => (part.items ? entriesAmong(part.items, passed, runs) : [])));
   }
   return found;
 }
 
-const TEST_HEAD = /\b(?:def|function|func|fn)\s+(\w*test\w*)|\b(?:test|it)\(\s*(["'`])(.+?)\2/i;
+const CASE_LINE = /^\s*(?:\w+\s+)*(?:(?:def|function|func|fn)\s+(test\w*)|(?:\w+\.)*[xf]?(?:test|it)\b[\w.]*\(\s*(["'`])(.+?)\2)/i;
 const ASSERTS_NOTHING = /^\s*(?:@|(?:import|from|use)\b)|\.(?:skip\w*|xfail)\s*\(/i;
 
-function assertionLines(text, passed) {
-  let isLive = true;
-  return text.split("\n").filter((line) => {
-    const [, declared, , title = declared] = TEST_HEAD.exec(line) ?? [];
-    if (title && passed) isLive = passed.some((name) => new RegExp(`${escaped(title)}(?!\\w)`).test(name));
-    return isLive && isAssertionLine(line) && !ASSERTS_NOTHING.test(line);
-  }).map((line) => line.replace(/\s+/g, ""));
+function entriesInLines(text, passed) {
+  let on = true;
+  return text.split("\n").flatMap((line) => {
+    const [, declared, , title = declared] = CASE_LINE.exec(line) ?? [];
+    if (title) on = passed ? isListed(title, passed) : !IS_OFF.test(line);
+    const asserts = isAssertionLine(line) && !ASSERTS_NOTHING.test(line);
+    return [...(title ? [{ isCase: true, name: title, on }] : []), ...(asserts ? [{ name: line.replace(/\s+/g, ""), on }] : [])];
+  });
 }
 
-function assertionsOf(before, after, file, passed) {
+/** The entries of the texts `before` and `after`. In a script tokens count, so comments and layout make no difference; elsewhere lines. */
+function entriesOf(before, after, file, passed) {
   if (SCRIPT.test(file)) {
     try {
-      return [assertionsAmong(tokenTree(before), () => true), assertionsAmong(tokenTree(after), (chain) => isOn(chain, passed))];
+      return [entriesAmong(tokenTree(before)), entriesAmong(tokenTree(after), passed)];
     } catch {}
   }
-  return [assertionLines(before), assertionLines(after, passed)];
+  return [entriesInLines(before), entriesInLines(after, passed)];
 }
 
 /**
- * Whether the test file's text `after` holds an assertion that `before` does not, or one more often. In a script its tokens count, so
- * comments and layout make no difference; elsewhere its lines without their spacing. An assertion in a test that is switched off is
- * none, and with `passed`, the names of the file's tests that passed, neither is one in any other test that did not pass.
+ * Whether the test file's text `after` declares more tests than `before`, renamed ones left out. A test that is switched off counts for
+ * nothing, and with `passed`, the names of the tests that passed, neither does one that is not among them.
  */
+export function declaresACase(before, after, file, passed) {
+  const [known, now] = entriesOf(before, after, file, passed).map((entries) => entries.filter(({ isCase }) => isCase));
+  return hasMore(known, now, now.filter(({ on }) => on));
+}
+
+/** Whether `after` holds an assertion that `before` does not, or one more often, in a test that counts as in `declaresACase`. */
 export function hasNewAssertion(before, after, file, passed) {
-  const [known, now] = assertionsOf(before, after, file, passed);
-  return beyond(now, known).length > 0;
+  const [known, now] = entriesOf(before, after, file, passed).map((entries) => entries.filter(({ isCase }) => !isCase));
+  return beyond(namesOf(now.filter(({ on }) => on)), namesOf(known)).length > 0;
 }

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { namedTestsAt, newCheckMissingTests } from "../bin/lane-iter.mjs";
-import { addsACase, hasNewAssertion, passedIn, runsOfTry, testRules } from "../server/test-lifecycle.mjs";
+import { addsACase, declaresACase, hasNewAssertion, passedIn, runsOfTry, testRules } from "../server/test-lifecycle.mjs";
 import { putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
 
@@ -28,7 +28,10 @@ import assert from "node:assert/strict";
 import * as value from "../src/value.mjs";
 test("gives 4", () => assert.equal(value.four(), 4));
 `;
-const FILES = { "src/value.mjs": VALUES(0), [TEST_FILE]: TESTS, [`app/${TEST_FILE}`]: TESTS, "app/test/only.test.mjs": TESTS, "test/unit/note.txt": "none\n", "check.sh": "node --test \"$@\"\n" };
+const TABLE_FILE = "test/table.test.mjs";
+const TABLE = TESTS.replace(/test\(.*\n/, 'for (const name of ["four"]) test(`gives ${name}`, () => assert.equal(value[name](), { four: 4, six: 6 }[name]));\n');
+const LATE_FILE = "test/late.test.mjs";
+const FILES = { [TABLE_FILE]: TABLE, [LATE_FILE]: `import "../src/late.mjs";\n${TESTS}`, "src/value.mjs": VALUES(0), [TEST_FILE]: TESTS, [`app/${TEST_FILE}`]: TESTS, "app/test/only.test.mjs": TESTS, "test/unit/note.txt": "none\n", "check.sh": "node --test \"$@\"\n" };
 const TWIN = { edits: [{ file: "src/value.mjs", before: "six = () => 6;", after: "six = () => 7;" }] };
 const planOf = (tags, { check = CHECK } = {}) => `# Return two values
 > Status: APPROVED by user on 2026-12-29
@@ -227,11 +230,13 @@ test("an extending check follows the changed assertion, the tests on the base an
   const accepted = ({ rows: [{ exit, acceptance_valid }] }) => [exit, acceptance_valid];
   const changed = { ...SIX, [TEST_FILE]: TESTS.replace("value.four(), 4)", 'value.four(), 4, "four")') };
   const withoutReport = `sh check.sh ${TEST_FILE}`;
-  const withNewFile = `${CHECK} test/extra.test.mjs`;
-  const [assertion, script, both] = await Promise.all([
+  const filtered = 'node --test --test-name-pattern "^gives"';
+  const withNewFile = `${filtered} ${TEST_FILE} ${LATE_FILE} test/extra.test.mjs`;
+  const [assertion, script, both, table] = await Promise.all([
     startBuild("assertion", "[extends]", false),
     startBuild("script", "[extends]", false, { check: withoutReport }),
     startBuild("both", "[extends]", false, { check: withNewFile }),
+    startBuild("table", "[extends]", false, { check: `${filtered} ${TABLE_FILE}` }),
   ]);
 
   const byAssertion = async () => {
@@ -246,11 +251,16 @@ test("an extending check follows the changed assertion, the tests on the base an
     assert.deepEqual(accepted(await tryWith(script, { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` })), [0, true]);
   };
   const byDeclarationOnAnUnreadBase = async () => {
-    assert.deepEqual(accepted(await tryWith(both, { ...SIX, "test/extra.test.mjs": TESTS })), [0, false]);
-    assert.deepEqual(accepted(await tryWith(both, { [TEST_FILE]: `${TESTS}// gives 6 too\n` })), [0, false]);
+    assert.deepEqual(accepted(await tryWith(both, { ...SIX, "src/late.mjs": "", "test/extra.test.mjs": TESTS })), [0, false], "in a new file");
+    assert.deepEqual(accepted(await tryWith(both, { [TEST_FILE]: `${TESTS}test("six", () => assert.equal(value.six(), 6));\n` })), [0, false], "left out by the filter");
     assert.deepEqual(accepted(await tryWith(both, { [TEST_FILE]: `${TESTS}test("gives 6", () => value.six());\n` })), [0, true]);
   };
-  await Promise.all([byAssertion(), byDeclaration(), byDeclarationOnAnUnreadBase()]);
+  const byCasesThatRan = async () => {
+    assert.deepEqual(accepted(await tryWith(table, { ...SIX, [TABLE_FILE]: `${TABLE}test("six", () => assert.equal(value.six(), 6));\n` })), [0, false], "left out by the filter");
+    const newRow = await tryWith(table, { [TABLE_FILE]: TABLE.replace('["four"]', '["four", "six"]') });
+    assert.deepEqual([...accepted(newRow), newRow.result.twins[0].outcome], [0, true, "rejected"]);
+  };
+  await Promise.all([byAssertion(), byDeclaration(), byDeclarationOnAnUnreadBase(), byCasesThatRan()]);
 });
 
 test("a case is added when more tests of the file passed than the base knows", () => {
@@ -281,7 +291,37 @@ test("a case is added when more tests of the file passed than the base knows", (
   assert.equal(addsACase(passed(pytest("test_1")), passed(pytest("test_1"), pytest("test_2")), "app/tests/test_a.py"), true);
 
   assert.deepEqual(passedIn([...base, { name: node(5, "three"), result: "skipped" }], file), [node(3, "one"), node(4, "two")]);
-  assert.equal(passedIn(base, "test/other.test.mjs"), null);
+  assert.deepEqual(passedIn([...base, { name: node(5, "three"), result: "skipped" }], "test/other.test.mjs"), [node(3, "one"), node(4, "two")], "a report that does not name the file");
+});
+
+test("without a report of the base a declared test counts when it is on and, with a report of the head, passed", () => {
+  const one = 'test("one", () => f());\n';
+  const passed = ["a.test.mjs:1:1 one", "a.test.mjs:2:1 two"];
+  for (const [added, names, expected] of [
+    ['test("two", () => f());', undefined, true],
+    ['test("two", () => f());', passed, true],
+    ['test("six", () => f());', passed, false],
+    ["test(name, () => f());", undefined, true],
+    ["test(name, () => f());", passed, false],
+    ['test("two",\n  { skip: true },\n  () => f());', undefined, false],
+    ['describe("two", () => {});', undefined, false],
+    ['describe.skip("s", () => { test("two", () => f()); });', undefined, false],
+    ['if (/two/.test("two")) f();', undefined, false],
+  ]) assert.equal(declaresACase(one, one + added, "a.test.mjs", names), expected, `${added} ${names}`);
+  assert.equal(declaresACase(one, one.replace("one", "two"), "a.test.mjs", passed), false, "renamed");
+
+  const python = "def test_one():\n    f()\n";
+  for (const [added, names, expected] of [
+    ["async def test_two():", undefined, true],
+    ["def test_two(n):", ["a | test_one", "a | test_two[1]"], true],
+    ["def test_two(n):", ["a | test_one", 'a | test_two with data set "x"'], true],
+    ["def test_two():", ["a | test_one"], false],
+    ["# def test_two():", undefined, false],
+    ["def make_test():", undefined, false],
+  ]) assert.equal(declaresACase(python, python + added, "test_a.py", names), expected, `${added} ${names}`);
+  const unread = "render(<p>it's</p>);\n";
+  assert.equal(declaresACase(unread, `${unread}  it.only('two', () => f());`, "a.test.jsx"), true);
+  assert.equal(declaresACase(unread, `${unread}  it.skip('two', () => f());`, "a.test.jsx"), false);
 });
 
 test("only a new or changed assertion that is live counts, whatever the comments and the layout", () => {

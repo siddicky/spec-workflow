@@ -25,7 +25,7 @@ import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
-import { addsACase, hasNewAssertion, passedIn } from "../server/test-lifecycle.mjs";
+import { addsACase, declaresACase, hasNewAssertion, passedIn } from "../server/test-lifecycle.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
@@ -794,12 +794,12 @@ function declaredTests(wt, from, to, file) {
 
 /**
  * Whether `from..to` adds a test case to `file` or adds or changes an assertion there. `before` and `after` are the tests that the
- * check's reports name on the two commits. Without a report that names tests of the file, the declarations in the diff count.
+ * check's reports name on the two commits. Without a usable report of `from`, the tests that the file declares count.
  */
 function extendsFile(wt, { from, to, file, before, after }) {
   const [was, is] = [from, to].map((revision) => git(wt, ["show", `${revision}:${file}`], null).out);
-  const { added, removed } = declaredTests(wt, from, to, file);
-  return (addsACase(before, after, file) ?? added > removed) || hasNewAssertion(was, is, file, after && passedIn(after, file));
+  const passed = after && passedIn(after, file);
+  return (addsACase(before, after, file) ?? declaresACase(was, is, file, passed)) || hasNewAssertion(was, is, file, passed);
 }
 
 /** What `from..to` added and removed: test files, the lines of tests and of code, and tests (null when a file's language is not read). */
