@@ -17,33 +17,34 @@ Rules checked after the build closed complete, one section per known issue. Writ
   - model checker: model checked
   - counterexample replay: not run
   - implementation verifier: unavailable (no implementation verifier configured)
-  - model and code: agreed with the code at ae1f2811c1fe in 133 runs (replay 20261229T115122Z-001)
+  - model and code: agreed with the code at e5c443121fa4 in 133 runs (replay 20261230T024838Z-001)
   - mutation: complete (58 caught, 6 equivalent, 2 harmless by review; 98 not readable by the checker)
 - Date: 2026-12-29
 - Binding:
-  - build head b1b812c205963b82e8587a650f7658d7903f3865
-  - HEAD b1b812c205963b82e8587a650f7658d7903f3865
-  - model 6c9bb70da94f703a10ee05b58fdc29bf4a083a23b69b2aefc62f03f40824fb06
+  - build head 69ad912e804c6b914c32ddb5e99108125e354c4d
+  - HEAD 69ad912e804c6b914c32ddb5e99108125e354c4d
+  - model d3cafc92a9cefaf20abd95b45014c70cead51e56ba29d9f68452d41fe5f363ec
   - Normal.cfg fe14760568f4c2806fa67bb6f34d60e98f0280d480d75a8f7ef27e5b4c0aa0cf
   - checker 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 pinned yes tla2tools 1.7.4
   - property 1d9deb327f7307880c2860f2e7d4bfdbafbfeb5058c0a94f855543d026ee2c33
 - Negative controls:
   - NoCloseOnUnanswered <- Broken.cfg (constant DemoteUnanswered)
-- Evidence: monotonic-gate-convergence.guards.evidence/KI-20/20261229T115534Z-001
+- Evidence: monotonic-gate-convergence.guards.evidence/KI-20/20261230T025426Z-001
 - Coverage:
-  - repo synced 7028ac32 HEAD b1b812c2
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9014 record_lane_iteration attesting current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9251 assign_lane_attest reattest current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9447 assign_lane_attest flag_misses current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9545 record_lane_attest first miss current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9600 record_lane_attest FIXED demotions current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9714 record_lane_attest notesOnly current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9727 record_lane_attest unconfirmedPartial current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9776 record_lane_attest closure current
+  - repo synced a9c61662 HEAD 69ad912e
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9059 record_lane_iteration attesting current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9326 assign_lane_attest reattest current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9522 assign_lane_attest flag_misses current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9620 record_lane_attest first miss current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9675 record_lane_attest FIXED demotions current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9789 record_lane_attest notesOnly current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9802 record_lane_attest unconfirmedPartial current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9851 record_lane_attest closure current
 - History:
   - 20261215T025036Z-001 failed
   - 20261227T222436Z-001 pass stale property approved 9b98b669
   - 20261229T022221Z-001 pass stale
+  - 20261229T115534Z-001 pass stale
 <!-- guard:KI-20:end -->
 
 <!-- guard:KI-14:begin -->
@@ -62,44 +63,45 @@ Rules checked after the build closed complete, one section per known issue. Writ
   - model checker: model checked
   - counterexample replay: not run
   - implementation verifier: unavailable (no implementation verifier configured)
-  - model and code: agreed with the code at ae1f2811c1fe in 120 runs (replay 20261229T115144Z-001)
+  - model and code: agreed with the code at e5c443121fa4 in 120 runs (replay 20261230T024759Z-001)
   - mutation: complete (53 caught, 3 equivalent, 0 harmless by review; 85 not readable by the checker)
 - Date: 2026-12-29
 - Binding:
-  - build head b1b812c205963b82e8587a650f7658d7903f3865
-  - HEAD b1b812c205963b82e8587a650f7658d7903f3865
-  - model facdd37a648ed8e268cefb1ea7cec1db94101dbcd9464e497ca478db9f22d33d
+  - build head 69ad912e804c6b914c32ddb5e99108125e354c4d
+  - HEAD 69ad912e804c6b914c32ddb5e99108125e354c4d
+  - model 162d3c57551df79316cdf01f03355408849facceb5175ce056c0d3fa9ec33930
   - Normal.cfg 8c59b612cd90ae38ddfe815367620776c20b796ce46eb6bfceee9df2ad6d200a
   - checker 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 pinned yes tla2tools 1.7.4
   - property 98e82209c4744647483c8eb1726b888a1141f620f64d5f89921608ab298f884f
 - Negative controls:
   - NoCloseWithoutCredit <- Broken.cfg (constant NotesCredit)
-- Evidence: monotonic-gate-convergence.guards.evidence/KI-14/20261229T115531Z-001
+- Evidence: monotonic-gate-convergence.guards.evidence/KI-14/20261230T025423Z-001
 - Coverage:
-  - repo synced 7028ac32 HEAD b1b812c2
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:4986 closeTask reproductions handed over current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5048 laneBehindMergeTest current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5054 openTests current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5058 whyTestsWouldNotRun current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5088 testsLostByHandOver current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7479 isConvergeableUnconfirmed current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7481 creditOnHead current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7486 priorVerifiedPass current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7499 carriedConvergeable current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8820 record_lane_iteration fix runs current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8932 record_lane_iteration reproduction failures current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8997 record_lane_iteration lane status current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9620 record_lane_attest container FIXED demotion current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9707 record_lane_attest convergence inputs current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9727 record_lane_attest unconfirmedPartial current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9776 record_lane_attest closure current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9828 record_lane_attest stored reproductions current
-  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:13325 resolve_task hand-over refusal current
+  - repo synced a9c61662 HEAD 69ad912e
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5010 closeTask reproductions handed over current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5072 laneBehindMergeTest current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5078 openTests current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5082 whyTestsWouldNotRun current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:5112 testsLostByHandOver current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7516 isConvergeableUnconfirmed current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7518 creditOnHead current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7523 priorVerifiedPass current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:7536 carriedConvergeable current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8863 record_lane_iteration fix runs current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:8975 record_lane_iteration reproduction failures current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9042 record_lane_iteration lane status current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9695 record_lane_attest container FIXED demotion current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9782 record_lane_attest convergence inputs current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9802 record_lane_attest unconfirmedPartial current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9851 record_lane_attest closure current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:9903 record_lane_attest stored reproductions current
+  - repo plugins/spec-workflow/review-tracker/server/impl.mjs:13406 resolve_task hand-over refusal current
   - repo plugins/spec-workflow/review-tracker/server/orchestration.mjs:262 priorHistoryStatus current
 - History:
   - 20261215T025037Z-001 pass stale
   - 20261227T135320Z-001 pass stale property approved d3ff6975
   - 20261229T022219Z-001 pass stale
+  - 20261229T115531Z-001 pass stale
 <!-- guard:KI-14:end -->
 
 <!-- guard:KI-2:begin -->
