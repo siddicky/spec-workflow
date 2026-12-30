@@ -587,7 +587,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     for (const r of repos) { git(r.worktree, ["reset", "--hard", bases[r.alias]]); git(r.worktree, ["clean", "-fd"]); partial.repos[r.alias].head_sha = bases[r.alias]; }
     throw new InfraError(`environment setup failed after the merge (${e.message}); the integration branches were restored to their pre-merge heads and verification was not run`);
   }
-  const untracked = new Map(repos.map((r) => [r.worktree, untrackedIn(r.worktree)]));
+  const untracked = new Map(manifest.storedTests.length ? repos.map((r) => [r.worktree, untrackedIn(r.worktree)]) : []);
   const merged = evidenceAt(heads, "merged");
   const ran = new Map();
   const postEnvOf = makeEnvCache(manifest, pathEnv);
@@ -786,7 +786,7 @@ async function waveMerge(flags, outDir, partial) {
     throw new InfraError(`environment setup failed after the merge (${e.message}); the integration branch was restored to ${base_sha} and verification was not run`);
   }
 
-  const untracked = untrackedIn(wt);
+  const untracked = manifest.storedTests.length ? untrackedIn(wt) : new Map();
   const merged = changedEvidence(path.join(outDir, "changed-files", "merged.txt"), wt, manifest.changedFrom || base_sha, head_sha);
   const ran = new Map(); // key -> the run's promise: a command shared by several entries runs once
   const postEnvOf = makeEnvCache(manifest, pathEnv);

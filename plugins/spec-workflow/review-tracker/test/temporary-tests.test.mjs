@@ -738,11 +738,19 @@ for (const [place, scenario] of Object.entries(settling)) {
 }
 
 test("P-5.3 a stored test judges the committed code, also when an earlier check has changed a tracked file", async (t) => {
-  const setup = "mkdir -p node_modules/dep empty && printf setup > node_modules/dep/index.js";
-  const check = { ac: "AC-1", cmd: "printf fixed > README.md; mkdir -p left/deep left/none; printf left > left/deep/file.txt", check_kind: "static_assertion" };
+  const setup = `mkdir -p node_modules/dep node_modules/gone empty && chmod 700 node_modules empty && cd node_modules && printf setup > dep/index.js && printf setup > gone/index.js
+    printf setup > dep/run && chmod 700 dep/run && ln -s index.js dep/link && printf setup > dep/old && touch -t 200001020000 dep/old`;
+  const check = { ac: "AC-1", check_kind: "static_assertion", cmd: `printf fixed > README.md; mkdir -p left/deep left/none; printf left > left/deep/file.txt; rmdir empty; chmod 755 node_modules
+    cd node_modules && printf check > dep/index.js && rm -r gone && chmod 000 dep/run && rm dep/link && mkdir dep/link` };
   const ofTheCheck = { "left/deep/file.txt": "left", "left/": "there" };
-  const ofTheSetup = { "node_modules/dep/index.js": "setup", "empty/": "there" };
-  const stored = [fileTest("committed", "README.md", "fixed"), filesTest("left", ofTheCheck), filesTest("set-up", ofTheSetup),
+  const ofTheSetup = { "node_modules/dep/index.js": "setup", "node_modules/gone/index.js": "setup", "empty/": "there" };
+  const dropsTheModel = fileTest("committed", "README.md", "fixed");
+  dropsTheModel.text += 'fs.rmSync("models/model.tla", { force: true });\n';
+  const setUp = filesTest("set-up", ofTheSetup);
+  setUp.text += `test("modes, links and times are those of the setup", () => assert.deepEqual(
+  [...["node_modules", "empty", "node_modules/dep/run"].map((file) => (fs.statSync(file).mode & 0o777).toString(8)), fs.readlinkSync("node_modules/dep/link"), fs.statSync("node_modules/dep/old").mtime.getFullYear()],
+  ["700", "700", "700", "index.js", 2000]));\n`;
+  const stored = [dropsTheModel, filesTest("left", ofTheCheck), setUp,
     ...["here", "elsewhere"].map((name) => filesTest(name, { ...ofTheCheck, ...ofTheSetup }))];
   const titlesOf = (wanted) => Object.keys(wanted).map((file) => `${file} is right`);
   const isAccepted = (row) => row.exit === 0 && row.acceptance_valid !== false;
@@ -915,7 +923,10 @@ test("P-5.5 an empty file that the lane leaves at the test's path changes nothin
     fs.symlinkSync(T.root, path.join(repo, "away"));
     for (const [bad, message] of refusals) assert.throws(() => place(repo, [free, bad]), (error) => error instanceof NotPlaced && error.message === message);
     assert.equal(isThere(free.file), false, "nothing is written when one test cannot be placed");
-    assert.deepEqual(takeOut(repo, [linked]), []);
+    const ignored = refusals[1][0];
+    write(path.join(repo, ignored.file), "the lane's");
+    assert.deepEqual(takeOut(repo, [linked, ignored]), []);
+    assert.equal(isThere(ignored.file), true, "an ignored file stays");
     assert.equal(isThere("test/kept.test.mjs"), true, "the file that the link leads to stays");
     for (const link of ["away", "linked"]) fs.unlinkSync(path.join(repo, link));
     const [tracked, message] = refusals[0];

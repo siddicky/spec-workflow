@@ -93,7 +93,7 @@ function removeEmptyFolders(dir, folder) {
 export function takeOut(dir, tests) {
   return tests.filter(({ file }) => {
     const { abs, problem } = ownPathIn(dir, file);
-    if (problem || isTracked(dir, "HEAD", file)) return false;
+    if (problem || isTracked(dir, "HEAD", file) || isIgnored(dir, file)) return false;
     runGit(dir, ["rm", "-r", "-q", "-f", "--cached", "--ignore-unmatch", "--", file]);
     const isThere = fs.lstatSync(abs, { throwIfNoEntry: false }) !== undefined;
     fs.rmSync(abs, { recursive: true, force: true });

@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { failedOnReview, nodeReportFlags, whyNotFixed } from "../server/repro-evidence.mjs";
@@ -1459,8 +1460,37 @@ function pathsNotTracked(dir, ...options) {
   return paths.map((p) => p.toString("latin1"));
 }
 
-/** The files and folders of the checkout `dir` that git neither tracks nor ignores, by their path with one character per byte. */
-export const untrackedIn = (dir) => new Set([...pathsNotTracked(dir), ...pathsNotTracked(dir, "--directory")]);
+const fileIn = (dir, name) => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(name, "latin1")]);
+
+/** The mode of a file, folder or symbolic link, with the bytes of a file and the target of a link. */
+function contentOf(file) {
+  const info = fs.lstatSync(file);
+  return { mode: info.mode, ...(info.isFile() && { bytes: fs.readFileSync(file) }), ...(info.isSymbolicLink() && { target: fs.readlinkSync(file, { encoding: "buffer" }) }) };
+}
+
+/**
+ * The files and folders of the checkout `dir` that git neither tracks nor ignores, each with its content.
+ * @returns {Map<string, {mode: number, bytes?: Buffer, target?: Buffer}>} by the path with one character per byte
+ */
+export const untrackedIn = (dir) => new Map([...pathsNotTracked(dir, "--directory"), ...pathsNotTracked(dir)].map((name) => [name, contentOf(fileIn(dir, name))]));
+
+/** Brings back `content` at the path `name` of `dir`, unless it is still there. A changed mode is seen first: it can make a file unreadable. */
+function putBack(dir, name, content) {
+  const file = fileIn(dir, name);
+  const { mode, bytes, target } = content;
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.mode === mode && isDeepStrictEqual(contentOf(file), content)) return;
+  if (bytes || target) {
+    fs.rmSync(file, { recursive: true, force: true });
+    fs.mkdirSync(fileIn(dir, path.posix.dirname(name)), { recursive: true });
+  }
+  if (target) {
+    fs.symlinkSync(target, file);
+    return;
+  }
+  if (bytes) fs.writeFileSync(file, bytes);
+  else fs.mkdirSync(file, { recursive: true });
+  fs.chmodSync(file, mode);
+}
 
 function removeEmptyFolders(folder) {
   for (const entry of fs.readdirSync(folder, { encoding: "buffer", withFileTypes: true })) {
@@ -1469,20 +1499,21 @@ function removeEmptyFolders(folder) {
   if (!fs.readdirSync(folder).length) fs.rmdirSync(folder);
 }
 
-/** Brings the checkout `dir` back to `commit`. Of what git neither tracks nor ignores, only `untracked` stays. */
+/** Brings the checkout `dir` back to `commit`. Of what git neither tracks nor ignores, only `untracked` stays, with the content it had. */
 function backToCommit(dir, commit, untracked) {
   git(dir, ["read-tree", "--reset", "-u", commit]);
-  const leftBehind = (...options) => pathsNotTracked(dir, ...options).filter((p) => !untracked.has(p)).map((p) => Buffer.concat([Buffer.from(`${dir}/`), Buffer.from(p, "latin1")]));
+  const leftBehind = (...options) => pathsNotTracked(dir, ...options).filter((p) => !untracked.has(p)).map((p) => fileIn(dir, p));
   for (const file of leftBehind()) fs.rmSync(file, { recursive: true });
+  for (const [name, content] of untracked) if (content) putBack(dir, name, content);
   for (const folder of leftBehind("--directory")) removeEmptyFolders(folder);
 }
 
 /**
  * Runs a stored test by itself in the checkout `dir` and returns what `judge(run, evidence)` says of the run, or `{notPlaced: why}`. Before
  * that the checkout goes back to the commit `tracked`, whatever a command changed or left there; null leaves it as it is. `untracked` is
- * what `untrackedIn` found there before the first check, and stays.
+ * what `untrackedIn` found there before the first check, and stays as it was then.
  */
-async function runStoredTest(test, { dir, tracked, untracked = new Set(), log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
+async function runStoredTest(test, { dir, tracked, untracked = new Map(), log, stage, identify, pathEnv, extraEnv, timeoutSec }, judge) {
   if (tracked) backToCommit(dir, tracked, untracked);
   try {
     return await whilePlaced(dir, test, async () => {
@@ -1513,7 +1544,7 @@ async function runOnReviewedCommit(test, commit, testGlobs, options) {
  * The row of a run of a stored test on `commit`, on a lane and at a merge: accepted only when every test that failed on the reviewed
  * commit has passed. `check` names the row; `options` are those of the run, with `environment`, the receipt of the checkout. `tracked` is
  * the commit of this checkout when `commit` names those of several repos, or null to run on files that are not committed yet. `untracked`, what `untrackedIn`
- * found in the checkout before the first check, stays; without it, whatever git neither tracks nor ignores is removed.
+ * found in the checkout before the first check, stays as it was then; without it, whatever git neither tracks nor ignores is removed.
  */
 export async function storedTestRow(check, test, commit, { environment, stage = "reviewer test", tracked = commit, ...options }) {
   const { dir, log } = options;
@@ -2186,7 +2217,7 @@ async function laneIter(flags, outDir, partial) {
   }
 
   if (setupFailed(setupResults)) throw new InfraError("environment setup failed; baseline and executor were not run");
-  const untrackedAtStart = untrackedIn(wt);
+  const untrackedAtStart = storedTests.length ? untrackedIn(wt) : new Map();
   const environment = conflict ? null : environmentReceipt(wt, pathEnv, setup);
   const baseCheckEnv = changedEnv(base_sha, "changed-files-base.txt");
   const reviewRule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
@@ -2231,7 +2262,10 @@ async function laneIter(flags, outDir, partial) {
   const placeList = readPlaceFile(abs("place-file"));
   if (placeList.length) {
     partial.placed = placeModelFiles(placeList, wt);
-    for (const { dest } of partial.placed) untrackedAtStart.add(Buffer.from(dest).toString("latin1"));
+    for (const { dest, outcome } of partial.placed) {
+      const name = Buffer.from(dest).toString("latin1");
+      untrackedAtStart.set(name, outcome === "placed" ? contentOf(fileIn(wt, name)) : untrackedAtStart.get(name));
+    }
     prompt += placedSection(partial.placed);
   }
   const storedOptions = (extraEnv) => ({ environment: environmentReceipt(wt, pathEnv, setup), pathEnv, extraEnv, timeoutSec: checkTimeout, identify });
@@ -2354,7 +2388,7 @@ async function laneIter(flags, outDir, partial) {
       ...factsAt(head_sha), qa_dir: qaDir ?? null,
     };
   }
-  const untracked = untrackedIn(wt);
+  const untracked = storedTests.length ? untrackedIn(wt) : new Map();
   const facts = factsAt(head_sha);
   const headCheckEnv = changedEnv(head_sha, "changed-files.txt");
   const results = [];
