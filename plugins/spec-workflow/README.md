@@ -22,6 +22,7 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 - **Rule 5.** Under `--hold-policy always_back` and `auto_policy`, a plan deviation is now accepted on any iteration, the last included, when the review would otherwise close the task, every file that holds the deviation or a remaining defect is test or helper code, and nothing that the tracker measured speaks against the close. The task closes and a known issue is filed. The reviewer names the files on a new `DEFECT-FILES:` line. A missing or unclear list, or a product file, is answered as before. A helper is a script that a check runs its tests through.
 - **`Product files:`.** A plan step can name scripts and folders that are the product, so they never count as helpers. A plan needs the line when the repo's own product is a program that runs tests and a check runs tests through it. See [plan format](../../docs/plan-format.md).
 - **Open builds** under one of these two policies use the rule from their next review. `ask` and `ask_timeout` are unchanged.
+- **Muse as a build executor.** Muse (`muse-spark-1.3`, `muse-ember-1.1`) can be selected as the `/spec-ralph` executor, with an attester from another vendor; the defaults are unchanged.
 
 ## 0.50.1 - the unchanged code runs once per check (review-tracker 1.49.1)
 
