@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 
 const NOT_RECORDED = "not recorded";
-const ENVIRONMENT_NOTE = "The environment is what the run started with: tools, dependency files, setup, and what the harness handed to the command (the content of the changed-file list, and PYTHONDONTWRITEBYTECODE, which only a lane's runs get, so none of them equals a baseline or merge run). Left out are the values that only give a run its own address (port, QA folder, temporary paths) and what the harness's own shell exports. A run of which a part could not be read is not compared, and counts as not recorded.";
+const RUNS_NOTE = "Entries that share a run count once. A run is repeated when an earlier one had the same command, the same files (those that git ignores by path and size) and the same environment: everything the process was started with, read at that start. A run of which a part could not be read is not compared.";
+const LEFT_OUT_NOTE = "Left out of the environment are only the harness's own addresses (port, QA folder, temporary folders, the paths of the changed-file list and the workspace) and PYTHONDONTWRITEBYTECODE, which changes no result.";
 const STAGES = ["base", "lane", "reviewer test", "twin", "mutation", "baseline", "merge"];
 
 /** Whether the build was created with the test lifecycle on. A run without the stored value counts as off. */
@@ -44,36 +45,28 @@ export function runsOfTry(result) {
 // A run without a start time comes first, in the order given.
 const inStartOrder = (runs) => [...runs].sort((a, b) => (a.started_at ?? "").localeCompare(b.started_at ?? ""));
 
-/** The recipe, the changed-file list and the images that ran. Null when one of them was asked for and not found: nothing says what ran then. */
-function containerEnvironment({ environment_sha256, recipe_digest, images, changed_files_sha256 }) {
+/** A digest over what a container's process is started with: the recipe, the changed-file list and the image of every live service. Null when one is unknown. */
+export function containerEnvironment({ environment_sha256, recipe_digest, changed_files_sha256, images }) {
   const recipe = environment_sha256 ?? recipe_digest;
-  if (!recipe || changed_files_sha256 === null) return null;
-  if (images === undefined) return recipe;
-  const ran = Object.values(images ?? {});
-  if (!ran.length || ran.some(({ image }) => !image)) return null;
-  const imagesByService = ran.map(({ service, image }) => JSON.stringify([service, image])).sort();
+  const live = Object.values(images);
+  if (!recipe || !live.length || live.some(({ image }) => !image)) return null;
+  const imagesByService = live.map(({ service, image }) => JSON.stringify([service, image])).sort();
   return crypto.createHash("sha256").update(JSON.stringify([recipe, changed_files_sha256, imagesByService])).digest("hex");
 }
 
-/** What ran for a receipt: its own command, or the runner processes behind its file proofs, which may have served other receipts too. */
-function executionsOf(receipt, receipts) {
-  const { evidence_id, reused_from, cmd, argv, started_at, finished_at, duration_ms, file_proofs, executions } = receipt;
-  const listed = (executions ?? []).map((execution, i) => ({ ...execution, cmd: execution.argv, run: `${evidence_id}/${i + 1}` }));
-  if (file_proofs && executions) return listed;
+/** The runs of a receipt that lists no process: those its file proofs name, of which no command is known, or its own. */
+function unlistedRunsOf(receipt) {
+  const { evidence_id, reused_from, argv, finished_at, file_proofs, environment_sha256, images } = receipt;
+  const own = { ...receipt, started_at: finished_at, environment_fingerprint: images === undefined ? environment_sha256 : images && containerEnvironment(receipt) };
   const batches = (file_proofs ?? []).filter(({ batch_execution_id }) => batch_execution_id);
-  if (!batches.length) return [...listed, { cmd: cmd ?? argv, started_at: started_at ?? finished_at, duration_ms, run: reused_from ?? evidence_id }];
-  return batches.map(({ batch_execution_id: run, wall_ms }) => {
-    const served = receipts.flatMap((other) => other.file_proofs ?? []).filter((proof) => proof.batch_execution_id === run);
-    return { cmd: [...new Set(served.map((proof) => JSON.stringify([proof.runner, proof.file ?? proof.pin])))].sort(), started_at: finished_at, duration_ms: wall_ms, run };
-  });
+  if (batches.length) return batches.map(({ batch_execution_id: run, wall_ms }) => ({ ...own, cmd: run, duration_ms: wall_ms, run }));
+  return [{ ...own, cmd: argv, run: reused_from ?? evidence_id }];
 }
 
-/** One short row per command that ran in a container of the build, from the receipts of its claims and stored tests. */
+/** One short row per process that ran in a container of the build, with what it was started with, from the receipts of its claims and stored tests. */
 export function containerRuns(receipts) {
-  const runs = receipts.filter(({ stage }) => stage).flatMap((receipt) => executionsOf(receipt, receipts)
-    .filter(({ duration_ms }) => isDuration(duration_ms))
-    .map((execution) => shortRow({ stage: receipt.stage, files: receipt.files, environment: containerEnvironment(receipt), ...execution, cmd: JSON.stringify([receipt.service, execution.cmd]) })));
-  return eachRunOnce(inStartOrder(runs));
+  const runs = receipts.flatMap((receipt) => receipt.executions ?? unlistedRunsOf(receipt)).filter(({ stage, duration_ms }) => stage && isDuration(duration_ms));
+  return eachRunOnce(inStartOrder(runs.map(({ service, cmd, ...run }) => shortRow({ ...run, cmd: JSON.stringify([service, cmd]) }))));
 }
 
 const wasRefused = (row) => row.not_run || row.host_skipped || row.property?.binding?.ok === false || (row.execution_status === "did_not_run" && !row.log);
@@ -186,8 +179,7 @@ export function reportLines(s) {
   return [
     "## Tests and check time", "",
     ...(stages.length ? [
-      "Entries that share a run count once. A run is repeated when an earlier one of this build had the same command, files and environment. Files are compared by content, and the ones git ignores by path and size.",
-      ENVIRONMENT_NOTE, "",
+      RUNS_NOTE, LEFT_OUT_NOTE, "",
       "| stage | runs | time | repeated runs | time of repeated runs |", "|---|---|---|---|---|", ...stages,
     ] : [`Check runs: ${NOT_RECORDED}.`]),
     ...(lanes.length ? [

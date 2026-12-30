@@ -2,14 +2,13 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { diffFacts, runGroup } from "../bin/lane-iter.mjs";
 import { runMutations } from "../bin/mutation-run.mjs";
-import { runTwins } from "../bin/twin-run.mjs";
-import { filesOf, launchIdentity, recordedRow } from "../server/check-identity.mjs";
+import { runTwins, runWithReport } from "../bin/twin-run.mjs";
+import { LEFT_OUT, filesOf, launchIdentity, recordedRow } from "../server/check-identity.mjs";
 import { KNOWN_PLAYWRIGHT_CLAIM_SHA256, buildPhpAssertArgv, buildPlaywrightRunnerArgv } from "../server/runtime-proof-batch.mjs";
-import { containerRuns, lifecycleOn, reportLines, runsOf, runsOfTry } from "../server/test-lifecycle.mjs";
+import { containerEnvironment, containerRuns, lifecycleOn, reportLines, runsOf, runsOfTry } from "../server/test-lifecycle.mjs";
 import { TRACKER_ROOT, putRealGitFirstOnPath, setupTestEnv } from "./helpers/env.mjs";
 import { claimsOf, createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeRepo, planText, read, receiptsOf, refused, runtimeFor, write } from "./helpers/realign.mjs";
 
@@ -57,7 +56,7 @@ for (const [file, text] of ${JSON.stringify([...Object.entries(files), ...twinFi
   await Promise.all([D.runShellAsync(lane.command, { SPEC_RALPH_EXECUTOR_CMD: executor }), meanwhile()]);
   const answer = await D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
   const [stored] = read(run.state_file).lanes.find(({ id }) => id === lane.lane_id).history;
-  return { lane, answer, stored, result: read(path.join(lane.out_dir, "result.json")) };
+  return { lane, executor, answer, stored, result: read(path.join(lane.out_dir, "result.json")) };
 }
 
 const RERUN = { without: "web", exit: 0, timed_out: false, gone: true, run: "rerun-1", stage: "merge", cmd: VERIFY, started_at: "2026-12-29T00:00:00.000Z", duration_ms: 7, files: { tree: "t", loose: "l" }, environment_fingerprint: "e" };
@@ -132,13 +131,19 @@ let offBuild;
 let otherTries;
 const tryOtherBuilds = async () => {
   const languageBuild = await startBuild({ plan: planText({ steps: 2 }), claims: claimsOf({ steps: 2 }), files: languageFiles, tasks: ["T-1", "T-2"] });
-  offBuild = await startBuild({ plan: planText({ steps: 1 }), claims: claimsOf({ steps: 1 }), files: {}, params: { test_lifecycle: false, health_audit: "flagged" } });
-  otherTries = await Promise.allSettled([recordTry(offBuild, { "src/f1.txt": "1\n" }), ...LANGUAGES.map((language, i) => {
+  const languageTries = LANGUAGES.map((language, i) => {
     const change = { [grows(language)]: testCase("a") + testCase("d") + testCase("e"), [shrinks(language)]: testCase("b"), [`src/f${i + 1}.txt`]: "1\n2\n3\n" };
     return recordTry(languageBuild, change, { task: `T-${i + 1}` });
-  })]);
+  });
+  offBuild = await startBuild({ plan: planText({ steps: 1 }), claims: claimsOf({ steps: 1 }), files: {}, params: { test_lifecycle: false, health_audit: "flagged" } });
+  otherTries = await Promise.allSettled([recordTry(offBuild, { "src/f1.txt": "1\n" }), ...languageTries]);
 };
 
+const groupRuns = Promise.all([["exit 3", 20], ["kill -TERM $$", 20], ["exec sleep 20", 0.1]].map(async ([script, timeoutSec], i) => {
+  const started = performance.now();
+  const run = await runGroup("/bin/sh", ["-c", script], { cwd: T.root, stdout: path.join(T.root, `group-${i}.log`), timeoutSec });
+  return { ...run, took: performance.now() - started };
+}));
 const workspaceMerges = Promise.allSettled([mergeWorkspace("ws-on", true), mergeWorkspace("ws-off", false)]);
 const adultsTry = await recordTry(adults, {
   "src/adult.mjs": "export const adult = (age) => age >= 18;\n",
@@ -153,7 +158,7 @@ const review = await D.call("assign_lane_attest", { run_id: adults.run_id, lane_
 write(review.output_file, [...PINS.map((pin) => `TWIN ${pin}: OK — the edit gives the wrong answer`), "ATTEST T-1: FIXED — read the diff and ran it", ""].join("\n"));
 await D.call("record_lane_attest", { run_id: adults.run_id, lane_id: adultsTry.lane.lane_id });
 const mergeStarted = performance.now();
-await D.assignMerge(adults);
+await within({ SPEC_RALPH_EXECUTOR_CMD: adultsTry.executor }, () => D.assignMerge(adults));
 const stateOfMerge = read(adults.state_file);
 const { result_path: mergeResult } = stateOfMerge.waves[0].merge_assigned;
 const resultOfMerge = read(mergeResult);
@@ -165,10 +170,10 @@ const mergeTook = performance.now() - mergeStarted;
 
 const ORACLE = { path: "tests/test_bug.py", sha256: "0".repeat(64) };
 /** A deployment of run `run` whose `docker` is a short script: it knows one claim, the timed Vitest files a to d, the pin P-1.1 of a claim wrapper, one PHP and one pytest run. */
-function containerStore(run) {
+function containerStore(run, target = "lane:L-1") {
   const deployment_id = "a".repeat(32);
   const dir = path.join(T.stateDir, "orbstack", run, deployment_id);
-  write(path.join(dir, "deployment.json"), { deployment_id, project: "specwf-test", status: "ready", target: "lane:L-1", source: { digest: "source-1" },
+  write(path.join(dir, "deployment.json"), { deployment_id, project: "specwf-test", status: "ready", target, source: { digest: "source-1" },
     recipe_digest: "recipe-1", environment_sha256: "e".repeat(64), overlay: { [ORACLE.path]: ORACLE.sha256 } });
   const list = path.join(dir, "changed-files.txt");
   write(list, "a.txt\n");
@@ -249,6 +254,13 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
   assert.deepEqual(merge.local_checks.map(({ ac }) => ac), ["AC-1", "AC-2"]);
   assert.equal(merge.local_checks[0].run, merge.local_checks[1].run, "two criteria with one check share its run");
 
+  const startOf = ({ files, environment_fingerprint }) => ({ files, environment_fingerprint });
+  assert.deepEqual(startOf(merge.local_checks[0]), startOf(result.checks[0]), "a merge check repeats the lane's check on the same files");
+  for (const { runs: [control, , confirm] } of result.twins) {
+    assert.deepEqual(startOf(confirm), startOf(control), "where the harness keeps a report makes no difference");
+    assert.notEqual(control.environment_fingerprint, result.checks[0].environment_fingerprint, "a twin is asked for a report");
+  }
+
   const [tooHigh, tooLow, tooHighAgain] = result.twins.map(({ runs }) => runs.find(({ kind }) => kind === "patched").files);
   assert.notDeepEqual(tooHigh, tooLow);
   assert.deepEqual(tooHigh, tooHighAgain);
@@ -268,22 +280,13 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
     assert.equal(stage, "merge");
     assert.deepEqual(files, { source: source.digest });
   }
-  const inContainers = receiptsOf(T.stateDir, adults.run_id).map(({ evidence_id, target }) => [evidence_id, target.split(":")[0]]);
+  const inContainers = receiptsOf(T.stateDir, adults.run_id).flatMap(({ executions, target }) => executions.map(({ run }) => [run, target.split(":")[0]]));
   assert.deepEqual(new Map(state.container_runs.map(({ run, stage }) => [run, stage])), new Map(inContainers));
 
   await t.test("a timeout, a signal and a check that never ran", async () => {
-    const log = path.join(T.root, "group.log");
-    for (const [script, timeoutSec, expected] of [
-      ["exit 3", 20, { exit: 3, timed_out: false }],
-      ["kill -TERM $$", 20, { exit: 143, timed_out: false }],
-      ["exec sleep 20", 0.1, { exit: 124, timed_out: true }],
-    ]) {
-      const started = performance.now();
-      const { duration_ms, ...run } = await runGroup("/bin/sh", ["-c", script], { cwd: T.root, stdout: log, timeoutSec });
-      assert.deepEqual(run, expected);
-      assert.ok(Number.isInteger(duration_ms) && duration_ms <= performance.now() - started, `${script}: ${duration_ms} ms`);
-      assert.ok(!run.timed_out || duration_ms >= 90, `${duration_ms} ms`);
-    }
+    const runs = await groupRuns;
+    assert.deepEqual(runs.map(({ exit, timed_out }) => [exit, timed_out]), [[3, false], [143, false], [124, true]]);
+    for (const { duration_ms, took, timed_out } of runs) assert.ok(Number.isInteger(duration_ms) && duration_ms <= took && duration_ms >= (timed_out ? 90 : 0), `${duration_ms} ms of ${took} ms`);
     const recorded = { exit: 0, run: "run-1", stage: "lane", started_at: "now", duration_ms: 0, files: { tree: "t", loose: "l" }, environment_fingerprint: null };
     assert.deepEqual(recordedRow(recorded), recorded);
     assert.deepEqual([recordedRow({ exit: 0, duration_ms: 5 }), recordedRow({ not_run: true })], [{ exit: 0 }, { not_run: true }]);
@@ -325,22 +328,29 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       const unobserved = await within({ TMPDIR: path.join(T.root, "no-such-folder") }, () => check({ argv, lifecycle: true }));
       assert.deepEqual([unobserved.outcome, Number.isInteger(unobserved.duration_ms), typeof unobserved.started_at], ["blocked", true, "string"], "the command ended before its log failed");
 
+      const [ofReview] = (await containerStore("i-00000000-0000-0000-0000-000000000002", "run:1").check({ argv })).executions;
+      assert.deepEqual([ofReview.cmd, ofReview.stage, "environment_fingerprint" in ofReview], [argv, null, false], "no report counts it");
+
       const batch = new Map();
       const first = await check({ argv }, batch);
       const second = await check({ argv, claim: "AC-2" }, batch);
-      assert.deepEqual([second.reused_from, second.started_at, second.duration_ms], [first.evidence_id, first.started_at, first.duration_ms]);
+      assert.deepEqual([second.reused_from, second.started_at, second.duration_ms, second.executions], [first.evidence_id, first.started_at, first.duration_ms, first.executions]);
+      assert.deepEqual(first.executions.map(({ service, cmd, stage, files, duration_ms }) => ({ service, cmd, stage, files, duration_ms })),
+        [{ service: "web", cmd: argv, stage: "lane", files: first.files, duration_ms: first.duration_ms }]);
 
-      const timeOf = async (...names) => (await check({ runner: "vitest", files: names.map((name) => `${name}.test.ts`) }, batch)).duration_ms;
-      assert.equal(await timeOf("a", "b"), 800);
-      assert.equal(await timeOf("b", "c", "d"), 300, "b was run for the claim before");
-      assert.equal(await timeOf("b"), 500, "everything was run before");
+      const runVitest = (...names) => check({ runner: "vitest", files: names.map((name) => `${name}.test.ts`) }, batch);
+      const [both, more, again] = [await runVitest("a", "b"), await runVitest("b", "c", "d"), await runVitest("b")];
       const vitestRuns = () => containerRuns(receiptsOf(T.stateDir, runId)).filter(({ cmd }) => cmd.includes("vitest"));
       const [ab, cd] = vitestRuns();
       assert.equal(vitestRuns().length, 2, "three claims were served by two processes");
-      assert.ok(ab.duration_ms < 800 && cd.duration_ms < 300 && ab.started_at < cd.started_at, "each has the time of its process");
+      assert.deepEqual([both, more, again].map(({ duration_ms }) => duration_ms), [ab.duration_ms, ab.duration_ms + cd.duration_ms, ab.duration_ms]);
+      const [[a, b], [bAgain, c, d]] = [both, more].map(({ file_proofs }) => file_proofs.map(({ batch_execution_id }) => batch_execution_id));
+      assert.deepEqual([a, bAgain, d], [b, b, c], "files that one process served name it");
+      assert.ok(b && c && b !== c);
       await check({ runner: "vitest", files: ["a.test.ts", "b.test.ts"] }, new Map());
       assert.deepEqual([vitestRuns().length, vitestRuns()[2].cmd], [3, ab.cmd]);
-      assert.equal((await check({ runner: "vitest", files: ["a.test.ts", "x.test.ts"] }, new Map())).outcome, "blocked");
+      const missing = await check({ runner: "vitest", files: ["a.test.ts", "x.test.ts"] }, new Map());
+      assert.deepEqual([missing.outcome, missing.file_proofs.filter(({ batch_execution_id }) => batch_execution_id).length], ["blocked", 2]);
       assert.equal(vitestRuns().length, 5, "x was run with a, and again alone");
 
       const digest = path.join(box.bin, "claim-digest");
@@ -348,36 +358,34 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       const php = { runner: "php-assert", files: ["a.php"] };
       const withoutIds = (argv) => argv.map((arg) => arg.replace(/[0-9a-f]{12}/g, "id"));
       const [pinRun, phpRun] = [buildPlaywrightRunnerArgv({ pins: ["P-1.1"] }), buildPhpAssertArgv({ cwd: "/repo", file: "a.php" })].map(withoutIds);
-      const rowsOf = (...receipts) => containerRuns(receipts).map(({ cmd, duration_ms, run }) => [JSON.parse(cmd), duration_ms, run]);
+      const listedBy = ({ executions }) => executions.map(({ cmd, duration_ms }) => [cmd, duration_ms]);
       write(digest, [...KNOWN_PLAYWRIGHT_CLAIM_SHA256][0]);
       const byRunner = await check(wrapped, new Map());
-      const [{ started_at }] = byRunner.executions;
-      assert.equal(new Date(started_at).toISOString(), started_at);
-      assert.deepEqual(byRunner.executions, [{ argv: pinRun, started_at, duration_ms: byRunner.file_proofs[0].wall_ms }], "the probe of the wrapper is no run of the build");
-      assert.deepEqual(rowsOf(byRunner), [[["web", pinRun], byRunner.duration_ms, `${byRunner.evidence_id}/1`]]);
+      assert.deepEqual(listedBy(byRunner), [[pinRun, byRunner.duration_ms]], "the probe of the wrapper is no run of the build");
+      assert.equal(byRunner.duration_ms, byRunner.file_proofs[0].wall_ms);
 
       write(digest, "another wrapper");
       const prewarmed = new Map();
       await prewarm([php, wrapped], prewarmed);
       const asWritten = await check(wrapped, prewarmed);
-      const [phpExecution] = asWritten.executions;
-      assert.deepEqual(asWritten.executions, [{ ...phpExecution, argv: phpRun }]);
-      assert.deepEqual(rowsOf(asWritten, await check(php, prewarmed)), [
-        [["web", phpRun], phpExecution.duration_ms, `${asWritten.evidence_id}/1`],
-        [["web", wrapped.argv], asWritten.duration_ms, asWritten.evidence_id],
-      ], "a process is listed once, by the first receipt after it");
+      const phpReceipt = await check(php, prewarmed);
+      assert.deepEqual(listedBy(asWritten), [[phpRun, phpReceipt.duration_ms], [wrapped.argv, asWritten.duration_ms]]);
+      assert.deepEqual(phpReceipt.executions, [], "a process is listed once, by the first receipt after it");
 
       const oracle = path.join(box.bin, "oracle");
       const unread = await repro();
-      assert.deepEqual([unread.outcome, unread.duration_ms, unread.repro.executed], ["blocked", null, 0]);
+      assert.deepEqual([unread.outcome, unread.duration_ms, unread.executions, unread.repro.executed], ["blocked", null, [], 0]);
       write(oracle, `${ORACLE.sha256}  ${ORACLE.path}\n`);
       const passed = await repro();
       assert.deepEqual([passed.outcome, passed.stage, passed.files, passed.repro.executed], ["verified", "lane", { source: "source-1", test: ORACLE.sha256 }, 1]);
-      assert.deepEqual(passed.images, alone.images);
-      const listed = crypto.createHash("sha256").update("a.txt\n").digest("hex");
-      assert.deepEqual([alone, byRunner, passed].map(({ changed_files_sha256 }) => changed_files_sha256), [listed, listed, listed]);
+      const [ranTest] = passed.executions;
+      assert.deepEqual([ranTest.cmd, ranTest.files, ranTest.duration_ms], ["pytest tests/test_bug.py", passed.files, passed.duration_ms]);
+      const environments = [alone, unlogged, byRunner, passed].map(({ executions }) => executions[0].environment_fingerprint);
+      assert.match(environments[0], /^[0-9a-f]{64}$/);
+      assert.deepEqual(environments, Array(4).fill(environments[0]));
       fs.rmSync(box.list);
-      assert.equal((await check({ argv })).changed_files_sha256, null);
+      const unlisted = await check({ argv });
+      assert.deepEqual([unlisted.outcome, unlisted.executions[0].environment_fingerprint], ["verified", null]);
       write(path.join(box.bin, "vanishes"), "");
       const vanished = await repro();
       assert.deepEqual([vanished.outcome, vanished.repro.executed], ["blocked", 0]);
@@ -387,7 +395,7 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
     });
   });
 
-  await t.test("the environment a run starts with", () => {
+  await t.test("the environment a run starts with", async (t) => {
     const workspace = path.join(T.root, "environment");
     const [api, web] = ["api", "libs/web"].map((name) => makeRepo(path.join(workspace, path.dirname(name)), path.basename(name), { recipe: "none", files: { "package.json": "{}\n" } }));
     const lists = ["a.txt\n", "b.txt\n", "a.txt\n"].map((text, i) => {
@@ -395,16 +403,35 @@ test("P-1.1 every run of a try and a merge is stored with its duration, its stag
       write(list, text);
       return list;
     });
-    const handed = { SPEC_RALPH_CHANGED_FILES: lists[0], SPEC_RALPH_PORT: "1", PORT: "1", SPEC_RALPH_QA_DIR: "/qa-1" };
-    const start = (extraEnv, { cwd = api, setup, ...more } = {}) => launchIdentity("lane", setup)({ cwd, pathEnv: "/no/tools", extraEnv: { ...handed, ...extraEnv }, ...more });
+    const handed = { PATH: "/no/tools", SPEC_RALPH_CHANGED_FILES: lists[0] };
+    const start = (env, { cwd = api, setup, ...more } = {}) => launchIdentity("lane", setup)({ cwd, env: { ...handed, ...env }, shell: ["/bin/sh", "-c"], ...more });
     const environmentWith = (...args) => start(...args).environment_fingerprint;
     const first = environmentWith();
     assert.match(first, /^[0-9a-f]{64}$/);
-    assert.equal(environmentWith({ SPEC_RALPH_CHANGED_FILES: lists[2], SPEC_RALPH_PORT: "2", PORT: "2", SPEC_RALPH_QA_DIR: "/qa-2" }), first, "another address");
-    const others = [environmentWith({ SPEC_RALPH_CHANGED_FILES: lists[1] }), environmentWith({ PYTHONDONTWRITEBYTECODE: "1" }),
-      environmentWith({}, { pipefail: true }), environmentWith({}, { setup: ["npm ci"] })];
-    assert.equal(new Set([first, ...others]).size, 5);
+    assert.deepEqual([...LEFT_OUT].sort(), ["PORT", "PYTHONDONTWRITEBYTECODE", "SPEC_RALPH_CHANGED_FILES", "SPEC_RALPH_PG_TAG", "SPEC_RALPH_PORT", "SPEC_RALPH_QA_DIR", "SPEC_RALPH_WS", "TEMP", "TMP", "TMPDIR"]);
+    const elsewhere = Object.fromEntries(LEFT_OUT.filter((name) => name !== "SPEC_RALPH_WS").map((name) => [name, "2"]));
+    assert.equal(environmentWith({ ...elsewhere, SPEC_RALPH_CHANGED_FILES: lists[2] }), first, "another address");
+    const reported = (reportPath) => environmentWith({ NODE_OPTIONS: `--import ${reportPath}/a.mjs` }, { reportPath });
+    assert.equal(reported("/logs-1"), reported("/logs-2"));
+    const others = [environmentWith({ SPEC_RALPH_CHANGED_FILES: lists[1] }), environmentWith({ TZ: "UTC" }), environmentWith({ TZ: "EST" }), reported("/logs-1"),
+      environmentWith({}, { reportPath: "/logs-1" }), environmentWith({}, { shell: ["/bin/bash", "-c"] }), environmentWith({}, { setup: ["npm ci"] })];
+    assert.equal(new Set([first, ...others]).size, 8);
     assert.deepEqual([environmentWith({ SPEC_RALPH_CHANGED_FILES: "/no/such/list" }), environmentWith({}, { cwd: T.root })], [null, null], "a part that cannot be read");
+
+    const { readFileSync } = fs;
+    for (const file of ["package.json", ".node-version"].map((name) => path.join(api, name))) {
+      write(file, '{"private":true}\n');
+      t.mock.method(fs, "readFileSync", (from, ...args) => {
+        if (from === file) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        return readFileSync(from, ...args);
+      });
+      assert.equal(environmentWith(), null, `${file} cannot be read`);
+      t.mock.restoreAll();
+      write(file, "{}\n");
+    }
+    let launched;
+    await runWithReport({ cmd: "pytest test_a.py" }, { cwd: api, logs: T.root, kind: "junit", pathEnv: "/no/tools", timeoutSec: 20, identify: (launch) => { launched = launch; } });
+    assert.equal(launched.reportPath, path.join(T.root, "junit.xml"));
 
     const inWorkspace = { SPEC_RALPH_WS: workspace };
     const before = start(inWorkspace);
@@ -593,8 +620,9 @@ test("P-1.3 the report shows the runs and the time of each stage, and how much r
     cmd, exit: 0, stage: "merge", run: `run-${++runs}`, duration_ms: seconds * 1000, files: { tree, loose: "none" }, environment: { fingerprint },
   });
   const receipt = (n, content) => ({
-    evidence_id: `E-${n}`, finished_at: `2026-12-29T00:00:0${n}Z`, service: "web", cmd: "npm test", stage: "merge", duration_ms: 1000,
-    files: { source: "source-1", test: content }, environment_sha256: "env-1",
+    evidence_id: `E-${n}`, stage: "base", duration_ms: 9000, environment_sha256: `env-${n}`,
+    executions: [{ run: `R-${n}`, stage: "merge", service: "web", cmd: "npm test", started_at: `2026-12-29T00:00:0${n}Z`, duration_ms: 1000,
+      files: { source: "source-1", test: content }, environment_fingerprint: "env-1" }],
   });
   const lines = reportLines({
     test_lifecycle: true,
@@ -669,21 +697,24 @@ test("P-1.3 the report shows the runs and the time of each stage, and how much r
     repros: [{ start_run: named("repro", "reviewer test") }, {}], checks: ["text", null, named("lane", "lane"), { cmd: "npm test", not_run: true }],
     twins: [{ runs: [named("twin", "twin")] }, {}], mutation: { runs: [named("mutation", "mutation"), named("twin", "twin")] },
   }), [["replaced", "lane"], ["agreed", "base"], ["repro", "reviewer test"], ["lane", "lane"], ["twin", "twin"], ["mutation", "mutation"]].map((args) => short(...args)));
-  assert.deepEqual(containerRuns([receipt(2, "test-1"), { ...receipt(1, "test-1"), reused_from: "E-0" }, { ...receipt(3, "test-1"), stage: null }, { ...receipt(4, "test-1"), duration_ms: null }]).map(({ run }) => run), ["E-0", "E-2"]);
-  const environmentWith = (more) => containerRuns([{ ...receipt(1, "test-1"), ...more }])[0].environment;
+  const withRun = (n, more) => ({ executions: receipt(n, "test-1").executions.map((execution) => ({ ...execution, ...more })) });
+  assert.deepEqual(containerRuns([withRun(2), withRun(1), withRun(1), withRun(3, { stage: null }), withRun(4, { duration_ms: null }), { executions: [] }])
+    .map(({ run, cmd, environment }) => [run, cmd, environment]), [["R-1", '["web","npm test"]', "env-1"], ["R-2", '["web","npm test"]', "env-1"]]);
+
   const [web, db] = [{ service: "web", image: "image-1" }, { service: "db", image: "image-2" }];
-  assert.equal(environmentWith({ images: null }), null, "the images could not be read");
-  assert.equal(environmentWith({ images: { c1: web, c2: { service: "db", image: null } } }), null, "one image could not be read");
-  assert.equal(environmentWith({ images: { c1: web }, changed_files_sha256: null }), null, "the changed-file list could not be read");
-  assert.equal(environmentWith({ environment_sha256: undefined, recipe_digest: "recipe-1" }), "recipe-1");
-  assert.equal(environmentWith({ images: { c1: web, c2: db } }), environmentWith({ images: { c3: db, c4: web } }));
-  const environments = [{}, { images: { c1: web } }, { images: { c1: web, c2: db } }, { images: { c1: { ...web, image: "image-2" } } }, { images: { c1: web }, environment_sha256: "env-2" }, { images: { c1: web }, changed_files_sha256: "list-1" }].map(environmentWith);
+  const facts = { environment_sha256: "env-1", changed_files_sha256: null, images: { c1: web, c2: db } };
+  const environmentWith = (more) => containerEnvironment({ ...facts, ...more });
+  for (const [what, more] of Object.entries({ "no live service": { images: {} }, "one image could not be read": { images: { c1: web, c2: { ...db, image: "" } } }, "no recipe": { environment_sha256: undefined } }))
+    assert.equal(environmentWith(more), null, what);
+  assert.equal(environmentWith({ images: { c3: db, c4: web } }), environmentWith());
+  const environments = [{}, { images: { c1: web } }, { images: { c1: web, c2: { ...db, image: "image-3" } } }, { environment_sha256: "env-2" }, { changed_files_sha256: "list-1" }, { environment_sha256: undefined, recipe_digest: "recipe-1" }].map(environmentWith);
   assert.equal(new Set(environments).size, environments.length, "another recipe, image or changed-file list is another environment");
 
-  const inBatch = (n, proof) => ({ ...receipt(n, "test-1"), file_proofs: [{ runner: "playwright", batch_execution_id: "PW-1", wall_ms: 1500, ...proof }] });
-  assert.deepEqual(containerRuns([inBatch(1, { file: "b.spec.ts" }), receipt(2, "test-1"), inBatch(3, { pin: "P-1.1" })]).map(({ run, duration_ms, cmd }) => [run, duration_ms, JSON.parse(cmd)]), [
-    ["PW-1", 1500, ["web", ['["playwright","P-1.1"]', '["playwright","b.spec.ts"]']]], ["E-2", 1000, ["web", "npm test"]],
-  ]);
+  const unlisted = (n, more) => ({ evidence_id: `E-${n}`, finished_at: `2026-12-29T00:00:0${n}Z`, stage: "merge", service: "web", argv: ["npm"], duration_ms: 1000, files: { source: "s" }, environment_sha256: "env-1", ...more });
+  const inBatch = { file_proofs: [{ batch_execution_id: "PW-1", wall_ms: 1500 }, { runner: "vitest" }] };
+  assert.deepEqual(containerRuns([unlisted(4, inBatch), unlisted(3, { images: null }), unlisted(2, { reused_from: "E-1" }), unlisted(1), unlisted(5, inBatch)])
+    .map(({ run, cmd, duration_ms, environment }) => [run, JSON.parse(cmd)[1], duration_ms, environment]),
+  [["E-1", ["npm"], 1000, "env-1"], ["E-3", ["npm"], 1000, null], ["PW-1", "PW-1", 1500, "env-1"]], "receipts that list no process");
 });
 
 test("P-1.4 the records change neither the next step nor a completion blocker nor the gate's scope", async () => {

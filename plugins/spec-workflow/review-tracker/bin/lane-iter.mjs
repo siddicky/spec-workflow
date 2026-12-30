@@ -361,7 +361,7 @@ export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefine
 const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
 // The machine-readable Node report of a host reproduction run (see nodeReportFlags in server/repro-evidence.mjs).
-// nodeReportEnv(env, cmd) returns { env, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
+// nodeReportEnv(env, cmd) returns { env, dir, collect }: env is `env` with NODE_OPTIONS extended (appended to; the attester's command
 // is never rewritten) so the Node test runner also writes TAP to a private temp file, and collect() returns that file's text
 // (null when it is missing or empty: not a Node run, Node too old, a reporter error) and removes the temp directory.
 // With `keepIn` (a path that does not exist yet) the report is written there and kept; the other options are nodeReportFlags's.
@@ -378,7 +378,7 @@ export function nodeReportEnv(env, cmd, { keepIn = null, ...reportOptions } = {}
     if (!keepIn) fs.rmSync(dir, { recursive: true, force: true });
     return text;
   };
-  return { env: out, collect };
+  return { env: out, dir, collect };
 }
 
 const NEEDS_NO_QUOTING = /^[\w./+@%:,=-]+$/;
@@ -399,17 +399,8 @@ function askForVitestReport(cmd) {
   return { cmd: plan?.cmd ?? cmd, collect };
 }
 
-/**
- * Runs a check. `identify` (see `launchIdentity`) is called with the options as the command starts, and the run carries what it gives.
- */
-export async function runCheck(cmd, { identify, ...options }) {
-  const identity = identify?.(options);
-  const run = await startCheck(cmd, options);
-  return Number.isInteger(run.duration_ms) ? { ...run, ...identity } : run;
-}
-
-// A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-async function startCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false }) {
+// A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden. The run carries what `identify` (`launchIdentity`) gives.
+export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false, nodeReport = false, vitestReport = false, reportPath, identify }) {
   const repo = String(cmd).match(LEADING_REPO_RE);
   if (repo) {
     cmd = String(cmd).slice(repo[0].length);
@@ -418,7 +409,7 @@ async function startCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, p
   if (vitestReport) {
     const asked = askForVitestReport(cmd);
     try {
-      const run = await startCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport });
+      const run = await runCheck(asked.cmd, { cwd, pathEnv, extraEnv, timeoutSec, log, pipefail, nodeReport, identify });
       return { ...run, vitestReport: asked.collect() };
     } catch (e) { asked.collect(); throw e; }
   }
@@ -426,7 +417,7 @@ async function startCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, p
     // a reproduction, a twin or a small change: also ask Node for its machine-readable report, returned as `report` (null when there is none)
     const report = nodeReportEnv({ ...process.env, ...extraEnv }, cmd, nodeReport === true ? {} : nodeReport);
     try {
-      const run = await startCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail });
+      const run = await runCheck(cmd, { cwd, pathEnv, extraEnv: report.env, timeoutSec, log, pipefail, reportPath: report.dir, identify });
       return { ...run, report: report.collect() };
     } catch (e) { report.collect(); throw e; }
   }
@@ -437,9 +428,10 @@ async function startCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, p
     fs.writeFileSync(log, "behavioral pipeline requires Bash with pipefail\n");
     return { exit: 127, timed_out: false, log };
   }
-  const args = pipefail ? ["--posix", "-o", "pipefail", "-c", cmd] : ["-c", cmd];
-  const r = await runGroup(shell, args, { cwd, env, stdout: log, timeoutSec });
-  return { exit: r.exit, timed_out: r.timed_out, duration_ms: r.duration_ms, log };
+  const flags = pipefail ? ["--posix", "-o", "pipefail", "-c"] : ["-c"];
+  const identity = identify?.({ cwd, env, shell: [shell, ...flags], reportPath });
+  const r = await runGroup(shell, [...flags, cmd], { cwd, env, stdout: log, timeoutSec });
+  return { exit: r.exit, timed_out: r.timed_out, duration_ms: r.duration_ms, log, ...identity };
 }
 
 // SIGTERM/SIGINT/SIGHUP: stop every group we started (TERM, KILL after the grace period), release

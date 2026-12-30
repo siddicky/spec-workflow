@@ -374,7 +374,8 @@ export async function runWithReport(check, { cwd, logs, kind, pathEnv, extraEnv,
   const report = path.join(logs, `${kind}.xml`);
   const cmd = runner.kind === "junit" ? [check.cmd.trimEnd(), ...runner.flags(report).map(shellQuote)].join(" ") : check.cmd;
   const nodeReport = runner.kind === "node" && { keepIn: path.join(logs, `${kind}-node-report`), testLines: true, timeoutsFail };
-  const { report: lines, ...run } = await runCheckRow({ ...check, cmd }, { cwd, log: logOf(logs, kind), pathEnv, extraEnv, timeoutSec, nodeReport, identify });
+  const { report: lines, ...run } = await runCheckRow({ ...check, cmd }, { cwd, log: logOf(logs, kind), pathEnv, extraEnv, timeoutSec, nodeReport, identify,
+    ...(runner.kind === "junit" && { reportPath: report }) });
   await haltIfStopping();
   const realDir = path.join(fs.realpathSync(path.dirname(cwd)), path.basename(cwd));
   const fromRoot = (tests) => tests?.map(({ name, ...test }) => ({ name: name.replaceAll(`${realDir}/`, "").replaceAll(`${cwd}/`, ""), ...test }));

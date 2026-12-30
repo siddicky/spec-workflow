@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { environmentReceipt } from "../bin/check-delta.mjs";
+import { PROC_TAG_ENV } from "../companions/_shared/process-tree.mjs";
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -65,21 +66,32 @@ export function filesOf(dir) {
   return { tree, loose: tree && orNull(() => looseOf(dir)) };
 }
 
-const HANDED_FILE_LIST = "SPEC_RALPH_CHANGED_FILES";
-const OWN_ADDRESS = new Set(["PORT", "SPEC_RALPH_PORT", "SPEC_RALPH_QA_DIR", "SPEC_RALPH_WS"]);
+/** Left out of a run's environment: the harness's own addresses, and PYTHONDONTWRITEBYTECODE, which lanes set, merges do not and no result depends on. */
+export const LEFT_OUT = Object.freeze(["PORT", "SPEC_RALPH_PORT", "SPEC_RALPH_QA_DIR", "SPEC_RALPH_CHANGED_FILES", "SPEC_RALPH_WS", "TMPDIR", "TMP", "TEMP", PROC_TAG_ENV,
+  "PYTHONDONTWRITEBYTECODE"]);
 
-const handedInputs = (extraEnv) => Object.entries(extraEnv).filter(([name]) => !OWN_ADDRESS.has(name)).sort()
-  .map(([name, value]) => [name, name === HANDED_FILE_LIST ? sha256(fs.readFileSync(value)) : value]);
+const ROOT_DEPENDENCY_FILES = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock",
+  "requirements.txt", ".tool-versions", ".node-version"];
+const exists = (file) => fs.statSync(file, { throwIfNoEntry: false }) !== undefined;
 
-function environmentOf(worktrees, { setup, pathEnv, extraEnv, pipefail }) {
-  const receipts = worktrees.map((dir) => environmentReceipt(dir, pathEnv, setup));
-  if (!receipts.every(({ dependencies }) => dependencies.traversal_complete)) throw new Error("not every dependency file was read");
-  return sha256(JSON.stringify([receipts.map(({ fingerprint }) => fingerprint), pipefail, handedInputs(extraEnv)]));
+// `environmentReceipt` leaves out a file at the root that it cannot read and gives null for one below, as for a file that is not there.
+function dependencyState(dir, pathEnv, setup) {
+  const { dependencies, fingerprint } = environmentReceipt(dir, pathEnv, setup);
+  const unread = [...ROOT_DEPENDENCY_FILES, ...Object.keys(dependencies)].find((file) => !dependencies[file] && exists(path.join(dir, file)));
+  if (unread || !dependencies.traversal_complete) throw new Error(`not every dependency file was read: ${unread ?? "too many"}`);
+  return fingerprint;
+}
+
+function environmentOf(worktrees, setup, { env, shell, reportPath }) {
+  const variables = Object.entries(env).filter(([name]) => !LEFT_OUT.includes(name)).sort()
+    .map(([name, value]) => [name, reportPath ? value.replaceAll(reportPath, "") : value]);
+  const changedFiles = env.SPEC_RALPH_CHANGED_FILES === undefined ? null : sha256(fs.readFileSync(env.SPEC_RALPH_CHANGED_FILES));
+  return sha256(JSON.stringify([worktrees.map((dir) => dependencyState(dir, env.PATH, setup)), variables, changedFiles, shell, Boolean(reportPath)]));
 }
 
 function worktreesBelow(dir) {
-  if (!fs.existsSync(dir)) return [];
-  if (fs.existsSync(path.join(dir, ".git"))) return [dir];
+  if (!exists(dir)) return [];
+  if (exists(path.join(dir, ".git"))) return [dir];
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     if (!entry.isDirectory()) throw new Error(`${path.join(dir, entry.name)} is in no worktree`);
     return worktreesBelow(path.join(dir, entry.name));
@@ -87,19 +99,21 @@ function worktreesBelow(dir) {
 }
 
 /**
- * The function that `runCheck` calls as it starts a command, with the options the command is started with. It gives what the run is stored
- * with: its name (entries that share the run carry the same one), its stage, the files and the environment it starts with, and the time. The
- * environment is null when a part of it cannot be read. A command can reach every worktree below SPEC_RALPH_WS, so those count as well.
+ * The function that `runCheck` calls right before it starts a command, with the complete environment variables and the shell of the process,
+ * and with `reportPath`, where the harness asked for a report of its own. It gives what the run is stored with: its name (entries that share
+ * the run carry the same one), its stage, the files and the environment it starts with, and the time. The environment is a digest over
+ * everything the process is started with but `LEFT_OUT`, and null when a part of it cannot be read. A command can reach every worktree
+ * below SPEC_RALPH_WS, so those count as well.
  */
-export const launchIdentity = (stage, setup = []) => ({ cwd, pathEnv, extraEnv = {}, pipefail = false }) => {
-  const [dir, root] = [path.resolve(cwd), extraEnv.SPEC_RALPH_WS && path.resolve(extraEnv.SPEC_RALPH_WS)];
+export const launchIdentity = (stage, setup = []) => ({ cwd, ...launch }) => {
+  const [dir, root] = [path.resolve(cwd), launch.env.SPEC_RALPH_WS && path.resolve(launch.env.SPEC_RALPH_WS)];
   const own = dir === root ? [] : [dir];
   const others = root ? orNull(() => worktreesBelow(root).filter((worktree) => worktree !== dir)) : [];
   const files = {
     ...(own.length && filesOf(dir)),
     ...(root && { siblings: others && Object.fromEntries(others.map((worktree) => [path.relative(root, worktree), filesOf(worktree)])) }),
   };
-  const environment_fingerprint = others && orNull(() => environmentOf([...own, ...others], { setup, pathEnv, extraEnv, pipefail }));
+  const environment_fingerprint = others && orNull(() => environmentOf([...own, ...others], setup, launch));
   return { run: crypto.randomUUID(), stage, files, environment_fingerprint, started_at: new Date().toISOString() };
 };
 
