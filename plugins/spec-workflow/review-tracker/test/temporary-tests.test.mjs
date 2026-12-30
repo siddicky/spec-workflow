@@ -736,6 +736,54 @@ for (const [place, scenario] of Object.entries(settling)) {
   });
 }
 
+test("P-5.3 a stored test judges the committed code, also when an earlier check has changed a tracked file", async (t) => {
+  const stored = fileTest("committed", "README.md", "fixed");
+  const check = { ac: "AC-1", cmd: "printf fixed > README.md", check_kind: "static_assertion" };
+  for (const stage of ["lane", "merge"]) {
+    await t.test(stage, async () => {
+      const folder = path.join(T.root, `committed-${stage}`);
+      const [prompt, checks, repros, manifest, content_file] = ["prompt.md", "checks.json", "repros.json", "manifest.json", "R-1.src"].map((name) => path.join(folder, name));
+      const repo = makeRepo(folder, "repo", { recipe: "none" });
+      const base = git(repo, "rev-parse", "HEAD");
+      write(content_file, stored.text);
+      const held = { id: "R-1", name: "T-1/R-1", status: "verified", behaviour: "the README is wrong", file: stored.file, cmd: stored.cmd, reviewed_sha: base,
+        content_file, content_sha256: sha256(stored.text), failed_tests: ["README.md is right"], tracker: path.join(folder, "tracker.json") };
+      const runWorker = async (worker, ...flags) => {
+        const out = path.join(folder, "out");
+        await promisify(execFile)(process.execPath, [path.join(TRACKER_ROOT, "bin", worker), "--repo", repo, "--worktree", path.join(folder, "worktree"), "--out-dir", out, "--path-env", process.env.PATH, ...flags],
+          { env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: executor(delivers("T-1")) } });
+        return read(path.join(out, "result.json"));
+      };
+      const runStage = {
+        lane: async () => {
+          write(prompt, "Make the fix.\n");
+          write(checks, [check]);
+          write(repros, { judge: "host", repros: [held] });
+          const result = await runWorker("lane-iter.mjs", "--branch", "lane", "--base", base, "--try-base", base, "--iter", "1", "--prompt-file", prompt, "--checks-file", checks,
+            "--repros-file", repros, "--test-lifecycle", "1", "--hooks-dir", path.join(TRACKER_ROOT, "hooks", "no-push"));
+          return { result, row: rowOf({ result }) };
+        },
+        merge: async () => {
+          git(repo, "branch", "integration", base);
+          git(repo, "checkout", "-qb", "lane");
+          write(path.join(repo, "src/f1.txt"), "done");
+          git(repo, "add", "src");
+          git(repo, "commit", "-qm", "an unrelated change");
+          git(repo, "checkout", "-q", "main");
+          write(manifest, { wave: 1, test_lifecycle: true, lanes: [{ id: "L-1", branch: "lane" }],
+            checks: { local: [check], stored_tests: [{ cmd: held.cmd, lane: "L-1", repro: held.name, test: held }] } });
+          const result = await runWorker("wave-merge.mjs", "--branch", "integration", "--manifest", manifest, "--attribute", "0");
+          return { result, row: result.merge_checks.find(({ repro }) => repro === held.name) };
+        },
+      };
+      const { result, row } = await runStage[stage]();
+      assert.equal(git(repo, "show", `${result.head_sha}:README.md`), "base");
+      assert.equal(row.commit, result.head_sha);
+      assert.notEqual(row.exit === 0 && row.acceptance_valid !== false, true);
+    });
+  }
+});
+
 for (const [place, scenario] of Object.entries(shapes)) {
   test(`P-5.8 a pass counts only when every case that failed on the reviewed commit has passed (${place})`, async () => {
     const { run, SHAPES, DROPPED, refusedTry, passedTry, refusedMerge, passedMerge } = await scenario;
