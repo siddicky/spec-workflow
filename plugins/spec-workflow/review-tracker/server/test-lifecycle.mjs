@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { isAssertionLine } from "./jev-integrity.mjs";
+import { CHECK_BUDGET_MIN } from "./prompts.mjs";
 
 const NOT_RECORDED = "not recorded";
 const RUNS_NOTE = "Entries that share a run count once. A run is repeated when an earlier one had the same command, the same files (those that git ignores by path and size) and the same environment: everything the process was started with, read at that start. A run of which a part could not be read is not compared.";
@@ -187,4 +189,98 @@ export function reportLines(s) {
       "| lane | task | test lines | code lines | tests |", "|---|---|---|---|---|", ...lanes.map(laneRow),
     ] : []),
   ];
+}
+
+const FOR_A_USER = "alters what the product does for a user or a caller";
+
+/** The executor's one block of test rules. `protectedPaths`: the globs that no lane may change. */
+export const testRules = (protectedPaths) => [
+  "## Tests (the harness records every test and check file you change, and a reviewer reads them)",
+  "- Read the existing tests that cover this area before you change anything.",
+  "- Existing tests: before you add a test, look for one that covers the same behaviour and add your cases there. Change the cases you added yourself as you like. Never remove, loosen or skip what an existing test asserts, unless this step says that what this test expects changes. That a check or a pin names the file is no such permission. If an existing test looks wrong, say so in your final message instead of changing it.",
+  "- Never edit, weaken or delete a fixture or check script that this step does not name. If one looks wrong, say so in your final message instead of changing it.",
+  `- New tests: only a change that ${FOR_A_USER} needs one. New behaviour of that kind gets a test that fails without your change, and the fix of a bug of that kind starts with a test that reproduces the bug. A refactoring, a rename, removed dead code, tooling, config, docs or text needs none, and no test pins their wording.`,
+  "- Take expected values from the plan or spec, never from the code you wrote.",
+  "- Commit only the tests the plan asks for (this step's pins, acceptance checks and must-fail twins), and beside them the fewest that show your change works.",
+  "- Write no test about another test, a test helper or a fault sweep, no near-copy of a pinned test, and none that pins wording, unless the plan names it.",
+  "- Never satisfy a grep-style check with a comment or string; implement the behaviour.",
+  "- A test you write to explore, to debug or to prove one step is temporary. Keep it in a temp folder outside the repository and delete it before your turn ends. The harness commits every file you leave in the worktree, so also delete a temporary test that the runner could only load from there.",
+  "- Run no test-the-tests pass and no mutation sweep of your own: the harness makes the small wrong changes. Trying one change or one wrong answer that this prompt lists, on the test it is about, is fine.",
+  `- Every check or test run you start ends within ${CHECK_BUDGET_MIN} minutes, and the tests you add never push a check of this step past that. When you cannot stay within it, stop and say so in your final message instead of adding more tests.`,
+  "- Before your turn ends, stop every process you started and delete every copy of the repository you made.",
+  ...(protectedPaths.length ? [`- Protected paths (any change you make here fails the iteration unless this step names the file): ${protectedPaths.map((glob) => `\`${glob}\``).join(", ")}`] : []),
+  "- End your final message with these three lines: `Tests added: <count> (<files>)`, `Tests removed: <count> (<files>)` and `Check time: <seconds> (<command>)`, the last one once per check.",
+];
+
+/** What the executor of a task without an automated check is asked for. */
+export const withoutCheckText = ({ source }) => (source === "gate-finding"
+  ? `This task has no automated check yet. If the fix ${FOR_A_USER}, start with a test that reproduces the finding and fails on the current code, then make it pass.`
+  : `This task has no automated check. If your change ${FOR_A_USER}, add a test that fails without your change and passes with it.`)
+  + " Otherwise add none and write `No test: <reason>` in your final message. An independent reviewer attests from the diff.";
+
+const QUOTED = String.raw`"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'`;
+const TEMPLATE = "`(?:\\\\[^]|[^`\\\\])*`";
+const REGEX = String.raw`(?<=[(,=:[!&|?{;]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/`;
+const LITERAL = [QUOTED, TEMPLATE, REGEX].join("|");
+const SLASH_COMMENTS = new RegExp(String.raw`(${LITERAL})|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$)`, "g");
+const HASH_COMMENTS = new RegExp(String.raw`^[ \t]*(?:"""[^]*?"""|'''[^]*?''')|(${QUOTED})|#[^\n]*`, "gm");
+const HASH_LANGUAGE = /\.(?:py|rb|exs?|sh|bats|pl|r)$/i;
+const BREAKS = new RegExp(String.raw`${LITERAL}|[()[\]{};]|\n(?!\s*\.)`, "g");
+const SPACE_OR_LITERAL = new RegExp(String.raw`(${LITERAL})|\s+|,\s*(?=[)\]}])`, "g");
+
+const TEST_CALL = String.raw`^[ \t]*(?:(?:await|return|void)\s+)?(?:[\w$]+\.)*`;
+const SWITCHED_OFF = new RegExp(String.raw`${TEST_CALL}(?:x(?:it|test|describe)\b|(?:test|it|describe|context|suite)\b(?:[\w.]*\.(?:skip|todo|fixme)\b|\([^\n]*[{,]\s*(?:skip|todo)\s*:(?!\s*false)))`);
+const TEST_HEAD = new RegExp(String.raw`${TEST_CALL}(?:test|it|describe|context|suite)\b[\w.]*\(\s*(?:${LITERAL})\s*,[^\n]*?(?:=>|\bfunction\b[^{\n]*)[ \t]*\{?`);
+const ASSERTS_NOTHING = /^\s*(?:import|from|use)\b|\brequire\s*\(|^\s*@|^\s*(?:[\w$]+\.)*(?:skip\w*|xfail|only|todo|failing|fails)\s*\(/i;
+
+/** Where the statement that starts at `start` ends: at a line end or a `;` outside brackets, or at the bracket around it. */
+function statementEnd(code, start) {
+  let depth = 0;
+  for (const { 0: token, index } of code.slice(start).matchAll(BREAKS)) {
+    if ("([{".includes(token)) depth++;
+    else if (")]}".includes(token)) depth--;
+    if (depth < 0 || (depth === 0 && [";", "\n"].includes(token))) return start + index;
+  }
+  return code.length;
+}
+
+const lineFrom = (code, start) => code.slice(start).split("\n", 1)[0];
+
+/** A test file's text without its comments and without the JavaScript tests that are switched off. */
+export function liveTestCode(text, file) {
+  const code = text.replace(HASH_LANGUAGE.test(file) ? HASH_COMMENTS : SLASH_COMMENTS, (_, literal) => literal ?? "");
+  let live = "";
+  for (let at = 0; at < code.length;) {
+    const line = lineFrom(code, at);
+    const isOff = SWITCHED_OFF.test(line);
+    if (!isOff) live += `${line}\n`;
+    at = (isOff ? statementEnd(code, at) : at + line.length) + 1;
+  }
+  return live;
+}
+
+const written = (statement) => statement.replace(SPACE_OR_LITERAL, (_, literal) => (literal ? `"${literal.slice(1, -1)}"` : ""));
+
+function assertionsIn(text, file) {
+  const code = liveTestCode(text, file);
+  const assertions = [];
+  for (let at = 0; at < code.length;) {
+    const line = lineFrom(code, at);
+    const start = at + (TEST_HEAD.exec(line)?.[0].length ?? 0);
+    const end = isAssertionLine(code.slice(start, at + line.length)) ? statementEnd(code, start) : at + line.length;
+    const statement = code.slice(start, end);
+    if (isAssertionLine(statement) && !ASSERTS_NOTHING.test(statement)) assertions.push(written(statement));
+    at = end + 1;
+  }
+  return assertions;
+}
+
+/** Whether `after` holds an assertion that `before` does not, or one more often. Comments, line breaks and spacing make no difference. */
+export function hasNewAssertion(before, after, file) {
+  const known = assertionsIn(before, file);
+  return assertionsIn(after, file).some((assertion) => {
+    const at = known.indexOf(assertion);
+    if (at >= 0) known.splice(at, 1);
+    return at < 0;
+  });
 }

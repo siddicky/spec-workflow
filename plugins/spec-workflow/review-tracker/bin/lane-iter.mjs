@@ -25,6 +25,7 @@ import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
+import { hasNewAssertion, liveTestCode } from "../server/test-lifecycle.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
@@ -594,7 +595,10 @@ export function existAtRevision(wt, rev, rels) {
 // harness did before. Not reported: files named by a
 // segment that only inspects files (`! test -f old.test.ts`), and everything when the command moves into a directory
 // the harness cannot resolve (`cd $WS/app && ...`).
-export function missingNamedTests(wt, cmd, testGlobs = []) {
+export const missingNamedTests = (wt, cmd, testGlobs = []) => namedTests(wt, cmd, testGlobs).filter(({ files }) => !files.length).map(({ name }) => name);
+
+/** The test files `cmd` names, each as written and with the paths from the worktree's root that it stands for there. */
+function namedTests(wt, cmd, testGlobs) {
   const isTest = testPathMatcher(testGlobs);
   const exists = (rel) => fs.existsSync(path.join(wt, rel));
   const isDir = (rel) => {
@@ -678,33 +682,42 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
     }
     return byLastSegment.get(rel.slice(rel.lastIndexOf("/") + 1)) ?? [];
   };
-  const inSelected = (rel) => resolveSelected().some((roots) => roots.length
-    ? roots.some((root) => exists(path.join(root, rel)))
+  const inSelected = (rel) => resolveSelected().flatMap((roots) => roots.length
+    ? roots.map((root) => path.join(root, rel)).filter(exists)
     // Unresolved selectors may refer to a project outside the known package layout.
-    : sharingLastSegment(rel).some((file) => (file === rel || file.endsWith(`/${rel}`)) && exists(file)));
+    : sharingLastSegment(rel).filter((file) => (file === rel || file.endsWith(`/${rel}`)) && exists(file)));
   // A wrapper script may run the runner from a subdirectory of its own (`scripts/run.sh src/a.test.ts` that cds into
   // app/): when the command names no directory, a token that is absent at the root but is the tail of exactly one
   // file in the repo counts as present. A command that names its directory (`cd app && ...`) is judged there only.
   const uniqueTail = (rel) => {
-    if (dirs.length) return false;
+    if (dirs.length) return [];
     if (selectedDirs === null) resolveSelected();
     const hits = sharingLastSegment(rel).filter((file) => file.endsWith(`/${rel}`) && exists(file));
-    return hits.length === 1;
+    return hits.length === 1 ? hits : [];
   };
-  const missing = [];
-  for (const rel of named) {
-    if (missing.includes(rel) || !isTest(rel)) continue;
-    if (selectors.length ? inSelected(rel) : exists(rel) || dirs.some((d) => exists(`${d}/${rel}`)) || uniqueTail(rel)) continue;
-    missing.push(rel);
-  }
-  return missing;
+  const filesOf = (rel) => {
+    if (selectors.length) return inSelected(rel);
+    const inDirs = dirs.map((dir) => path.join(dir, rel)).filter(exists);
+    if (inDirs.length) return inDirs;
+    return exists(rel) ? [rel] : uniqueTail(rel);
+  };
+  return [...new Set(named)].filter(isTest).map((name) => ({ name, files: filesOf(name) }));
 }
 
-// The missing test files of a [new] test check that exited 0 (else []): exit 0 with files absent means the runner
+const namesAFile = (name) => path.extname(name) !== "";
+
+/** The test files `cmd` names that `commit` holds: those an [extends] check can extend. */
+export function namedTestsAt(wt, cmd, testGlobs, commit) {
+  const files = namedTests(wt, cmd, testGlobs).flatMap(({ name, files }) => (files.length ? files : [name])).filter(namesAFile);
+  const present = existAtRevision(wt, commit, files);
+  return [...new Set(files)].filter((file) => present.get(file));
+}
+
+// The missing test files of a [new] or [extends] test check that exited 0 (else []): exit 0 with files absent means the runner
 // skipped them, so the pass says nothing about the change.
 const NEW_TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
 export function newCheckMissingTests(wt, check, row, testGlobs = []) {
-  if (row.behavior !== "new" || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
+  if (!["new", "extends"].includes(row.behavior) || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
   return missingNamedTests(wt, check.cmd, testGlobs);
 }
 
@@ -783,6 +796,25 @@ function declaredTests(wt, from, to, file) {
   return { added: count("+"), removed: count("-") };
 }
 
+const declaredIn = (text, file) => {
+  const declarations = TEST_DECLARATIONS.find(([name]) => name.test(file))?.[1] ?? [];
+  return liveTestCode(text, file).split("\n").filter((line) => declarations.some((declares) => declares.test(line))).length;
+};
+
+function addsATest(wt, from, to, file) {
+  const [before, after] = [from, to].map((revision) => git(wt, ["show", `${revision}:${file}`], null).out);
+  return declaredIn(after, file) > declaredIn(before, file) || hasNewAssertion(before, after, file);
+}
+
+/** Why a passing [extends] check is not accepted: `from..to` added or changed no test in a file it names. Null when it did, and for any other check. */
+function whyNotExtended(wt, check, row, { from, to, testGlobs }) {
+  if (row.behavior !== "extends" || !checkPassed(row)) return null;
+  const files = namedTestsAt(wt, check.cmd, testGlobs, to);
+  const base = resolveDiffBase(wt, from, to);
+  if (files.some((file) => addsATest(wt, base, to, file))) return null;
+  return `the check extends ${files.join(", ")}, and this step added or changed no test in it`;
+}
+
 /** What `from..to` added and removed: test files, the lines of tests and of code, and tests (null when a file's language is not read). */
 function testChange(wt, from, to, changed, isTest) {
   const none = () => ({ added: 0, removed: 0 });
@@ -841,20 +873,27 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   };
 }
 
-function baselineSection(baseChecks) {
+function baselineSection(baseChecks, testLifecycle) {
+  const extending = baseChecks.filter((c) => c.extends_files);
   const passing = baseChecks.filter((c) => c.exit === 0 && !c.git_absent);
   const vacuous = passing.filter((c) => c.vacuous);
-  const real = passing.filter((c) => !c.vacuous);
+  const real = passing.filter((c) => !c.vacuous && !c.extends_files);
   const lines = ["", "## Baseline (measured by the harness before you started)"];
   if (!passing.length) lines.push("Every acceptance check fails on the starting code, so each one can prove your change.");
   if (real.length) {
-    lines.push("These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. Add or extend a test that fails without your change and passes with it:");
+    lines.push(`These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. ${testLifecycle
+      ? "When your change alters what the product does for a user or a caller, add a case that fails without it and passes with it"
+      : "Add or extend a test that fails without your change and passes with it"}:`);
     for (const c of real) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
   }
   if (vacuous.length) {
     // exit 0 only because the runner skipped files that do not exist yet: not a pass the change has to preserve
     lines.push("These acceptance checks passed on the starting code only because the test files they name do not exist yet, so the runner skipped them. Each one will fail until every named file exists, so create them:");
     for (const c of vacuous) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (missing: ${c.missing_tests.join(", ")})`);
+  }
+  if (extending.length) {
+    lines.push("These acceptance checks extend a test file that is there already, so a pass on the starting code is expected. Add your cases to that file: a check is accepted only when this step adds a test case there, or adds or changes an assertion:");
+    for (const c of extending) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (extend: ${c.extends_files.join(", ")})`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1767,6 +1806,10 @@ async function laneIter(flags, outDir, partial) {
     return { ...facts, ...(testLifecycle && { test_change }) };
   };
 
+  const judgeExtension = (check, row, revision) => {
+    const reason = whyNotExtended(wt, check, row, { from: flags["diff-base"] || base_sha, to: revision, testGlobs });
+    if (reason) Object.assign(row, { acceptance_valid: false, acceptance_reason: reason });
+  };
   const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
     const { runTwins } = await import("./twin-run.mjs");
@@ -1818,6 +1861,7 @@ async function laneIter(flags, outDir, partial) {
         row.acceptance_valid = false;
         row.acceptance_reason = "agreed passing observation absent";
       }
+      judgeExtension(c, row, base_sha);
       rows.push(row);
     }
     const all_passed = rows.every(checkPassed);
@@ -1897,8 +1941,9 @@ async function laneIter(flags, outDir, partial) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runRow("base", c, { extraEnv: baseCheckEnv, log });
       const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment, oracle_start: r.oracle_start, oracle_end: r.oracle_end })), failure_evidence: failureEvidence(log), setup_succeeded: true };
+      if (row.behavior === "extends") row.extends_files = namedTestsAt(wt, c.cmd, testGlobs, base_sha);
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
-      const missing = newCheckMissingTests(wt, c, row, testGlobs);
+      const missing = row.extends_files ? [] : newCheckMissingTests(wt, c, row, testGlobs);
       if (missing.length) {
         row.vacuous = `${missing.length} named test file(s) absent at base, so the runner skipped them: ${missing.join(", ")}`;
         row.missing_tests = missing;
@@ -1906,7 +1951,7 @@ async function laneIter(flags, outDir, partial) {
       base_checks.push(row);
     }
     partial.base_checks = base_checks;
-    prompt += baselineSection(base_checks);
+    prompt += baselineSection(base_checks, testLifecycle);
   }
   // Reproductions of earlier reviews: verified on this commit (proposed ones), put back (verified ones) and shown to the
   // executor, before it runs. After the baseline, so that measures the code without them.
@@ -2031,6 +2076,7 @@ async function laneIter(flags, outDir, partial) {
       row.acceptance_valid = false;
       row.acceptance_reason = "agreed passing observation absent";
     }
+    judgeExtension(c, row, head_sha);
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
