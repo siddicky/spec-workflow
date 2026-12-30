@@ -27,7 +27,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { reviewSkeleton, effortError, cheatList, CHEAT_LIST_HEADING, COMMENT_RULES, SUPPRESSION_DEFECT } from "./prompts.mjs";
+import { reviewSkeleton, effortError, cheatList, CHEAT_LIST_HEADING, COMMENT_RULES, COMMENTS_AND_SUPPRESSIONS, SUPPRESSION_DEFECT } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE } from "./test-paths.mjs";
@@ -70,13 +70,13 @@ try {
 
 // The plan lint for a [new] check that names test files nothing creates uses lane-iter's matcher (the one the runner
 // applies at base); a copy of server/ without bin/ skips that lint.
-let missingNamedTests = null;
+let missingNamedTests = null, namedTestsAt = null;
 try {
-  ({ missingNamedTests } = await import("../bin/lane-iter.mjs"));
+  ({ missingNamedTests, namedTestsAt } = await import("../bin/lane-iter.mjs"));
 } catch {
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ missingNamedTests } = await import(path.join(root, "bin/lane-iter.mjs")));
+    if (root) ({ missingNamedTests, namedTestsAt } = await import(path.join(root, "bin/lane-iter.mjs")));
   } catch {}
 }
 
@@ -1413,7 +1413,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
         ? {
             cmd: withRepo(aliases && home, check),
             check_kind: checkKindOf(r.verified),
-            behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined,
+            behavior: tagsOf(r.verified).includes("[extends]") ? "extends" : /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined,
             ...(witnessPolarity !== undefined ? { witness_polarity: witnessPolarity } : {}),
           }
         : null,
@@ -1503,14 +1503,18 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // change. lane-iter fails such a check at run time (vacuous / missing_tests); this tells the author up front.
   // A step creates a file when its text names the path (as a Files: entry or in backticks); a plan whose steps declare no
   // path at all gives nothing to compare against, so the lint is skipped.
-  if (missingNamedTests && steps.some((s) => s.files.length)) {
+  if (missingNamedTests) {
     const byNumber = new Map(steps.map((step) => [step.n, step]));
     const globsFor = (alias) =>
       testPaths.flatMap((g) => {
         const m = aliases && g.match(/^([A-Za-z0-9._-]+):(.+)$/);
         return m && declared.aliases.includes(m[1]) ? (m[1] === alias ? [m[2]] : []) : [g];
       });
-    for (const a of acs) {
+    for (const a of acs.filter(({ check }) => check?.behavior === "extends")) {
+      if (!namedTestsAt(pathOf(a.repo), a.check.cmd, globsFor(a.repo), aliases ? base?.[a.repo] : base).length)
+        problems.push(`${a.ac}: its [extends] check \`${a.check.cmd}\` names no test file that exists on the base`);
+    }
+    for (const a of steps.some((s) => s.files.length) ? acs : []) {
       const where = a.check?.behavior === "new" ? pathOf(a.repo) : null;
       if (!where) continue;
       let missing = [];
@@ -7347,7 +7351,7 @@ export function registerImplTools(tools, H) {
     } else {
       out.push("## Acceptance");
       out.push(
-        task.source === "gate-finding"
+        LC.lifecycleOn(s) ? LC.withoutCheckText(task) : task.source === "gate-finding"
           ? "This task has no automated check yet. Start with a test that reproduces the finding and fails on the current code, then make it pass. An independent reviewer attests from the diff."
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
@@ -7370,16 +7374,19 @@ export function registerImplTools(tools, H) {
       out.push("The bound files are not yours to change. If this step cannot be done with them as approved (the rule would have to be weakened, the bounds or the broken configuration changed), say so in your final message and stop: do not edit them.");
     }
     out.push("");
-    out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
-    out.push("- Read the existing tests that cover this area before you change anything.");
-    out.push("- New behaviour gets a test that fails without your change. Take expected values from the plan or spec, never from the code you wrote.");
-    out.push("- Never edit, weaken, skip, or delete an existing test, fixture or check script that this step does not name. If one looks wrong, say so in your final message instead of changing it.");
-    out.push("- A bug fix starts with a test that reproduces the bug.");
-    out.push("- Never satisfy a grep-style check with a comment or string; implement the behaviour.");
-    out.push("- Docs, config and text-only changes need no test that pins their wording.");
-    if (laneProtected(s, lane).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${laneProtected(s, lane).map((g) => `\`${g}\``).join(", ")}`);
-    out.push("");
-    out.push(...COMMENT_RULES);
+    if (LC.lifecycleOn(s)) out.push(...LC.testRules(laneProtected(s, lane)), "", ...COMMENTS_AND_SUPPRESSIONS);
+    else {
+      out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
+      out.push("- Read the existing tests that cover this area before you change anything.");
+      out.push("- New behaviour gets a test that fails without your change. Take expected values from the plan or spec, never from the code you wrote.");
+      out.push("- Never edit, weaken, skip, or delete an existing test, fixture or check script that this step does not name. If one looks wrong, say so in your final message instead of changing it.");
+      out.push("- A bug fix starts with a test that reproduces the bug.");
+      out.push("- Never satisfy a grep-style check with a comment or string; implement the behaviour.");
+      out.push("- Docs, config and text-only changes need no test that pins their wording.");
+      if (laneProtected(s, lane).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${laneProtected(s, lane).map((g) => `\`${g}\``).join(", ")}`);
+      out.push("");
+      out.push(...COMMENT_RULES);
+    }
     if (lane.conflict_branch) {
       out.push("");
       out.push("## Merge conflict to resolve");
@@ -9239,7 +9246,7 @@ export function registerImplTools(tools, H) {
     else
       for (const c of base) {
         if (c.vacuous) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` exited 0 before the change only because the test file(s) it names did not exist yet (${(c.missing_tests ?? []).join(", ") || "none listed"}): the runner skipped them, so it is not a pass. The harness fails the check until every named file exists`);
-        else if (c.exit === 0 && !c.git_absent) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change`);
+        else if (c.exit === 0 && !c.git_absent) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change${c.behavior === "extends" ? ", as the plan expects: it extends a test file that was there, and the harness accepts it only when this step added or changed a test in it" : ""}`);
         else out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` failed before the change (exit ${c.exit}); this does not show that a test fails without the behaviour (the check may only have had nothing to run yet)`);
       }
     const f = lane.facts ?? {};

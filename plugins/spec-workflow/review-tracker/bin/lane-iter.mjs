@@ -18,16 +18,21 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
-import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { TEST_PATH_RE, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE, testPathMatcher } from "../server/test-paths.mjs";
 import { nodeReportFlags } from "../server/repro-evidence.mjs";
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
+import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
+import { twinRunner } from "../server/test-reports.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
+import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, STATIC_TOOLS, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
+
+const shellSyntax = createRequire(new URL("../server/package.json", import.meta.url))("sh-syntax/sync");
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -700,12 +705,86 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
   return missing;
 }
 
-// The missing test files of a [new] test check that exited 0 (else []): exit 0 with files absent means the runner
+const wordText = ({ parts }) => parts.map((part) => {
+  if (part.type === "Lit") return part.value.replace(/\\([^])/g, "$1");
+  if (part.type === "DblQuoted") return wordText(part);
+  return part.type === "SglQuoted" ? part.value : "";
+}).join("");
+
+// The options of test runners and of what starts them that take no value. Any other option takes the next word.
+const OPTION_WITHOUT_VALUE = new RegExp(`^(?:-[ilqsvxy]+|--(?:no-[\\w-]+|${[
+  "test|test-only|test-force-exit|test-update-snapshots|enable-source-maps|expose-gc|trace-(?:warnings|uncaught|deprecation)|throw-deprecation",
+  "experimental-(?:strip-types|transform-types|test-coverage|test-module-mocks|test-snapshots|vm-modules|sqlite)",
+  "run|globals|coverage|silent|passWithNoTests|typecheck|runInBand|ci|verbose|quiet|colors|json|detectOpenHandles|forceExit|findRelatedTests|runTestsByPath",
+  "lf|ff|nf|last-failed|failed-first|exitfirst|showlocals|strict|strict-markers|strict-config|disable-warnings|stepwise",
+  "testdox|stop-on-failure|stop-on-error|headed|forbid-only|yes|offline|recursive|if-present|release",
+].join("|")})?)$`);
+const MOVES_SHELL = new Set(["cd", "pushd", "popd"]);
+const STARTS_ANOTHER = new Set(["env", "command"]);
+
+/** `cmd` with `_` for each word that is no file operand of its test runner, or of its programs when it names no known runner. Empty when no shell can read it. */
+function withRunnerOperands(cmd) {
+  const calls = [];
+  const changes = [];
+  const replace = ({ start, end }, by = "_") => changes.push({ start, end, by });
+  try {
+    shellSyntax.walk(shellSyntax.parse(cmd), (node) => {
+      if (node?.type === "CallExpr" && node.args?.length) calls.push(node.args.map((word) => ({ start: word.start, end: word.end, text: wordText(word) })));
+      if (node?.type === "Assign") replace(node, "_=");
+      if (node?.type === "Redirect" && !node.hdoc) replace(node, ">_");
+      if (node?.type === "TestClause") replace(node, "true");
+      return true;
+    });
+  } catch {
+    return "";
+  }
+  const programOf = (words) => path.basename(words.find(({ text }) => !STARTS_ANOTHER.has(text) && !/^\w+=/.test(text))?.text ?? "");
+  const others = calls.filter((words) => !MOVES_SHELL.has(programOf(words)));
+  const programs = others.filter((words) => !INSPECT_ONLY.has(programOf(words)));
+  const runners = programs.filter((words) => [TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE].some((names) => names.test(words.map(({ text }) => text).join(" "))));
+  const counted = runners.length ? runners : programs.filter((words) => !words.some(({ text }) => STATIC_TOOLS.has(path.basename(text))));
+  for (const words of others) {
+    if (!counted.includes(words)) {
+      for (const word of words) replace(word);
+      continue;
+    }
+    const isShell = /^(?:ba|da|z)?sh$/.test(programOf(words));
+    for (const [i, { text, ...word }] of words.entries()) {
+      const before = words[i - 1]?.text ?? "";
+      if (isShell && /^-[a-z]*c$/.test(before)) replace(word, `'${withRunnerOperands(text).replaceAll("'", "'\\''")}'`);
+      else if (text.startsWith("-") ? /[=/]/.test(text) : /^\w+=/.test(text)) replace(word);
+      // a value without a dot and a slash names no file: `-m pytest`, `--filter app`
+      else if (/^-[^=]*$/.test(before) && !OPTION_WITHOUT_VALUE.test(before) && /[./]/.test(text)) replace(word);
+    }
+  }
+  const bytes = Buffer.from(cmd);
+  let text = "";
+  let at = 0;
+  for (const { start, end, by } of changes.sort((a, b) => a.start - b.start || b.end - a.end)) {
+    if (start < at) continue;
+    text += bytes.subarray(at, start) + by;
+    at = end;
+  }
+  return text + bytes.subarray(at);
+}
+
+/** The test files of `commit` that `cmd` gives its test runner as a file: those an [extends] check can extend. */
+export function namedTestsAt(wt, cmd, testGlobs, commit) {
+  const isTest = testPathMatcher(testGlobs);
+  const tracked = git(wt, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", `${commit}`], null).out.split("\0");
+  const operands = withRunnerOperands(cmd);
+  return tracked.filter((file) => isTest(file) && commandRunsFile(operands, file));
+}
+
+// The missing test files of a [new] or [extends] test check that exited 0 (else []): exit 0 with files absent means the runner
 // skipped them, so the pass says nothing about the change.
 const NEW_TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
 export function newCheckMissingTests(wt, check, row, testGlobs = []) {
-  if (row.behavior !== "new" || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
-  return missingNamedTests(wt, check.cmd, testGlobs);
+  if (!["new", "extends"].includes(row.behavior) || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
+  const missing = missingNamedTests(wt, check.cmd, testGlobs);
+  if (row.behavior === "new") return missing;
+  const operands = checkTokens(withRunnerOperands(check.cmd)).map(({ token }) => normRel(token));
+  return missing.filter((file) => operands.includes(file));
 }
 
 // Resolve the effective diff base for fromSha..toSha: when fromSha is not an ancestor of toSha
@@ -841,20 +920,27 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   };
 }
 
-function baselineSection(baseChecks) {
+function baselineSection(baseChecks, testLifecycle) {
+  const extending = baseChecks.filter((c) => c.extends_files);
   const passing = baseChecks.filter((c) => c.exit === 0 && !c.git_absent);
   const vacuous = passing.filter((c) => c.vacuous);
-  const real = passing.filter((c) => !c.vacuous);
+  const real = passing.filter((c) => !c.vacuous && !c.extends_files);
   const lines = ["", "## Baseline (measured by the harness before you started)"];
   if (!passing.length) lines.push("Every acceptance check fails on the starting code, so each one can prove your change.");
   if (real.length) {
-    lines.push("These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. Add or extend a test that fails without your change and passes with it:");
+    lines.push(`These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. ${testLifecycle
+      ? "When your change alters what the product does for a user or a caller, add a case that fails without it and passes with it"
+      : "Add or extend a test that fails without your change and passes with it"}:`);
     for (const c of real) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
   }
   if (vacuous.length) {
     // exit 0 only because the runner skipped files that do not exist yet: not a pass the change has to preserve
     lines.push("These acceptance checks passed on the starting code only because the test files they name do not exist yet, so the runner skipped them. Each one will fail until every named file exists, so create them:");
     for (const c of vacuous) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (missing: ${c.missing_tests.join(", ")})`);
+  }
+  if (extending.length) {
+    lines.push("These acceptance checks extend a test file that is there already, so a pass on the starting code is expected. Add your cases to that file: a check is accepted only when this step adds a test case there, or adds or changes an assertion:");
+    for (const c of extending) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (extend: ${c.extends_files.join(", ")})`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1767,6 +1853,48 @@ async function laneIter(flags, outDir, partial) {
     return { ...facts, ...(testLifecycle && { test_change }) };
   };
 
+  const runLaneCheck = async (check, { extraEnv, log }) => {
+    if (check.behavior !== "extends" || !twinRunner(check.cmd)) return { run: await runRow("lane", check, { extraEnv, log }) };
+    const { runWithReport } = await import("./twin-run.mjs");
+    const kind = path.basename(log, ".log");
+    for (const left of [`${kind}-node-report`, `${kind}.xml`]) fs.rmSync(path.join(outDir, left), { recursive: true, force: true });
+    const { tests, fileFailures, ...run } = await runWithReport(check, { cwd: wt, logs: outDir, kind, pathEnv, extraEnv, timeoutSec: checkTimeout, identify: identify("lane") });
+    return { run: recordedRow(run), tests };
+  };
+  /** The tests that the report of `check` names on `base`, kept beside the lane's tries. Null when that run says nothing about them. */
+  const testsOnBase = async (check, base, row) => {
+    const kept = path.join(path.dirname(outDir), `tests-on-base-${sha256(JSON.stringify([base, check.cmd]))}.json`);
+    if (fs.existsSync(kept)) return readJson(kept, "tests on the base");
+    const { runWithReport, withThrowawayWorktree } = await import("./twin-run.mjs");
+    const runDir = fs.mkdtempSync(path.join(outDir, "base-run-"));
+    const extraEnv = { ...changedEnv(base, "changed-files-base-run.txt"), SPEC_RALPH_QA_DIR: runDir };
+    const treeOptions = { repo, worktree: wt, suffix: "base", holds: "code of the base", headSha: base, setup, secretFiles, pathEnv, extraEnv, setupTimeoutSec: setupTimeout, runDir, onStep: () => {} };
+    try {
+      const run = await withThrowawayWorktree(treeOptions, async (tree) => {
+        await tree.ready();
+        return runWithReport(check, { cwd: tree.dir, logs: runDir, kind: "check", pathEnv, extraEnv, timeoutSec: checkTimeout, identify: identify("base") });
+      });
+      row.base_run = { cmd: check.cmd, ...recordOf(run) };
+      const tests = run.fileFailures ? null : run.tests;
+      if (tests) fs.writeFileSync(kept, JSON.stringify(tests));
+      return tests;
+    } catch (e) {
+      process.stderr.write(`no report of ${check.cmd} on the base ${base}: ${e.message}\n`);
+      return null;
+    }
+  };
+  const judgeExtension = async (check, row, after, to) => {
+    if (row.behavior !== "extends" || !checkPassed(row)) return;
+    const from = resolveDiffBase(wt, flags["diff-base"] || base_sha, to);
+    const files = namedTestsAt(wt, check.cmd, testGlobs, from);
+    const changed = changedPathList(wt, from, to).filter((file) => files.includes(file))
+      .map((file) => [...[from, to].map((revision) => git(wt, ["show", `${revision}:${file}`], null).out), file]);
+    if (changed.some((texts) => declaresACase(...texts) || hasNewAssertion(...texts))) return;
+    const withNewCode = changed.filter((texts) => changesCode(...texts));
+    const before = after && withNewCode.length ? await testsOnBase(check, from, row) : null;
+    if (withNewCode.some(([, , file]) => addsACase(before, after, file))) return;
+    Object.assign(row, { acceptance_valid: false, acceptance_reason: `the check extends ${files.join(", ")}, and this step added or changed no test in it` });
+  };
   const twinRows = async (allPassed, runOptions) => {
     if (!twinPlan || !allPassed) return {};
     const { runTwins } = await import("./twin-run.mjs");
@@ -1805,7 +1933,7 @@ async function laneIter(flags, outDir, partial) {
     const rows = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `check-${k + 1}.log`);
-      const checkRun = await runRow("lane", c, { extraEnv: headCheckEnv, log });
+      const { run: checkRun, tests } = await runLaneCheck(c, { extraEnv: headCheckEnv, log });
       const row = applyDelta(c, checkResult(c, checkRun, { revision: base_sha, cwd: wt, environment, oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
       const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
       if (missing.length) {
@@ -1818,6 +1946,7 @@ async function laneIter(flags, outDir, partial) {
         row.acceptance_valid = false;
         row.acceptance_reason = "agreed passing observation absent";
       }
+      await judgeExtension(c, row, tests, base_sha);
       rows.push(row);
     }
     const all_passed = rows.every(checkPassed);
@@ -1897,8 +2026,9 @@ async function laneIter(flags, outDir, partial) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runRow("base", c, { extraEnv: baseCheckEnv, log });
       const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment, oracle_start: r.oracle_start, oracle_end: r.oracle_end })), failure_evidence: failureEvidence(log), setup_succeeded: true };
+      if (row.behavior === "extends") row.extends_files = namedTestsAt(wt, c.cmd, testGlobs, base_sha);
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
-      const missing = newCheckMissingTests(wt, c, row, testGlobs);
+      const missing = row.extends_files ? [] : newCheckMissingTests(wt, c, row, testGlobs);
       if (missing.length) {
         row.vacuous = `${missing.length} named test file(s) absent at base, so the runner skipped them: ${missing.join(", ")}`;
         row.missing_tests = missing;
@@ -1906,7 +2036,7 @@ async function laneIter(flags, outDir, partial) {
       base_checks.push(row);
     }
     partial.base_checks = base_checks;
-    prompt += baselineSection(base_checks);
+    prompt += baselineSection(base_checks, testLifecycle);
   }
   // Reproductions of earlier reviews: verified on this commit (proposed ones), put back (verified ones) and shown to the
   // executor, before it runs. After the baseline, so that measures the code without them.
@@ -2017,7 +2147,7 @@ async function laneIter(flags, outDir, partial) {
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const checkRun = await runRow("lane", c, { extraEnv: headCheckEnv, log });
+    const { run: checkRun, tests } = await runLaneCheck(c, { extraEnv: headCheckEnv, log });
     const row = applyDelta(c, checkResult(c, checkRun, { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup), oracle_start: checkRun.oracle_start, oracle_end: checkRun.oracle_end }));
     // (a check that passes without running a test already carries non_run from checkResult: the server does not take it as a pass)
     // a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
@@ -2031,6 +2161,7 @@ async function laneIter(flags, outDir, partial) {
       row.acceptance_valid = false;
       row.acceptance_reason = "agreed passing observation absent";
     }
+    await judgeExtension(c, row, tests, head_sha);
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)

@@ -171,17 +171,16 @@ export const TEST_DISCIPLINE = [
 ];
 
 // Comment discipline for executors: code says what it does, so prose that repeats or excuses it is left out.
-// The list is what impl.mjs adds to every executor prompt after the test rules, so the test discipline stands in it too. It keeps
-// its name because the stored replays of two guards are bound to the text of impl.mjs.
-export const COMMENT_RULES = [
-  ...TEST_DISCIPLINE,
-  "",
+export const COMMENTS_AND_SUPPRESSIONS = [
   "## Comments and suppressions",
   "- Write no comment that narrates the code, marks a section, keeps dead or commented-out code, or justifies a workaround. Name things so the code says it.",
   "- Keep only: licence headers, doc comments that define a public API contract, non-obvious behaviour forced by an external dependency, platform, vendor or protocol, an issue or RFC link for a constraint code cannot express, and tool directives or executable metadata (shebangs, `prettier-ignore`, pragmas).",
   "- Add no checker suppression to make a check pass. One is fine when it is the assertion itself (a negative type test) or when its rule is faulty or style-only; name the rule and the reason in your final message.",
   "- When a comment would explain a workaround, fix the cause inside this step, or report it in your final message. Do not widen the step to do it.",
 ];
+
+// What impl.mjs adds after the test rules of a build without the test lifecycle, so the test discipline stands in it too.
+export const COMMENT_RULES = [...TEST_DISCIPLINE, "", ...COMMENTS_AND_SUPPRESSIONS];
 
 const TEST_INTEGRITY = [
   "Read every changed test file in the diff. Each of these is a finding:",
