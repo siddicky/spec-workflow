@@ -27,7 +27,7 @@ Waves of the first build: step 1; then 3 and 7; then 4; then the closing wave. T
 
 ## Before the build
 - The build gets its own clone, `~/Projects/spec-workflow-test-lifecycle-build`, whose `main` is `origin/main` at or after the commit under Research bases, with an approved environment recipe (`/spec-environment`). The checkout `~/Projects/spec-workflow` is not used: its local `main` is older (`ee5c9922`, without `bin/cycle-health.mjs`), and running builds load the plugin from it.
-- `/Users/siddicky/Projects/spec-workflow-close-fixes-build` stays as it is, with its `.spec-ralph` folder and its commits, until receipt R-2 is done, which reads it.
+- `/Users/siddicky/Projects/spec-workflow-close-fixes-build` stays as it is, with its `.spec-ralph` folder and its commits, until receipt R-2 is done, which reads it. (It was removed in a cleanup on 2026-12-30, before R-2 had run; see R-2.)
 - The preview for approval runs in a clone at that commit and has to show no problem and no warning.
 
 ## Load-bearing assumptions
@@ -400,11 +400,16 @@ One file per command. These are the existing tests closest to the changed code; 
 
 ## Receipts (run once, by hand)
 - R-1 (done on 2026-12-30 on the merged code; the drift report has no finding, the replays of KI-2, KI-14 and KI-20 agree, the mutation results of KI-14 and KI-20 are complete, and the operator approved the two changed ranges of KI-14): after the build has closed and before the merge: `guard-maintain.mjs resync`, the replays and the mutation results of `KI-2`, `KI-14` and `KI-20` of `monotonic-gate-convergence`, and the coverage list of `KI-2` of `build-close-fixes`, on the last commit. Until then `connected-guards-current.test.mjs` and `mutation-connected.test.mjs` are red, and that is no defect of a step. The last refresh took about four minutes (commit `f2e12a66`).
-- R-2: `cycle-health.mjs collect --all` of the new version on the trackers of the eight finished builds named in `03-suite-audit.md`: it reads each of them and gives the rows, notes and marks of 0.51.0.
+- R-2 (done on 2026-12-30 on substitutes): `cycle-health.mjs collect --all` of the new version on the trackers of the eight finished builds named in `03-suite-audit.md`: it reads each of them and gives the rows, notes and marks of 0.51.0.
+  - Why substitutes: a cleanup had removed the clones of those builds with their run folders before the receipt ran, and there is no backup.
+  - The substitutes are eight other finished builds, made by trackers 1.31.0 to 1.50.0: `i-5d6434ce`, `i-a9ded0f1`, `i-6976c649`, `i-12a2831d`, `i-5984d08a`, `i-b4fa6e0a`, `i-73902661` and `i-ff829ade`. None has a stored switch. Together they have 73 lanes, 659 rows of tests and 56 marks `GOES`.
+  - Result: for each build the new version and 0.51.0 (`f5f6159f`) wrote the same `evidence.json` and `evidence.md`. The script wrote nothing into the folders of the builds.
+  - What it does not show: the output for the audit's own eight builds.
 - R-3 (after the first step of the second build, because of KI-32 and KI-36): the next two real builds run with the switch on. Their `## Tests and check time` and `## Health audits` sections are the baseline from which the operator sets the targets for test lines and check time (decision D10), and decides about the audit's default (D8) and container reuse (D9).
 - R-4: on a quiet machine, one container-judged build with a reviewer's test: the test is judged from its stored bytes, and the branch does not hold it.
 
 ## Review record
+- Receipt R-2 ran on eight other finished builds on 2026-12-30, because the clones that it names were gone. No review.
 - Edits after approval, 2026-12-30, approved by the operator ("Approve all three"), no review: the scope cut ("cut scope after step 4, second build for the rest"), the section `Second build`, the marks on the moved steps, and receipt R-3. The release took plugin 0.52.0 and tracker 1.51.0 with the switch off by default ("Merge, new rules off by default").
 - Approved by the user on 2026-12-29 ("Approve (Recommended)") on revision `0b393bf414dc7ee1a0b5458b117cb9fec28bba15572d85e4e7ac880d19f9414e`, gate OPEN. After that only the status line and this record were added.
 - Planning depth: architecture (protected paths). Mode combo, consensus gate, confirmation on the diff. Lanes: `codex` verify and `codex-attack` attack (gpt-6.3-astra), `claude-blind` discover (claude-fable-5-2). No failover, and no lens ran in the session.
