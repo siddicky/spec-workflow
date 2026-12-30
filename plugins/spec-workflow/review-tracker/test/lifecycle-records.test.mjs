@@ -536,6 +536,7 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
       "src/flag.mjs": "export const flag = () => true;\n",
       "test/flag.test.mjs": 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { flag } from "../src/flag.mjs";\ntest("flag", () => assert.equal(flag(), true));\n',
       "test/red.test.mjs": 'import test from "node:test";\ntest("red", () => { throw new Error("red"); });\n',
+      "test/slow.test.mjs": 'import test from "node:test";\ntest("slow", { timeout: 5 }, () => new Promise((resolve) => setTimeout(resolve, 200)));\n',
     });
     const checkOf = (name) => [{ ac: "AC-1", cmd: `node --test test/${name}.test.mjs`, check_kind: "behavioral_test" }];
     const options = { repo, worktree: repo, base, headSha, pathEnv: process.env.PATH, outDir: path.join(T.root, "flag-out"), checkTimeoutSec: 60, setupTimeoutSec: 60 };
@@ -545,8 +546,10 @@ test("test_lifecycle and health_audit are checked, stored at creation and kept o
 
     const conflict = await runMutations({ ...options, checks: checkOf("flag"), conflict: true, testLifecycle: true });
     assert.deepEqual([conflict.ran, Object.keys(conflict)], [false, ["ran", "why"]]);
-    const red = await runMutations({ ...options, checks: checkOf("red"), testLifecycle: true });
+    const runSlow = (kind, more) => runWithReport(checkOf("slow")[0], { cwd: repo, logs: T.root, kind, pathEnv: process.env.PATH, timeoutSec: 60, ...more });
+    const [red, ...slow] = await Promise.all([runMutations({ ...options, checks: checkOf("red"), testLifecycle: true }), runSlow("slow"), runSlow("slow-fails", { timeoutsFail: true })]);
     assert.deepEqual([red.ran, red.runs.map(({ cmd, stage }) => [cmd, stage])], [false, [["node --test test/red.test.mjs", "mutation"]]]);
+    assert.deepEqual(slow.map(({ exit, tests }) => [exit, tests.map(({ result }) => result)]), [[1, ["error"]], [1, ["failed"]]], "a time limit of the test itself is a failure only when asked for");
 
     let seconds = 1_000_000;
     t.mock.method(performance, "now", () => ++seconds * 1000);
