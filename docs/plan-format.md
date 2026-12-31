@@ -91,10 +91,12 @@ None: no step depends on a service.
    Depends on: none
    Builds on: `src/store.ts` (the record type)
    Files: `src/export/json.ts`, `test/json.test.ts`
+   Empty `STORE_TOKEN`: this step's test opens the store without sign-in.
 2. **CLI flag.** Wire `--json` in `src/cli.ts`.
    Depends on: step 1
    Builds on: `src/cli.ts` (flag parsing), `src/export/json.ts` (step 1)
    Files: `src/cli.ts`
+   Open item: `STORE_URL` and the read grant; run the JSON export once on staging.
 
 ## AC trace table
 | AC | Delivering step | Verified by |
@@ -110,9 +112,6 @@ None: no step depends on a service.
 
 ## Verification
 - `npm test`
-- Environment, `STORE_URL` and the read grant: check by running `export --json` once on staging.
-- Environment, empty `STORE_TOKEN`: step 1's test opens the store without sign-in.
-
 ## Protected paths
 - `test/fixtures/golden/**`
 ```
