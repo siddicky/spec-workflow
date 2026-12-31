@@ -40,6 +40,7 @@ import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
+import { keepRecord } from "./run-records.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinsSectionsOf, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
@@ -5892,6 +5893,7 @@ export function registerImplTools(tools, H) {
     status: "open",
     outcome: null,
     server_version: H.SERVER_VERSION,
+    plugin_version: H.PLUGIN_VERSION,
     tracker_format: H.TRACKER_FORMAT,
     ...(cfg.experiment ? { experiment: cfg.experiment } : {}),
     plan_path: cfg.planPath,
@@ -5958,6 +5960,21 @@ export function registerImplTools(tools, H) {
     } finally {
       fs.closeSync(fd);
     }
+  };
+
+  function keepCopy(s) {
+    const failure = keepRecord({ stateDir: H.stateDir, run: s, report: sr(s, "report.md") });
+    if (!failure) return;
+    try {
+      H.pushEvent(s, `record copy failed: ${failure}`);
+      H.saveRun(s);
+    } catch (err) {
+      H.logErr(`record copy failure of ${s.run_id} not recorded (${failure}): ${err.message}`);
+    }
+  }
+  const keepNewRun = (created) => {
+    keepCopy(loadImpl(created.run_id));
+    return created;
   };
 
   // ---------- workspace runs ----------
@@ -6148,7 +6165,7 @@ export function registerImplTools(tools, H) {
       });
       throw err;
     }
-    return H.withIndexLock(() => {
+    return keepNewRun(H.withIndexLock(() => {
       const index = H.loadIndex();
       const contractInit = contractCreationFields(cfg, parsed, repos);
       const s = runFields(cfg, {
@@ -6190,7 +6207,7 @@ export function registerImplTools(tools, H) {
       syncWorkspace(s);
       if (!H.legacyRules?.()) supersedePassRecords(Object.values(repos));
       return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
-    });
+    }));
   }
 
   tools.create_impl_run = {
@@ -6513,7 +6530,7 @@ export function registerImplTools(tools, H) {
       const refs = remoteRefs(repo);
       const unusable = unusableRemotes(repo, refs);
       warnings.push(...unusableRows(unusable).map((row) => `remote not watched: ${row}`));
-      return H.withIndexLock(() => {
+      return keepNewRun(H.withIndexLock(() => {
         const onDisk = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
         const current = onDisk?.status === "open" ? H.requireTrackerFormat(onDisk, trackerFile) : onDisk;
         if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
@@ -6549,6 +6566,7 @@ export function registerImplTools(tools, H) {
           status: "open",
           outcome: null,
           server_version: H.SERVER_VERSION,
+          plugin_version: H.PLUGIN_VERSION,
           tracker_format: H.TRACKER_FORMAT,
           ...(experiment ? { experiment } : {}),
           plan_path: planPath,
@@ -6643,7 +6661,7 @@ export function registerImplTools(tools, H) {
         H.finishCapture?.(s);
         if (!H.legacyRules?.()) supersedePassRecords([repo]);
         return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
-      });
+      }));
     },
   };
 
@@ -10711,6 +10729,7 @@ export function registerImplTools(tools, H) {
       pauseOnBinding(s, [...wave.merge.merge_checks, ...wave.merge.local_checks].filter((c) => !deferredAcs.has(c.ac)), `wave ${wave.n} merge`);
       H.saveRun(s);
       syncWorkspace(s);
+      keepCopy(s);
       return {
         wave: wave.n,
         head_sha: wave.merge.head_sha,
@@ -13901,6 +13920,7 @@ export function registerImplTools(tools, H) {
       const report = writeReport(s);
       H.saveRun(s);
       syncWorkspace(s);
+      keepCopy(s);
       const runtimeCleanup = s.runtime ? (await Promise.all([s.run_id, ...(s.gate_run_id ? [s.gate_run_id] : [])].map((id) => H.runtimeStore.cleanup(id)))).flat() : [];
       cleanupRunBaseWorktrees(s);
       return {
