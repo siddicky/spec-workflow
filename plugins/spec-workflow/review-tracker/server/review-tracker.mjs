@@ -5861,6 +5861,8 @@ const SERVER_CAPABILITIES = Object.freeze([
   "mutation",
   // test_lifecycle of create_impl_run
   "test_lifecycle",
+  // record_ship_decision, and the close result's not_converged, owner_questions and pull_request
+  "ship_decision",
 ]);
 
 tools.list_runs = {

@@ -41,6 +41,7 @@ import * as RT from "./ready-time.mjs";
 import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, holdPolicyError, holdPolicyFields, holdPolicyLabel, holdPolicyOf, holdTimeoutOf } from "./hold-policy.mjs";
 import * as REX from "./rex.mjs";
 import { keepRecord } from "./run-records.mjs";
+import { didNotConvergeSection, latestAnswers, notConverged, ownerQuestions, pullRequestSection, replaceSection, shipCloseFields } from "./ship-record.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinsSectionsOf, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
@@ -5907,6 +5908,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     cheat_list: true,
+    ship_decision: true,
     mutation: cfg.mutation,
     test_lifecycle: cfg.testLifecycle,
     ...(cfg.planAdherence ? { plan_adherence: true } : {}),
@@ -5962,8 +5964,8 @@ export function registerImplTools(tools, H) {
     }
   };
 
-  function keepCopy(s) {
-    const failure = keepRecord({ stateDir: H.stateDir, run: s, report: sr(s, "report.md") });
+  function keepCopy(s, report = sr(s, "report.md")) {
+    const failure = keepRecord({ stateDir: H.stateDir, run: s, report });
     if (!failure) return;
     try {
       H.pushEvent(s, `record copy failed: ${failure}`);
@@ -6588,6 +6590,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
           cheat_list: true,
+          ship_decision: true,
           mutation: cfg.mutation,
           test_lifecycle: cfg.testLifecycle,
           ...(cfg.planAdherence ? { plan_adherence: true } : {}),
@@ -13654,7 +13657,7 @@ export function registerImplTools(tools, H) {
   const preflightPolicyLine = (policy) =>
     `Preflight verification: ${policy.policy === "bypassed" ? `bypassed: ${String(policy.reason).replace(/\s*\n\s*/g, " ")}` : "qualified"}`;
 
-  function writeReport(s) {
+  function writeReport(s, shipped) {
     const md = [];
     md.push(`# spec-ralph report: ${s.slug}`, "");
     // PD-1: a run created under the legacy test rules says so on the first line after the title; it has no proof section
@@ -13674,6 +13677,11 @@ export function registerImplTools(tools, H) {
       }
       md.push("");
     } else md.push(`- repo: ${s.repo}`, `- integration branch: \`${s.integration_branch}\` @ ${s.final_head ?? s.integration_head ?? s.base_sha}`, `- base: ${s.base_sha}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "");
+    if (shipped) {
+      md.push(...pullRequestSection(s, shipped.questions), "");
+      const open = didNotConvergeSection(s, shipped.items);
+      if (open.length) md.push(...open, "");
+    }
     md.push("## Waves", "", "| wave | picked | merged | conflicts | checks | gate |", "|---|---|---|---|---|---|");
     const checksCell = (m) => (!m ? "-" : !m.all_checks_passed ? "FAIL" : (m.preexisting ?? []).length ? "pass*" : "pass");
     for (const w of s.waves)
@@ -13867,9 +13875,44 @@ export function registerImplTools(tools, H) {
     return file;
   }
 
+  const knownIssuesText = (s) => {
+    const stem = path.basename(s.plan_path).replace(/\.plan\.md$|\.md$/i, "");
+    for (const name of new Set([s.slug, stem])) {
+      try {
+        return fs.readFileSync(path.join(path.dirname(s.plan_path), `${name}.known-issues.md`), "utf8");
+      } catch (err) {
+        if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+      }
+    }
+    return "";
+  };
+  const questionsOf = (s, text) => ownerQuestions(text, s.plan_hold_known_issues ?? []);
+  const questionsAtClose = (s) => {
+    try {
+      return questionsOf(s, knownIssuesText(s));
+    } catch (err) {
+      H.pushEvent(s, `known-issues file cannot be read: ${err.message}`);
+      return [{ id: `${s.slug}.known-issues.md (cannot be read)` }];
+    }
+  };
+  const openGateFindings = (s) => {
+    if (!s.gate_run_id) return [];
+    try {
+      return GM.defectViews(H.loadRun(s.gate_run_id))
+        .filter((d) => d.must_fix && GM.defectOpen(d))
+        .map((d) => ({ id: d.id, text: `${d.severity}, open: ${String(d.root.description ?? "").split("\n")[0].slice(0, 200)}` }));
+    } catch (err) {
+      return [{ id: s.gate_run_id, text: `the findings of this gate run cannot be read: ${err.message}` }];
+    }
+  };
+  const shipStateAtClose = (s, gate) => ({
+    items: notConverged({ tasks: s.tasks, waves: s.waves, obligations: withCallScope(() => (s.contract_warning ? [] : contractStatuses(s))), gate }),
+    questions: questionsAtClose(s),
+  });
+
   tools.close_impl_run = {
     description:
-      "Close the run and write .spec-ralph/report.md (returns unresolved: open tasks, and resolved: tasks closed by resolve_task or by the gate without a lane). complete: refused unless the latest merge passed every check on the integration head with no conflicts or errors and none deferred, the latest gate is OPEN, no lane is in flight and no task is open (route it, or resolve_task what will not run); and refused, whatever else is open, when something changed after the latest merge was assigned or before any wave ran (a task resolved, a regression check added: impl_status.unverified): the next routed wave verifies it, or route_wave with candidates [] when no task is open. impl_status next[] offers complete exactly when it is accepted. wave_cap: refused unless wave >= wave_cap. aborted: always allowed (kills lanes still running). Every outcome closes the gate run and never pushes anything.",
+      "Close the run and write .spec-ralph/report.md (returns unresolved: open tasks, and resolved: tasks closed by resolve_task or by the gate without a lane). complete: refused unless the latest merge passed every check on the integration head with no conflicts or errors and none deferred, the latest gate is OPEN, no lane is in flight and no task is open (route it, or resolve_task what will not run); and refused, whatever else is open, when something changed after the latest merge was assigned or before any wave ran (a task resolved, a regression check added: impl_status.unverified): the next routed wave verifies it, or route_wave with candidates [] when no task is open. impl_status next[] offers complete exactly when it is accepted. wave_cap: refused unless wave >= wave_cap. aborted: always allowed (kills lanes still running). Every outcome closes the gate run and never pushes anything. A build with ship_decision also answers owner_questions, pull_request {decision_needed, why} and, unless complete, not_converged.",
     schema: {
       type: "object",
       required: ["run_id", "outcome"],
@@ -13897,6 +13940,7 @@ export function registerImplTools(tools, H) {
       if (params.outcome === "aborted") killed = await killRecs(s0.lanes.filter((l) => l.status === "running").flatMap((l) => [readRec(l.pid_file), readRec(l.child_pid_file)]).filter(Boolean));
       const s = loadImpl(params.run_id);
       for (const l of s.lanes) if (l.status === "running" || l.status === "checking" || l.status === "attesting") l.status = "interrupted";
+      const gateFindings = s.ship_decision ? openGateFindings(s) : [];
       if (s.gate_run_id) {
         try {
           await tools.close_run.run({ run_id: s.gate_run_id, force: true, reason: `implementation run ${s.run_id} closed: ${params.outcome}${params.reason ? ` (${params.reason})` : ""}` });
@@ -13917,7 +13961,8 @@ export function registerImplTools(tools, H) {
       if (rexTabs.length) H.pushEvent(s, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
       H.pushEvent(s, `run closed: ${params.outcome}${s.close_reason ? ` (${s.close_reason})` : ""}`);
       syncContainerRuns(s);
-      const report = writeReport(s);
+      const shipped = s.ship_decision ? shipStateAtClose(s, gateFindings) : null;
+      const report = writeReport(s, shipped);
       H.saveRun(s);
       syncWorkspace(s);
       keepCopy(s);
@@ -13928,6 +13973,7 @@ export function registerImplTools(tools, H) {
         status: "closed",
         outcome: s.outcome,
         open_risks: RE.openRisks(s),
+        ...(shipped ? shipCloseFields(s, shipped.items, shipped.questions) : {}),
         report,
         integration_branch: multi(s) ? null : s.integration_branch,
         head_sha: multi(s) ? null : s.final_head,
@@ -13948,6 +13994,105 @@ export function registerImplTools(tools, H) {
         note: "nothing was pushed; the result is the local integration branch",
       };
     },
+  };
+
+  const DECISIONS = ["open_pull_request", "no_pull_request"];
+  const requireAnswers = (answers, text) => {
+    if (!Array.isArray(answers)) throw new ToolError("answers must be an array");
+    return answers.map((answer, i) => {
+      const id = H.requireString(answer?.known_issue_id, `answers[${i}].known_issue_id`, { max: 40 });
+      if (typeof answer.ships !== "boolean") throw new ToolError(`answers[${i}] (${id}): ships must be true or false`);
+      if (!knownIssuePresent(text, id)) throw new ToolError(`answers[${i}]: ${id} is not in the known-issues file`);
+      return { known_issue_id: id, ships: answer.ships, by: H.requireString(answer.by, `answers[${i}] (${id}): by`, { max: 200 }), words: H.requireString(answer.words, `answers[${i}] (${id}): words`) };
+    });
+  };
+  const reportOfRun = (file, runId) => {
+    try {
+      const text = fs.readFileSync(file, "latin1");
+      return text.match(/^- run: (\S+)/m)?.[1] === runId ? text : null;
+    } catch {
+      return null;
+    }
+  };
+  const withPullRequest = (report, s) =>
+    Buffer.from(replaceSection(report, "Pull request", pullRequestSection(s, []).map((line) => Buffer.from(line, "utf8").toString("latin1"))), "latin1");
+  /** Rewrites the section in the repo's report when it is this run's, else in the private copy, and refreshes the copies. */
+  const showDecision = (s) => {
+    const file = sr(s, "report.md");
+    const own = reportOfRun(file, s.run_id);
+    if (own !== null) {
+      fs.writeFileSync(file, withPullRequest(own, s));
+      keepCopy(s);
+      return file;
+    }
+    const copy = reportOfRun(path.join(H.stateDir, "records", s.run_id, "report.md"), s.run_id);
+    if (copy === null) {
+      keepCopy(s);
+      return null;
+    }
+    const staging = fs.mkdtempSync(path.join(os.tmpdir(), "rt-ship-"));
+    try {
+      const staged = path.join(staging, "report.md");
+      fs.writeFileSync(staged, withPullRequest(copy, s), { mode: 0o600 });
+      keepCopy(s, staged);
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+    return null;
+  };
+  const recordShipDecision = (params) => {
+    const s = loadImpl(params.run_id);
+    if (s.status !== "closed") throw new ToolError("record_ship_decision refused: the run is open; close_impl_run it first");
+    if (!s.ship_decision) throw new ToolError("record_ship_decision refused: this build was made by an earlier version and keeps its rules (its record has no ship_decision)");
+    if (!DECISIONS.includes(params.decision)) throw new ToolError(`decision must be one of ${DECISIONS.join("|")}`);
+    const by = H.requireString(params.by, "by", { max: 200 });
+    const reason = H.requireString(params.reason, "reason");
+    const text = knownIssuesText(s);
+    const answers = requireAnswers(params.answers ?? [], text);
+    const questions = questionsOf(s, text);
+    const decisions = [...(s.ship_decisions ?? []), { decision: params.decision, by, reason, answers, at: H.nowIso() }];
+    const answered = latestAnswers(decisions);
+    if (params.decision === "open_pull_request") {
+      const unfiled = questions.filter((q) => q.unfiled).map((q) => q.id);
+      const unsettled = questions.filter((q) => !q.unfiled && !answered.get(q.id)?.ships).map((q) => q.id);
+      const why = [
+        ...(unsettled.length ? [`no answer that it ships for ${unsettled.join(", ")}`] : []),
+        ...(unfiled.length ? [`hold-policy issue(s) not in the known-issues file yet: ${unfiled.join(", ")}`] : []),
+      ];
+      if (why.length) throw new ToolError(`open_pull_request refused: ${why.join("; ")}`);
+    }
+    // a later build of the repo may have archived this run's tracker: the index names where it is now
+    s.tracker_file = H.loadIndex()[s.run_id].state_path;
+    s.ship_decisions = decisions;
+    H.pushEvent(s, `ship decision recorded: ${params.decision} by ${by}`);
+    H.saveRun(s);
+    const report = showDecision(s);
+    return { run_id: s.run_id, decision: params.decision, by, reason, answers: [...answered.values()], report };
+  };
+
+  tools.record_ship_decision = {
+    description:
+      "Store the operator's decision about a pull request for a closed build, with the owner's answers to the marked known issues, and show it in the report's Pull request section. Earlier decisions stay and the latest counts; answers of earlier calls are kept. open_pull_request is refused while a marked known issue has no answer or its latest answer has ships: false, or a hold-policy issue is not in the known-issues file. Never opens, pushes or merges anything.",
+    schema: {
+      type: "object",
+      required: ["run_id", "decision", "by", "reason"],
+      properties: {
+        run_id: { type: "string" },
+        decision: { type: "string", enum: DECISIONS },
+        by: { type: "string", description: "who decided" },
+        reason: { type: "string", description: "their reason, in their words" },
+        answers: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["known_issue_id", "ships", "by", "words"],
+            properties: { known_issue_id: { type: "string" }, ships: { type: "boolean" }, by: { type: "string" }, words: { type: "string" } },
+          },
+        },
+      },
+    },
+    // under the index lock, so that no later build archives the tracker between the read and the copy
+    run: async (params) => H.withIndexLock(() => recordShipDecision(params)),
   };
   return { implRuntimeTarget, implBaseRuntimeTarget, startDeployment };
 }
