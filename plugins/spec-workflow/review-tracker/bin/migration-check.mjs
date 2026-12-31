@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
@@ -14,7 +15,7 @@ function git(repo, args) {
     env: { ...Object.fromEntries(inherited), GIT_TERMINAL_PROMPT: "0" },
     maxBuffer: 256 * 1024 * 1024,
   });
-  return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: (r.stderr || r.error?.message || "").trim() };
+  return { ok: r.status === 0, status: r.status,stdout: r.stdout ?? "", stderr: (r.stderr || r.error?.message || "").trim() };
 }
 
 function mustGit(repo, args, failure) {
@@ -25,8 +26,14 @@ function mustGit(repo, args, failure) {
 
 const commitOf = (repo, ref) => git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).stdout.trim();
 
+function hasRef(repo, ref) {
+  if (git(repo, ["show-ref", "--verify", "--quiet", ref]).status !== 1) return true;
+  const loose = path.resolve(repo, git(repo, ["rev-parse", "--git-path", ref]).stdout.trimEnd());
+  return fs.existsSync(loose) && !fs.statSync(loose).isDirectory();
+}
+
 const branchRef = (repo, name) =>
-  [`refs/remotes/origin/${name}`, `refs/heads/${name}`].find((ref) => git(repo, ["show-ref", "--verify", "--quiet", ref]).ok);
+  [`refs/remotes/origin/${name}`, `refs/heads/${name}`].find((ref) => hasRef(repo, ref));
 
 function branchCommit(repo, name) {
   const ref = branchRef(repo, name);
@@ -39,7 +46,7 @@ function fetchBranch(repo, name) {
   mustGit(
     repo,
     [
-      "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+      "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "fetch.writeCommitGraph=false",
       "fetch", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=",
       "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`,
     ],
@@ -123,7 +130,8 @@ function checkedOptions() {
   const given = [["--repo", repo], ["--head", head], ...branchOptions, ...dir.map((value) => ["--dir", value])];
   for (const [option, value] of given) if (!value) throw refused(option, value, "is empty");
 
-  mustGit(repo, ["rev-parse", "--git-dir"], `--repo ${JSON.stringify(repo)} is not a Git repository`);
+  const prefix = git(repo, ["rev-parse", "--show-prefix"]);
+  if (!prefix.ok || prefix.stdout !== "\n") throw refused("--repo", repo, "is not the root of a checkout");
   for (const [option, name] of branchOptions) {
     const checked = git(repo, ["check-ref-format", "--branch", name]);
     if (!checked.ok || checked.stdout !== `${name}\n`) throw refused(option, name, "is not a branch name");
