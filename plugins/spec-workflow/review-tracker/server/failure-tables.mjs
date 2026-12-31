@@ -10,11 +10,13 @@ const WHOLE_PIN_ID_RE = /^P-\d+\.\d+(?=[\s:[]|$)/i;
 const PIN_ID_RE = /^P-\d+\.\d+$/i;
 const NONE_LINE_RE = /^none\s*:/i;
 const SOURCE_LINE_END_RE = /\r\n?|\n/;
+const PLACEHOLDER_RE = /^\s*(?:tbd|todo|n\/a)[.:]?\s*$/i;
 const UNREADABLE = new Set(["html_inline", "image", "link_open"]);
 
-const hasContent = (text) => /[\p{L}\p{N}]/u.test(text);
+const isPlaceholder = (text) => PLACEHOLDER_RE.test(text);
+const hasContent = (text) => /[\p{L}\p{N}]/u.test(text) && !isPlaceholder(text);
 const partsOf = (text) => text.split(/[\s,]+/).filter(Boolean);
-const hasReason = (text) => partsOf(text).some((part) => !/P-\d/i.test(part) && /\p{L}/u.test(part));
+const hasReason = (text) => !isPlaceholder(text) && partsOf(text).some((part) => !/P-\d/i.test(part) && /\p{L}/u.test(part));
 
 const contentOf = (children) => children.map((child) => child.content).join("").trim();
 const visibleText = (children) => (children.some((child) => UNREADABLE.has(child.type)) ? null : contentOf(children));

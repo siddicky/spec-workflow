@@ -91,3 +91,17 @@ test("P-2.4 every call is checked, also after one with a problem", () => {
     ["Refund the card", "repeated"],
   );
 });
+
+test("P-2.1 a placeholder as the whole expected result, reason or None reason is refused", () => {
+  const call = "Charge the card";
+  const places = [
+    ["late", (text) => `| late | yes | ${text} | P-2.2 |`, "TBD", "the limit is still TBD by the provider"],
+    ["after a switch", (text) => `| after a switch | no | - | ${text} |`, "n/a.", "N/A because the provider cannot change"],
+  ];
+  for (const [row, line, placeholder, sentence] of places) {
+    assertAccepted(check("yes", section(table(call, { [row]: line(sentence) }))));
+    assertRefused(check("yes", section(table(call, { [row]: line(placeholder) }))), [call, row]);
+  }
+  assertAccepted(check("yes", section("None: todo items stay local, no outbound call", "")));
+  assertRefused(check("yes", section("None: Todo:", "")), ["Failure tables", "None: <reason>"]);
+});
