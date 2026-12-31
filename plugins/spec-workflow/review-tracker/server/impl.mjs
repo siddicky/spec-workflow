@@ -5966,7 +5966,9 @@ export function registerImplTools(tools, H) {
 
   function keepCopy(s, report = sr(s, "report.md")) {
     const failure = keepRecord({ stateDir: H.stateDir, run: s, report });
-    if (!failure) return;
+    if (failure) noteCopyFailure(s, failure);
+  }
+  function noteCopyFailure(s, failure) {
     try {
       H.pushEvent(s, `record copy failed: ${failure}`);
       H.saveRun(s);
@@ -10574,6 +10576,14 @@ export function registerImplTools(tools, H) {
       const preexisting = [];
       const delta = (c) => shownDelta(c, verificationDelta(s, s.verification_baseline, c));
       const deltas = new Map();
+      const resultRows = new Map();
+      const checkRow = (c, extra) => {
+        const row = { ...c, ...extra };
+        resultRows.set(row, c);
+        return row;
+      };
+      const lateDeferredRows = new Set();
+      const lateDeferredMark = (c) => (lateDeferredRows.has(c) ? { late_deferred: true } : {});
       const checkRows = [
         ...(r.verification ?? []).flatMap((c) => {
           const d = c.exit !== 0 ? delta(c) : null;
@@ -10582,11 +10592,11 @@ export function registerImplTools(tools, H) {
             return [];
           }
           if (d) deltas.set(c.cmd, d);
-          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count, ...(d.refused ? { delta_refused: d.refused } : {}), ...(d.dependency_changes ? { dependency_changes: d.dependency_changes } : {}) } : {}) }];
+          return [checkRow(c, { ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count, ...(d.refused ? { delta_refused: d.refused } : {}), ...(d.dependency_changes ? { dependency_changes: d.dependency_changes } : {}) } : {}) })];
         }),
-        ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
-        ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
-        ...(r.activated_verification ?? []).map((c) => ({ ...c, ac: null, kind: "verification" })),
+        ...(r.merge_checks ?? []).map((c) => checkRow(c, { kind: "merge" })),
+        ...(r.local_checks ?? []).map((c) => checkRow(c, { kind: "local" })),
+        ...(r.activated_verification ?? []).map((c) => checkRow(c, { ac: null, kind: "verification" })),
       ];
       // An AC check that failed because a done task delivering it did not land in this merge (its branch conflicted,
       // failed to merge, or is held back) is deferred like one split off at assign time, not turned into a "Fix
@@ -10628,6 +10638,7 @@ export function registerImplTools(tools, H) {
         if (checkOk(c)) return false;
         const waiting = notLanded(c);
         if (!waiting.length) return true;
+        lateDeferredRows.add(resultRows.get(c));
         if (!lateDeferred.some((d) => d.cmd === c.cmd && d.ac === c.ac)) lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
         return false;
       });
@@ -10692,6 +10703,7 @@ export function registerImplTools(tools, H) {
           ...shownRow(c),
           cmd: c.cmd,
           exit: c.exit,
+          ...lateDeferredMark(c),
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
           ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count, ...(deltas.get(c.cmd).refused ? { delta_refused: deltas.get(c.cmd).refused } : {}) } : {}),
           // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
@@ -10699,9 +10711,9 @@ export function registerImplTools(tools, H) {
           ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}), ...(LC.lifecycleOn(s) && c.attribution.reruns ? { reruns: c.attribution.reruns } : {}) } } : {}),
         })),
         preexisting,
-        merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
-        local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
-        activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute" })),
+        merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit, ...lateDeferredMark(c) })),
+        local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}), ...lateDeferredMark(c) })),
+        activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute", ...lateDeferredMark(c) })),
         ...(changedPaths ? { changed_paths: changedPaths } : {}),
         ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
@@ -14007,17 +14019,19 @@ export function registerImplTools(tools, H) {
     });
   };
   const reportOfRun = (file, runId) => {
+    let text;
     try {
-      const text = fs.readFileSync(file, "latin1");
-      return text.match(/^- run: (\S+)/m)?.[1] === runId ? text : null;
-    } catch {
-      return null;
+      text = fs.readFileSync(file, "latin1");
+    } catch (err) {
+      if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+      throw err;
     }
+    return text.match(/^- run: (\S+)/m)?.[1] === runId ? text : null;
   };
   const withPullRequest = (report, s) =>
     Buffer.from(replaceSection(report, "Pull request", pullRequestSection(s, []).map((line) => Buffer.from(line, "utf8").toString("latin1"))), "latin1");
   /** Rewrites the section in the repo's report when it is this run's, else in the private copy, and refreshes the copies. */
-  const showDecision = (s) => {
+  const writeDecision = (s) => {
     const file = sr(s, "report.md");
     const own = reportOfRun(file, s.run_id);
     if (own !== null) {
@@ -14039,6 +14053,14 @@ export function registerImplTools(tools, H) {
       fs.rmSync(staging, { recursive: true, force: true });
     }
     return null;
+  };
+  const showDecision = (s) => {
+    try {
+      return writeDecision(s);
+    } catch (err) {
+      noteCopyFailure(s, err.message);
+      return null;
+    }
   };
   const recordShipDecision = (params) => {
     const s = loadImpl(params.run_id);

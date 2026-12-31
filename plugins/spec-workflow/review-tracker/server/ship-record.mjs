@@ -10,7 +10,6 @@ const NOT_CONVERGED_WHY = "no decision recorded: this build did not converge, so
 
 const oneLine = (value) => String(value ?? "").replace(/\s*[\r\n]\s*/g, " ").trim();
 const passed = (row) => row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
-const checkKey = (row) => `${row.ac ?? ""}\0${row.cmd}`;
 const checkItem = (kind, row, outcome) => {
   const id = row.ac ?? row.claim ?? row.cmd;
   return { kind, id, text: oneLine(`check ${id === row.cmd ? "" : `${id} `}\`${row.cmd}\` ${outcome}`) };
@@ -18,15 +17,9 @@ const checkItem = (kind, row, outcome) => {
 
 function mergeItems(merge) {
   const deferred = [...(merge.deferred_merge_checks ?? []), ...(merge.deferred_verification ?? [])];
-  const waiting = new Set(deferred.map(checkKey));
-  const failed = new Map();
-  if (!merge.all_checks_passed) {
-    for (const row of CHECK_LISTS.flatMap((list) => merge[list] ?? [])) {
-      if (!passed(row) && !row.preexisting && !waiting.has(checkKey(row))) failed.set(checkKey(row), checkItem("check", row, `failed (exit ${row.exit})`));
-    }
-  }
+  const failed = merge.all_checks_passed ? [] : CHECK_LISTS.flatMap((list) => merge[list] ?? []).filter((row) => !passed(row) && !row.preexisting && !row.late_deferred);
   return [
-    ...failed.values(),
+    ...failed.map((row) => checkItem("check", row, `failed (exit ${row.exit})`)),
     ...(merge.conflicts ?? []).map((c) => ({ kind: "conflict", id: c.lane ?? c.branch, text: oneLine(`merge conflict of ${c.lane ?? c.branch} in ${(c.files ?? []).join(", ") || "unnamed files"}`) })),
     ...(merge.errors ?? []).map((e) => ({ kind: "error", id: e.lane ?? e.branch, text: oneLine(`merge error of ${e.lane ?? e.branch}: ${String(e.error ?? "").slice(0, 300)}`) })),
     ...deferred.map((row) => checkItem("deferred", row, "was deferred by the latest merge")),
@@ -108,12 +101,28 @@ export function shipCloseFields(run, items, questions) {
   };
 }
 
+function fencedLines(lines) {
+  const fenced = new Set();
+  for (let open = 0; open < lines.length; open++) {
+    const [, fence] = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(lines[open]) ?? [];
+    if (!fence) continue;
+    const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
+    const close = lines.findIndex((line, i) => i > open && closing.test(line));
+    if (close === -1) continue;
+    for (let i = open; i <= close; i++) fenced.add(i);
+    open = close;
+  }
+  return fenced;
+}
+
 /** Replaces the section `## <title>` by `lines`, or appends them when the report has none. Every other byte stays. */
 export function replaceSection(report, title, lines) {
   const rows = report.split(/(?<=\n)/);
-  const start = rows.findIndex((row) => row.trimEnd() === `## ${title}`);
+  const bare = rows.map((row) => row.replace(/\r?\n$/, ""));
+  const fenced = fencedLines(bare);
+  const start = bare.findIndex((row, i) => !fenced.has(i) && row.trimEnd() === `## ${title}`);
   if (start === -1) return `${report}${report.endsWith("\n") ? "" : "\n"}\n${lines.join("\n")}\n`;
-  const next = rows.findIndex((row, i) => i > start && /^##? /.test(row));
+  const next = bare.findIndex((row, i) => i > start && !fenced.has(i) && /^##? /.test(row));
   const end = next === -1 ? rows.length : next;
   return `${rows.slice(0, start).join("")}${lines.join("\n")}\n${next === -1 ? "" : "\n"}${rows.slice(end).join("")}`;
 }

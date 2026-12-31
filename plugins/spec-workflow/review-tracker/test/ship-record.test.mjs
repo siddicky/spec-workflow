@@ -185,15 +185,18 @@ test("P-5.4 a complete build has no not-converged parts, and a build of an earli
 
 test("P-6.1 a decision and its answer are stored and shown, and a later decision keeps the earlier one", async () => {
   const run = await closedBuild({ issues: MARKED });
-  await decide(run, { by: "Ada", reason: "wait for the owner", answers: [answer("KI-2", { words: "fine by me" })] });
+  await decide(run, { by: "Ada", reason: "wait for the owner", answers: [answer("KI-2", { by: "Cleo", words: "fine by me" })] });
   const first = stateOf(run).ship_decisions;
   assert.equal(first.length, 1);
   assert.equal(first[0].decision, "no_pull_request");
   assert.equal(first[0].by, "Ada");
   assert.equal(first[0].reason, "wait for the owner");
-  assert.deepEqual(first[0].answers, [answer("KI-2", { words: "fine by me" })]);
+  assert.deepEqual(first[0].answers, [answer("KI-2", { by: "Cleo", words: "fine by me" })]);
   const shown = section(text(run.report), "Pull request");
   for (const part of ["no_pull_request", "Ada", "wait for the owner", "KI-2", "fine by me"]) assert.ok(shown.includes(part), part);
+  const answered = shown.split("\n").find((line) => line.includes("KI-2"));
+  assert.match(answered, /Cleo/);
+  assert.match(answered, /\bships\b/);
 
   await decide(run, { decision: "open_pull_request", by: "Bea", reason: "owner agreed", answers: [answer("KI-5")] });
   const both = stateOf(run).ship_decisions;
@@ -279,7 +282,10 @@ test("P-6.6 each decision refreshes both copies, and a failed copy leaves the de
   fs.mkdirSync(copyOf(run, "report.md"));
   assert.equal((await decide(run, { reason: "third" })).reason, "third");
   assert.equal(stateOf(run).ship_decisions.at(-1).reason, "third");
-  assert.equal(stateOf(run).events.filter(({ what }) => what.startsWith("record copy failed: ")).length, 1);
+  const prefix = "record copy failed: ";
+  const failures = stateOf(run).events.filter(({ what }) => what.startsWith(prefix));
+  assert.equal(failures.length, 1);
+  assert.ok(failures[0].what.slice(prefix.length).trim());
   assert.equal(read(copyOf(run, "tracker.json")).ship_decisions.at(-1).reason, "second");
 });
 
