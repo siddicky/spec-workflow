@@ -247,7 +247,7 @@ Invoke with the Skill tool: `skill: "spec-deep-dive" | "spec-interview" | "spec-
 
 After stage 3 closes, run the workspace check again (the build's claims must be gone from `claims`; if not, say so), then show the final brief: outcome, integration branch, `git log --oneline --graph <branch> | head -20`, report path, QA receipts, review streaks and time waiting when the report has them (section 5), and anything still open. A multi-repo build: one integration branch per repo (`close_impl_run`'s `repos`), with the log of each, and say the branches belong together (merge them in dependency order). Merging, pushing and opening a PR are the operator's own steps. Never do them.
 
-**Migration numbers.** Run this before the final brief of a build whose spec lists a migrations folder (in `## Environment`) or whose diff adds a migration, once per repo the build changed:
+**Migration numbers.** Run this before the final brief of a build whose spec lists a migrations folder (in `## Environment`) or whose diff adds a migration. Run it once for each repo that has a migrations folder, by the spec or because the build's diff adds a migration there. A changed repo without one is not checked.
 
 ```bash
 node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/migration-check.mjs --repo <repo> --dir <migrations folder> --base <default branch> --branch <long-lived branch> --head <head_sha> --fetch

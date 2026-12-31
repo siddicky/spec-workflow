@@ -24,8 +24,12 @@ function mustGit(repo, args, failure) {
 
 const commitOf = (repo, ref) => git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).stdout.trim();
 
+const branchRef = (repo, name) =>
+  [`refs/remotes/origin/${name}`, `refs/heads/${name}`].find((ref) => git(repo, ["show-ref", "--verify", "--quiet", ref]).ok);
+
 function branchCommit(repo, name) {
-  const commit = commitOf(repo, `refs/remotes/origin/${name}`) || commitOf(repo, name);
+  const ref = branchRef(repo, name);
+  const commit = ref && commitOf(repo, ref);
   if (!commit) throw new Unreadable(`branch ${name} cannot be read`);
   return commit;
 }
@@ -33,14 +37,14 @@ function branchCommit(repo, name) {
 function fetchBranch(repo, name) {
   mustGit(
     repo,
-    ["fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`],
+    ["fetch", "--no-tags", "--no-write-fetch-head","--no-recurse-submodules", "--refmap=", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`],
     `fetch of ${name} from origin failed`,
   );
 }
 
 function entriesOf(repo, commit, dir) {
   const listing = mustGit(repo, ["ls-tree", "--full-tree", "--name-only", "-z", commit, "--", `${dir}/`], `cannot list ${dir} at ${commit}`);
-  return listing.split("\0").filter(Boolean).map((entry) => entry.slice(dir.length + 1));
+  return listing.split("\0").filter(Boolean).map((entry) => path.posix.basename(entry));
 }
 
 const withoutLeadingZeros = (digits) => digits.replace(/^0+(?=\d)/, "");

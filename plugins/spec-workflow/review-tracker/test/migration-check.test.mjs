@@ -133,10 +133,10 @@ test("P-9.3 an input that cannot be read is exit 2 with the reason", () => {
   assert.equal(control.status, 0, control.out);
 
   const broken = [
-    [["--dir", "db", "--base", "nosuchbase"], "nosuchbase"],
-    [[...ok, "--branch", "nosuchbranch"], "nosuchbranch"],
-    [["--dir", "nosuchfolder", "--base", "main"], "nosuchfolder"],
-    [[...ok, "--dir", "nosuchfolder"], "nosuchfolder"],
+    [["--dir", "db", "--base", "nosuchbase"], "branch nosuchbase cannot be read"],
+    [[...ok, "--branch", "nosuchbranch"], "branch nosuchbranch cannot be read"],
+    [["--dir", "nosuchfolder", "--base", "main"], "folder nosuchfolder is on none of the compared commits"],
+    [[...ok, "--dir", "nosuchfolder"], "folder nosuchfolder is on none of the compared commits"],
   ];
   for (const [args, reason] of broken) {
     const result = check(work, ...args);
@@ -148,11 +148,11 @@ test("P-9.3 an input that cannot be read is exit 2 with the reason", () => {
   git(work, "remote", "set-url", "origin", path.join(root, "gone"));
   const unfetched = check(work, ...ok, "--fetch");
   assert.equal(unfetched.status, 2, unfetched.out);
-  assert.match(unfetched.out, /fetch/);
+  assert.match(unfetched.out, /fetch of main from origin failed/);
 
   const unnumbered = checkPair([], ["add_table.sql"]);
   assert.equal(unnumbered.status, 2, unnumbered.out);
-  assert.ok(unnumbered.out.includes("add_table.sql"), unnumbered.out);
+  assert.ok(unnumbered.out.includes("no new entry of db has a readable number: add_table.sql"), unnumbered.out);
 });
 
 test("P-9.4 leading zeros and a date with its time give the same number", () => {
@@ -184,8 +184,10 @@ test("P-9.5 no run changes a working file, the index or a local branch", () => {
   const before = state();
   const run = (...args) => check(work, "--dir", "db", "--base", "main", "--fetch", ...args).status;
 
-  assert.deepEqual([run(), run("--branch", "release"), run("--branch", "nosuchbranch")], [0, 1, 2]);
-  assert.deepEqual(state(), before);
+  for (const [args, status] of [[[], 0], [["--branch", "release"], 1], [["--branch", "nosuchbranch"], 2]]) {
+    assert.equal(run(...args), status);
+    assert.deepEqual(state(), before);
+  }
 });
 
 test("P-9.7 --head names the commit that is checked, not the checkout", () => {
