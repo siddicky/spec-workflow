@@ -112,18 +112,20 @@ test("P-13.2 the record is listed and readable after the repo folder is deleted,
 });
 
 test("P-13.3 a copy that fails adds one event, lets creation, merge and close answer, and leaves an earlier copy", async () => {
-  const failures = (run) => stateOf(run).events.filter(({ what }) => /^record copy failed: .*(EACCES|EPERM)/.test(what)).length;
+  const failures = (run) => stateOf(run).events.filter(({ what }) => /^record copy failed: .*(EISDIR|ENOTDIR|EEXIST)/.test(what)).length;
+  const answered = (call) => call.catch((err) => assert.fail(`the call was refused: ${err.message}`));
   const earlier = await createBuild("earlier-copy");
   assert.equal(failures(earlier), 0);
-  const kept = bytes(copyOf(earlier));
-  fs.chmodSync(copyOf(earlier, "."), 0o500);
-  fs.chmodSync(records, 0o500);
-  try {
-    const answered = (call) => call.catch((err) => assert.fail(`the call was refused: ${err.message}`));
-    assert.equal((await answered(abort(earlier))).status, "closed");
-    assert.equal(failures(earlier), 1);
-    assert.deepEqual(bytes(copyOf(earlier)), kept);
+  fs.mkdirSync(copyOf(earlier, "report.md"));
+  assert.equal((await answered(abort(earlier))).status, "closed");
+  assert.equal(failures(earlier), 1);
+  assert.equal(read(copyOf(earlier)).run_id, earlier.run_id);
 
+  const kept = bytes(copyOf(earlier));
+  const aside = `${records}-aside`;
+  fs.renameSync(records, aside);
+  write(records, "a file where the records folder belongs");
+  try {
     const run = await answered(createBuild("unwritable"));
     assert.equal(run.resumed, false);
     assert.equal(failures(run), 1);
@@ -136,7 +138,8 @@ test("P-13.3 a copy that fails adds one event, lets creation, merge and close an
     assert.match(fs.readFileSync(closed.report, "utf8"), new RegExp(run.run_id));
     assert.equal((await listed(run, { include_hidden: true })).record_path, undefined);
   } finally {
-    fs.chmodSync(records, 0o700);
-    fs.chmodSync(copyOf(earlier, "."), 0o700);
+    fs.rmSync(records);
+    fs.renameSync(aside, records);
   }
+  assert.deepEqual(bytes(copyOf(earlier)), kept);
 });
