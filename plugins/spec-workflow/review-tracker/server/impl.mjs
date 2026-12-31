@@ -10577,18 +10577,18 @@ export function registerImplTools(tools, H) {
       const delta = (c) => shownDelta(c, verificationDelta(s, s.verification_baseline, c));
       const deltas = new Map();
       const resultRows = new Map();
+      const rowMarks = new Map();
       const checkRow = (c, extra) => {
         const row = { ...c, ...extra };
         resultRows.set(row, c);
         return row;
       };
-      const lateDeferredRows = new Set();
-      const lateDeferredMark = (c) => (lateDeferredRows.has(c) ? { late_deferred: true } : {});
       const checkRows = [
         ...(r.verification ?? []).flatMap((c) => {
           const d = c.exit !== 0 ? delta(c) : null;
           if (d && !d.refused && !d.new_sigs.length) {
             preexisting.push({ cmd: c.cmd, exit: c.exit, baseline_count: d.baseline_count });
+            rowMarks.set(c, { preexisting: true });
             return [];
           }
           if (d) deltas.set(c.cmd, d);
@@ -10638,8 +10638,8 @@ export function registerImplTools(tools, H) {
         if (checkOk(c)) return false;
         const waiting = notLanded(c);
         if (!waiting.length) return true;
-        lateDeferredRows.add(resultRows.get(c));
-        if (!lateDeferred.some((d) => d.cmd === c.cmd && d.ac === c.ac)) lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
+        rowMarks.set(resultRows.get(c), { late_deferred: true });
+        lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
         return false;
       });
       // A deterministic failure needs no second retry: when a retry reran the same head and every failing check failed
@@ -10703,17 +10703,16 @@ export function registerImplTools(tools, H) {
           ...shownRow(c),
           cmd: c.cmd,
           exit: c.exit,
-          ...lateDeferredMark(c),
-          ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
+          ...rowMarks.get(c),
           ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count, ...(deltas.get(c.cmd).refused ? { delta_refused: deltas.get(c.cmd).refused } : {}) } : {}),
           // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
           ...(multi(s) ? { repo: c.repo ?? checkRepo(c.cmd) } : {}),
           ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}), ...(LC.lifecycleOn(s) && c.attribution.reruns ? { reruns: c.attribution.reruns } : {}) } } : {}),
         })),
         preexisting,
-        merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit, ...lateDeferredMark(c) })),
-        local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}), ...lateDeferredMark(c) })),
-        activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute", ...lateDeferredMark(c) })),
+        merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit, ...rowMarks.get(c) })),
+        local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}), ...rowMarks.get(c) })),
+        activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute", ...rowMarks.get(c) })),
         ...(changedPaths ? { changed_paths: changedPaths } : {}),
         ...(assumptionRows ? { assumption_checks: assumptionRows.map((c) => internEnv(s, { ...c, assumption: c.assumption, cmd: c.cmd, exit: c.exit })) } : {}),
         deferred_verification: wave.merge_assigned.deferred_verification ?? [],
@@ -14040,18 +14039,8 @@ export function registerImplTools(tools, H) {
       return file;
     }
     const copy = reportOfRun(path.join(H.stateDir, "records", s.run_id, "report.md"), s.run_id);
-    if (copy === null) {
-      keepCopy(s);
-      return null;
-    }
-    const staging = fs.mkdtempSync(path.join(os.tmpdir(), "rt-ship-"));
-    try {
-      const staged = path.join(staging, "report.md");
-      fs.writeFileSync(staged, withPullRequest(copy, s), { mode: 0o600 });
-      keepCopy(s, staged);
-    } finally {
-      fs.rmSync(staging, { recursive: true, force: true });
-    }
+    if (copy === null) noteCopyFailure(s, "the report could not be updated: there is no copy of this run's report");
+    else keepCopy(s, withPullRequest(copy, s));
     return null;
   };
   const showDecision = (s) => {

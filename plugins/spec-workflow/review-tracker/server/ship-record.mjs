@@ -1,3 +1,6 @@
+import MarkdownIt from "markdown-it";
+
+const MD = new MarkdownIt({ html: true }).disable("list");
 const SETTLED_TASK = new Set(["done", "skipped"]);
 const SETTLED_CLAUSE = new Set(["satisfied", "operator_accepted"]);
 const CHECK_LISTS = ["verification", "merge_checks", "local_checks", "activated_verification"];
@@ -32,13 +35,14 @@ function mergeItems(merge) {
  */
 export function notConverged({ tasks = [], waves = [], obligations = [], gate = [] }) {
   const items = tasks.filter((t) => !SETTLED_TASK.has(t.status)).map((t) => ({ kind: "task", id: t.id, text: oneLine(`task ${t.id} [${t.status}] ${t.title}`) }));
-  const mergeOf = (wave) => wave.merge ?? wave.verification_attempts?.at(-1)?.merge;
-  const wave = waves.findLast(mergeOf);
+  const recordOf = (wave) => (wave.merge ? wave : wave.verification_attempts?.at(-1));
+  const wave = waves.findLast((w) => recordOf(w)?.merge);
   if (!wave) items.push({ kind: "no_merge", id: "merge", text: "no wave was merged" });
   else {
-    items.push(...mergeItems(mergeOf(wave)));
-    if (wave.gate) {
-      items.push(...(wave.gate.unresolved ?? []).map((line) => ({ kind: "finding", id: line.match(/^F-\d+/)?.[0] ?? line, text: oneLine(`finding ${line}`) })));
+    const { merge, gate: verdict } = recordOf(wave);
+    items.push(...mergeItems(merge));
+    if (verdict) {
+      items.push(...(verdict.unresolved ?? []).map((line) => ({ kind: "finding", id: line.match(/^F-\d+/)?.[0] ?? line, text: oneLine(`finding ${line}`) })));
     } else {
       items.push({ kind: "no_verdict", id: `wave-${wave.n}`, text: `wave ${wave.n} has no gate verdict` });
       items.push(...gate.map((f) => ({ kind: "finding", id: f.id, text: oneLine(`finding ${f.id}: ${f.text}`) })));
@@ -101,28 +105,16 @@ export function shipCloseFields(run, items, questions) {
   };
 }
 
-function fencedLines(lines) {
-  const fenced = new Set();
-  for (let open = 0; open < lines.length; open++) {
-    const [, fence] = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(lines[open]) ?? [];
-    if (!fence) continue;
-    const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
-    const close = lines.findIndex((line, i) => i > open && closing.test(line));
-    if (close === -1) continue;
-    for (let i = open; i <= close; i++) fenced.add(i);
-    open = close;
-  }
-  return fenced;
-}
-
 /** Replaces the section `## <title>` by `lines`, or appends them when the report has none. Every other byte stays. */
 export function replaceSection(report, title, lines) {
-  const rows = report.split(/(?<=\n)/);
-  const bare = rows.map((row) => row.replace(/\r?\n$/, ""));
-  const fenced = fencedLines(bare);
-  const start = bare.findIndex((row, i) => !fenced.has(i) && row.trimEnd() === `## ${title}`);
-  if (start === -1) return `${report}${report.endsWith("\n") ? "" : "\n"}\n${lines.join("\n")}\n`;
-  const next = bare.findIndex((row, i) => i > start && !fenced.has(i) && /^##? /.test(row));
-  const end = next === -1 ? rows.length : next;
-  return `${rows.slice(0, start).join("")}${lines.join("\n")}\n${next === -1 ? "" : "\n"}${rows.slice(end).join("")}`;
+  const rows = report.split(/(?<=\n|\r(?!\n))/);
+  const tokens = MD.parse(report, {});
+  const headings = tokens.flatMap((token, i) => (token.type === "heading_open" && token.level === 0 && (token.tag === "h1" || token.tag === "h2")
+    ? [{ tag: token.tag, line: token.map[0], text: tokens[i + 1].content }]
+    : []));
+  const at = headings.findIndex((heading) => heading.tag === "h2" && heading.text === title);
+  if (at === -1) return `${report}${report.endsWith("\n") ? "" : "\n"}\n${lines.join("\n")}\n`;
+  const next = headings[at + 1];
+  const rest = next ? `\n${rows.slice(next.line).join("")}` : "";
+  return `${rows.slice(0, headings[at].line).join("")}${lines.join("\n")}\n${rest}`;
 }
