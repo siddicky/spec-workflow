@@ -1,5 +1,5 @@
 # Lessons from code review of shipped builds
-> Status: DRAFT — unapproved
+> Status: APPROVED by user on 2026-12-31
 
 ## Goal
 Code review of pull requests built with this workflow kept finding the same kinds of defect. Close those gaps in the workflow's own skills, tracker and docs, so the next build finds them before its pull request opens:
@@ -59,8 +59,7 @@ Code review of pull requests built with this workflow kept finding the same kind
 | Several specs, one per area | Smaller builds, but they edit the same skill files and would stack on unpushed branches | Rejected: conflicts and a second review | 1 |
 
 ## Unconfirmed assumptions
-- The Stakes section below. No round asked about it, so approval of this spec settles it.
-- The new versions are plugin 0.53.0 and review-tracker 1.52.0, unless another build takes them first.
+- The version numbers are picked at merge time, because other builds of this repo are open. Until then the branch uses plugin 0.53.0 and review-tracker 1.52.0 as working numbers (operator, at approval).
 
 ## Assumptions
 None
@@ -193,7 +192,7 @@ ensures:
 invariants:
   I1: "copies are readable by the user only"
 ```
-- AC-14: The release is consistent. The manifests, marketplace entry, server, lock file, minimum versions in the skills, release notes and docs name plugin 0.53.0 and review-tracker 1.52.0. The docs describe the new sections, tool and script. mod-doctor reports no new finding for the plugin.
+- AC-14: The release is consistent. The manifests, marketplace entry, server, lock file, minimum versions in the skills, release notes and docs name one new plugin version and one new review-tracker version, the next free ones at merge time. The docs describe the new sections, tool and script. mod-doctor reports no new finding for the plugin.
 ```contract
 ac: AC-14
 ensures:
@@ -222,7 +221,7 @@ verify: {E2: review, E3: review}
 None
 
 ## Ambiguity
-Score 4%, threshold 10% (source: default). Weight changes: none. The remainder is the Stakes section, which approval settles.
+Score 0%, threshold 10% (source: default). Weight changes: none. The Stakes section was settled by the approval.
 
 ## Challenge mode
 None ran. The Simplifier question ("text only?") was put as an option in round 1.
