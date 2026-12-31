@@ -94,7 +94,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs"; import { staticReceipt } from "../bin/check-delta.mjs";
-import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs"; import { pluginVersion, recordPath } from "./run-records.mjs";
+import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs"; import { pluginVersion, recordFields } from "./run-records.mjs";
 import { reviewSkeleton, skeletonProblems, SKELETON_STAGES, stageProblems, effortError } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
 import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
 import * as WS from "./workspace.mjs";
@@ -5895,7 +5895,7 @@ tools.list_runs = {
         kind: e.kind ?? "review",
         status: e.status ?? "unknown",
         state_path: e.state_path,
-        ...(e.kind === "implement" && fs.existsSync(recordPath(STATE_DIR, run_id)) ? { record_path: recordPath(STATE_DIR, run_id) } : {}),
+        ...(e.kind === "implement" ? recordFields(STATE_DIR, run_id) : {}),
         created_at: e.created_at,
         ...(e.tags?.length ? { tags: e.tags } : {}),
         ...(e.close_reason ? { close_reason: e.close_reason } : {}),
