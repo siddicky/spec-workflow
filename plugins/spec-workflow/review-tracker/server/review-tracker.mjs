@@ -94,7 +94,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs"; import { staticReceipt } from "../bin/check-delta.mjs";
-import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs";
+import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs"; import { pluginVersion, recordPath } from "./run-records.mjs";
 import { reviewSkeleton, skeletonProblems, SKELETON_STAGES, stageProblems, effortError } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
 import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
 import * as WS from "./workspace.mjs";
@@ -514,6 +514,7 @@ function pushEvent(state, what) {
 // The format of the state a tracker saves (it sits here, not by SERVER_VERSION, because tests cite the line numbers of the
 // functions above): a run's saved state is read only by the format that wrote it. Raise this number only when saved state changes incompatibly (requireTrackerFormat refuses the rest).
 const TRACKER_FORMAT = 1;
+const PLUGIN_VERSION = pluginVersion(path.join(HERE, "..", "..", ".claude-plugin", "plugin.json"));
 
 const captureStatusByRun = new Map();
 function rememberCapture(state) {
@@ -1987,6 +1988,7 @@ tools.create_run = {
         created_at: nowIso(),
         status: "open",
         server_version: SERVER_VERSION,
+        plugin_version: PLUGIN_VERSION,
         tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? (skeletonStage === "health" ? 0 : 1),
         ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
@@ -5893,6 +5895,7 @@ tools.list_runs = {
         kind: e.kind ?? "review",
         status: e.status ?? "unknown",
         state_path: e.state_path,
+        ...(e.kind === "implement" && fs.existsSync(recordPath(STATE_DIR, run_id)) ? { record_path: recordPath(STATE_DIR, run_id) } : {}),
         created_at: e.created_at,
         ...(e.tags?.length ? { tags: e.tags } : {}),
         ...(e.close_reason ? { close_reason: e.close_reason } : {}),
@@ -6768,7 +6771,9 @@ const { implRuntimeTarget, implBaseRuntimeTarget, startDeployment } = registerIm
   requireMinServerVersion,
   legacyRules: () => legacyRulesAllowed,
   SERVER_VERSION,
+  PLUGIN_VERSION,
   TRACKER_FORMAT,
+  logErr,
   requireTrackerFormat,
   stateDir: STATE_DIR,
   runtimeStore,
