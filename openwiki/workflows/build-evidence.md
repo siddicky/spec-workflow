@@ -1,11 +1,11 @@
 ---
 type: workflow concept
 title: Build Evidence
-description: Which runtime receipts count toward acceptance, which can settle a finding at a wave gate, and which appear in a build report.
+description: What stored reproductions, must-fail twins, and mutation checks establish, and how to distinguish check timings from acceptance credit, wave-gate receipts, and the build report’s Proof table.
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles, runtime-receipts]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -13,12 +13,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-5d92cc3f94124a65f41cba13
     resource: repo://plugins/spec-workflow/review-tracker/bin/contract-check.mjs
+  - id: openwiki-source-75a3a5540287f9fe2a48f0fc
+    resource: repo://plugins/spec-workflow/review-tracker/bin/mutation-run.mjs
+  - id: openwiki-source-b24c53ae7c5813203df7124f
+    resource: repo://plugins/spec-workflow/review-tracker/bin/temporary-run.mjs
   - id: openwiki-source-ecb40a95621b947935637bed
     resource: repo://plugins/spec-workflow/review-tracker/bin/twin-run.mjs
   - id: openwiki-source-a2344b5bfe40624b6b651164
     resource: repo://plugins/spec-workflow/review-tracker/README.md
   - id: openwiki-source-c3e0c7a16bccf268f4bf410d
     resource: repo://plugins/spec-workflow/review-tracker/server/body-proof.mjs
+  - id: openwiki-source-ef3407dc9cfa0f955842d074
+    resource: repo://plugins/spec-workflow/review-tracker/server/check-identity.mjs
   - id: openwiki-source-19a29c2a8a8a2a89bda81b2b
     resource: repo://plugins/spec-workflow/review-tracker/server/contract.mjs
   - id: openwiki-source-eb9640afef6c6f7b340210e5
@@ -37,6 +43,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
+  - id: openwiki-source-9ba9de5674f112b830605951
+    resource: repo://plugins/spec-workflow/review-tracker/server/test-lifecycle.mjs
+  - id: openwiki-source-0e86f67bcda89e36a8d1c660
+    resource: repo://plugins/spec-workflow/review-tracker/server/test-reports.mjs
   - id: openwiki-source-860330a7ea0cda5a647926b6
     resource: repo://plugins/spec-workflow/review-tracker/server/twins.mjs
   - id: openwiki-source-3f85778d8785ca169d711edc
@@ -51,7 +61,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-6d689d0d727aaf0397237328
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 # Build Evidence
@@ -91,8 +101,10 @@ flowchart TD
     Runtime --> Final[Manual receipt IDs saved at complete close]
     Final --> Proof
     Reasons[Explicit not-shown-locally reasons] --> Proof
+    Executions[Recorded check executions] --> Timing[Tests and check time]
+    Runtime -->|Container execution records| Timing
 ```
-The diagram shows how the obligation ledger, wave gate, and report consume different evidence.
+The ledger, wave gate, Proof table, and timing report use different records, even when those records come from the same check.
 
 The ledger, finding gate, and criterion Proof table use different rules: a receipt that exists is not automatically credited by any of them.
 
@@ -118,11 +130,19 @@ Test integrity is a separate review of the lane’s test edits. The attester ans
 
 An open flag from an earlier wave can also block linked clauses. A later attester reviewing changes to the flagged file is asked about the original edit under its full flag name, not just `J-n`. An `EARLIER` answer of `OK` for that exact flag clears it only when the reviewed repair is the lane’s final work and lands. Write `EARLIER <task>/<lane>/<flag>: OK — <why>` as a standalone line before the deciding `ATTEST` line. An OK quoted in code, an image description, link text, or a title is not an answer. The later task can still be `FIXED` while the original clause remains blocked and prevents complete close. See the [quoted-answer regression tests](../../plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs#L189-L214). An `OK` for the later lane’s own flag or a repair dropped in a merge conflict does not clear the earlier flag. See the [earlier flag tests](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L332-L360) and [merge and answer cases](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L515-L590).
 
+### Replay a stored reproduction
+
+Use [`temporary-run.mjs`](../../plugins/spec-workflow/review-tracker/bin/temporary-run.mjs#L1-L8) with `<tracker.json> <task>/<id> --commit <sha>` to rerun a stored reviewer test in a throwaway worktree after setup, or use `--here` to insert and remove the test in the current worktree. The JSON result identifies the test, commit, stored content hash, command, exit, and pass verdict; command output goes to stderr. With `--here`, the commit field identifies HEAD, not a snapshot of local edits. This replay is a diagnostic result, not a runtime claim receipt or an entry in the build report’s Proof table.
+
+With `test_lifecycle` enabled, a later pass must show that every case that failed on the reviewed commit now passes. Duplicate names or a truncated report cannot establish that match. For unnamed pytest or PHPUnit summaries, the fallback requires one failed test on the reviewed commit and one passing test on replay, with no other outcomes. See [stored-test classification](../../plugins/spec-workflow/review-tracker/server/repro-evidence.mjs#L437-L489).
+
 ### Check that the test can detect a wrong answer
 
 A must-fail twin applies one pin’s planned wrong answer in a throwaway worktree at the lane’s committed head, leaving the lane untouched. The [twin runner](../../plugins/spec-workflow/review-tracker/bin/twin-run.mjs#L450-L494) compares a passing unedited control, the patched run, and a fresh unedited confirmation. At least one named test must pass in both unedited runs and fail by assertion in the patched run; a crash or syntax error does not count. An owed twin that is not rejected fails the iteration. Attesters answer `TWIN <pin>: OK|WRONG`; an unconfirmed twin can turn `FIXED` into `PARTIAL`. See the [plan format](../../docs/plan-format.md#L170-L199), [twin verdicts](../../plugins/spec-workflow/review-tracker/server/twins.mjs#L75-L89), and [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9546-L9695).
 
-Mutation checks ask a different question: did any check notice a small change? Unnoticed changes can fail an iteration. An equivalence claim is reviewed separately, by an attester from a known model family different from the executor’s. An unconfirmed claim can also turn `FIXED` into `PARTIAL`. See [mutation verdicts](../../plugins/spec-workflow/review-tracker/server/mutation.mjs#L75-L133).
+Twin and mutation verdicts rely on reports that identify individual tests. The [runner adapter](../../plugins/spec-workflow/review-tracker/server/test-reports.mjs#L81-L93) requests JUnit for recognized Vitest, Encore, pytest, and PHPUnit-family calls, or [uses the harness’s Node report](../../plugins/spec-workflow/review-tracker/server/test-reports.mjs#L136-L151) for supported Node commands. A wrapper that prevents the tracker from attaching its reporter can leave a check unjudgeable. A nonzero exit is not enough: the [patched-run judge](../../plugins/spec-workflow/review-tracker/bin/twin-run.mjs#L334-L364) distinguishes a newly failing assertion from an already failing test, an ambiguous identity, or a load error.
+
+Mutation checks ask whether any check notices a small change. The [runner](../../plugins/spec-workflow/review-tracker/bin/mutation-run.mjs#L140-L210) first checks unchanged code, tries the checks against the mutation until one catches it, then checks unchanged code again to confirm the affected test can still pass. A survivor without a reasoned equivalence claim fails the iteration. Equivalence requires an attester whose model family is known and different from the executors’; an unconfirmed claim can turn `FIXED` into `PARTIAL`. See [mutation verdicts](../../plugins/spec-workflow/review-tracker/server/mutation.mjs#L75-L138) and [attestation recording](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9804-L9805).
 
 ### Aggregate reviewer judgment across tasks
 
@@ -155,6 +175,12 @@ A finding check (`F-NNN`) adopted through `record_wave_gate` can acquire its ini
 On a runtime wave gate, a reviewer can cite the build’s finding-check receipt in a `FIXED` attestation instead of replaying the original adoption assertion. The cited `E-` ID must belong to the linked build run, be recorded in a wave merge’s runtime evidence for that finding, name the same claim, have outcome `verified`, and match the source under review. A receipt taken independently or on another source cannot substitute, even if it is verified. See [gate receipt validation](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1506-L1527).
 
 A [verification disposition](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L2969-L3008) is computed from task landing, the latest merge's host check, and, on a runtime build, a qualifying receipt for the current integration revision. `verified` need not have a receipt on a host-only build. `waived` is an operator reason for omitting container proof, not evidence: the host check must still pass, and a pre-existing host failure does not satisfy a waiver.
+
+## Read check identity and timing separately from proof
+
+With `test_lifecycle` enabled, [launch records](../../plugins/spec-workflow/review-tracker/server/check-identity.mjs#L99-L128) give each process a run ID and record its stage, start time, duration, file identity, and environment fingerprint. File identity includes the committed tree and a digest of local changes and untracked content; ignored files contribute by path and size. Workspace siblings are included when reachable through the workspace root. An unreadable component is not treated as a match.
+
+The build report’s [**Tests and check time** section](../../plugins/spec-workflow/review-tracker/server/test-lifecycle.mjs#L95-L195) counts shared references to one run only once. A separate run is counted as repeated if an earlier run had the same command, file identity, and environment; records with incomplete inputs are not compared. The table sums recorded durations by stage and shows repeat counts and repeat time, noting missing measurements rather than assuming zero. A separate table shows the last try’s changes from each lane’s base: test lines, code lines, and tests added and removed. These are execution and change measurements, not acceptance credit. Container execution records can come from receipts without making every such receipt eligible for the Proof table.
 
 ## Close the build and interpret the report
 

@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Routing
-description: Trace provider and effort routing, review assignments, and build executor handoffs to the artifacts and checks the tracker uses to record authoritative results.
+title: Model Lanes and Settings
+description: Configure model and effort defaults for new runs, and trace how the tracker selects, launches, and records review and build lanes.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -91,7 +91,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -185,9 +185,13 @@ sequenceDiagram
 
 ## Fixed settings and dynamic routing
 
-Use [spec-settings](../../plugins/spec-workflow/skills/spec-settings/SKILL.md) to change defaults for new runs: stage and role presets, routing mode, effort ladders, and tier ceiling. It validates local settings without calling the tracker or a model. The stage clients pass those defaults when creating a run unless the operator overrides them for that run; changing the local settings does not rewrite existing runs.
+Use [spec-settings](../../plugins/spec-workflow/skills/spec-settings/SKILL.md) to change defaults for new runs: stage and role presets, routing mode, effort ladders, and tier ceiling. It validates local settings without calling the tracker or a model. The stage clients pass the applicable run-creation defaults unless the operator overrides them for that run. Changing local settings does not rewrite persisted run choices. The cycle-health preset is resolved separately when a new audit run is opened.
 
-**Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. Build role overrides and the visual, light, and decider presets have their own resolution rules. Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-6`; set `executor_advisor_model` to `null` to disable it.
+**Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. At the build-role defaults layer, an operator executor or attester role model takes precedence over that provider’s environment override; the per-provider build preset is a fallback. The visual, light, health, and decider presets have their own resolution rules.
+
+The bundled build pairs a Claude Sonnet 5.6 executor with a Codex GPT-6.2 Sol task attester. The cycle-health audit is a separate role, not a task attestation: it defaults to Codex `gpt-6-luna` at `high`. Use `spec-settings set ralph-health <provider>[:<model>][@<effort>]` to change the preset. If you name another provider without a model, it uses that provider’s bundled build model. The build skill resolves this preset when it opens a separate advisory review run for the audit; `spec-settings args --stage build` does not pass it into the build run. See the [catalog](../../plugins/spec-workflow/review-tracker/server/models.json#L73-L111) and [audit procedure](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L354-L356).
+
+**Advisor:** Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-6`; set `executor_advisor_model` to `null` to disable it.
 
 | Routing mode | What the worker launches |
 | --- | --- |
@@ -248,7 +252,7 @@ sequenceDiagram
 
 **Live high-tier executor override.** Use `spec-settings set ralph-executor-high <model>[@<effort>]` to save a default (`off` clears it), or pass `executor_high_model` and optionally `executor_high_effort` to `create_impl_run`. The model must belong to the executor’s vendor and accept the chosen effort (default `high`); effort alone is not accepted. The saved default applies only when the build uses the matching executor and base model. Pass `executor_high_model: null` to opt out for this run. Resume keeps the saved override. `set_run_executor` can replace or clear it for new lanes; if omitted, it carries over only when the vendor and base model are unchanged. Existing pinned lanes retain their old override.
 
-After routing guards select the final tier, an eligible ordinary executor iteration in **live** mode at tier `high` uses the override’s model and effort instead of the menu pair. This does not change the executor vendor or attester independence. `shadow` records a recommendation but launches fixed settings; `off`, routing fallback, and lower tiers do not select the override. Reference and visual lanes have their own executor settings, and attesters and review lanes do not use the override. The override bypasses the ordinary `executor_effort` launch cap, not the guards that determine the tier. For example, a Claude Sonnet executor capped at `medium` can launch Opus at `high` for a high-tier iteration. If the resulting model is also the advisor, the launch omits that advisor. The decision preserves the menu recommendation in `routed`, records the selected pair in `ran`, and saves `executor_high` for offline replay. See the [launch selection code](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7795-L7805).
+After routing guards select the final tier, an eligible ordinary executor iteration in **live** mode at tier `high` uses the override’s model and effort instead of the menu pair. This does not change the executor vendor or attester independence. `shadow` records a recommendation but launches fixed settings; `off`, routing fallback, and lower tiers do not select the override. Reference and visual lanes have their own executor settings, and attesters and review lanes do not use the override. The override bypasses the ordinary `executor_effort` launch cap, not the guards that determine the tier. For example, a Claude Sonnet executor capped at `medium` can launch Opus at `high` for a high-tier iteration. If the resulting model is also the advisor, the launch omits that advisor. The decision preserves the menu recommendation in `routed`, records the selected pair in `ran`, and saves `executor_high` for offline replay. See the [launch selection code](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L8792-L8808).
 
 **Executor launch cap.** Outside that override, new build runs enforce `executor_effort` as an actual launch limit on ordinary primary-executor assignments, even when routing is off or shadowed. A lane pinned by an executor switch uses its old effort ceiling instead of the new run setting. This is separate from `routing_ceiling`, which limits a recommendation by tier before mandatory guards. Visual lanes and unpinned lanes on another vendor are exempt. The tracker checks the fixed choice before assignment and refuses it if no supported setting fits the cap. In live routing it can keep `routed` at `xhigh` while recording `ran` at `high` and launching the matching effort-suffixed ID (for example `gemini-4-neon-high`). The decision preserves the cap for replay, and clamp metadata identifies the requested effort, effective effort, ceiling, and reason.
 

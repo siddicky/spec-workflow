@@ -1,11 +1,11 @@
 ---
 type: runtime architecture
-title: Review Tracker Runtime
+title: Tracker Runtime
 description: How spec-workflow dispatches MCP calls, persists authoritative review and build state, and decides whether deployment receipts count as proof.
 tags: [spec-workflow, mcp, run-state, orbstack, verification]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
@@ -37,16 +37,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
   - id: openwiki-source-9a9205628d56d539b546e50b
     resource: repo://plugins/spec-workflow/review-tracker/server/schema.mjs
+  - id: openwiki-source-9ba9de5674f112b830605951
+    resource: repo://plugins/spec-workflow/review-tracker/server/test-lifecycle.mjs
   - id: openwiki-source-0c4efbe2ba806ad39800e339
     resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
   - id: openwiki-source-87c45e0d18792bb4bb407bc3
     resource: repo://plugins/spec-workflow/review-tracker/test/build-creation.test.mjs
   - id: openwiki-source-a8f99e242e8ff00cb1999f79
     resource: repo://plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
-# Review Tracker Runtime
+# Tracker Runtime
 
 The tracker owns workflow state; OrbStack supplies execution evidence. A lane result or a healthy deployment is not a gate decision. The tracker validates results against the current run, decides which evidence counts, and records accepted transitions in `tracker.json`.
 
@@ -62,7 +64,7 @@ MCP uses newline-delimited JSON-RPC 2.0 over stdio. `initialize` advertises prot
 sequenceDiagram
     participant C as MCP client
     participant S as Tracker server
-    participant Q as Per-run queue
+    participant Q as Tool handler
     participant T as Run tracker
     participant D as OrbStack store
     participant E as Deployment and receipt files
@@ -77,6 +79,14 @@ sequenceDiagram
         Q->>T: Load open run and resolve lane, merge, review or build base
         Q->>D: Start with the selected recipe and source
         D->>E: Persist deployment metadata
+    else Create or resume a build
+        Q->>T: Check for a compatible open tracker with the same plan
+        alt Resume
+            Q->>T: Keep saved rules and proof contract
+        else New rules-2 build
+            Q->>Q: Check admission, coverage and matching preflight passes
+            Q->>T: Save pinned build contract
+        end
     else Run claim check
         Q->>D: Check claim on ready deployment
         D->>E: Persist receipt
@@ -107,7 +117,7 @@ sequenceDiagram
     Q-->>S: Handler result
     S-->>C: Newline-delimited tool reply
 ```
-*OrbStack stores observations. Tracker handlers decide whether to credit them, and gate recording and completion recheck proof credited at merge.*
+*The tracker admits or resumes builds, resolves deployment targets, and rechecks applicable proof at gate recording and completion. OrbStack records observations rather than deciding transitions.*
 
 ## Where state lives and how writes are ordered
 
@@ -131,7 +141,9 @@ For an enrolled experiment, `saveRun` persists pending capture work with the tra
 - **Saved state format:** New review and build trackers carry `tracker_format: 1`. The server checks exact equality when loading run state and before `saveRun` overwrites an existing tracker. Review creation also checks before replacing a closed review. Single-repo build creation checks an open tracker before resuming it, but can archive a closed tracker of any format without resuming it. Deployment tools also check the owning tracker when it can be found and read. Missing, older and newer stamps cannot be resumed or migrated by creation. The error names the file, the format and the recorded writer release when known; use the plugin version that created the run or start a new one. Do not edit the stamp to force a resume.
 - **Build rules:** `rules: 2` pins approved recipe hashes and proof requirements at creation. Resuming a **format-compatible** open build with the same plan path and hash uses its saved rules and does not rerun the creation gate or consume a new pass. Resume can update `replan_after` and `unattended` when explicitly supplied; it does not replace the pinned recipe or proof contract. A format-compatible legacy build can resume without upgrading to rules 2. Resume validates its saved runtime configuration and refuses to add an OrbStack contract to a run that had none; a legacy rules path does not make an incompatible tracker format readable.
 
-- **Plan adherence:** `plan_adherence` is a separate opt-in, not a tracker-format stamp or a synonym for rules 2. `create_impl_run` fixes it at creation; resume reports the saved value even if the caller requests the opposite. Creation, `impl_status` and the report expose the effective boolean, and `open_wave_gate` propagates the enabled flag to the review tracker. The [build creation test](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs#L115-L160) checks that resuming with `false` leaves a previously enabled flag intact; the [gate creation handler](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L11036-L11044) passes the saved value to the review run.
+- **Test lifecycle:** [`test_lifecycle`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6228-L6231) is a separate creation-time opt-in. Resume keeps the stored value, and a missing stamp counts as off. It enables stored reviewer-test handling and execution accounting, not rules-2 admission or proof exemptions. The shared deployment resolver passes the effective switch from the rules-2 parent when starting a wave-gate deployment; the deployment still belongs to the review run.
+
+- **Plan adherence:** `plan_adherence` is a separate opt-in, not a tracker-format stamp or a synonym for rules 2. `create_impl_run` fixes it at creation; resume reports the saved value even if the caller requests the opposite. Creation, `impl_status` and the report expose the effective boolean, and `open_wave_gate` propagates the enabled flag to the review tracker. The [build creation test](../../plugins/spec-workflow/review-tracker/test/build-creation.test.mjs#L115-L160) checks that resuming with `false` leaves a previously enabled flag intact; the [gate creation handler](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L11193-L11201) passes the saved value to the review run.
 
 ## Orchestration suggests; build handlers decide
 
@@ -174,6 +186,8 @@ A review assignment records both its dispatch sequence and the target it was sen
 
 ## Boundary with environment qualification and deployment
 
+[Build admission](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5437-L5469) combines runtime coverage with `newRulesProblems` for rules-2 builds. Dry-run admission collects configuration problems without requiring an existing pass; actual creation checks for matching passes once the other checks are clear. If admission finds a linked spec, it also validates contract and assumption blocks and checks that plan pins cover the contract obligations without citing unknown clauses.
+
 [Approved Environments](approved-environments.md) covers recipe approval, preflight execution, Compose normalization and snapshot construction. The tracker boundary is:
 
 1. **Qualify then create.** The environment CLIs own approval: [approve-environment](../../plugins/spec-workflow/review-tracker/bin/approve-environment.mjs) asks for terminal confirmation, and a [standalone trial](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs) can record approval with explicit `--approve` but does not issue a build pass. No MCP tool writes an approval. [`preflight_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6609-L6616) checks the proposed build, including each repo's approval and base-tip alignment; rules-2 creation refuses caller setup and Compose overrides and leaves property checks to `spec-guard`. MCP preflight reserves fresh pass generations before validation and writes passes only after successful checks and teardown and a recipe/HEAD recheck. `create_impl_run` rechecks approved plan bytes and requires passes matching recipe hashes, base commits, `path_env`, repo set and verification policy. With default verification probing, the pass also binds the plan/check contract and baseline records; bypassing probing requires an explicit reason and does not bypass environment preflight. If any runtime check declares prerequisites, the pass still binds the check contract even when Verification probing is bypassed. Successful creation consumes the passes and pins the environment and proof reasons in the tracker. To resume a compatible open build, call `create_impl_run` directly: `preflight_impl_run` reserves generations before it detects a resume, and its `{ready: true, resume: ...}` response does not issue a replacement pass.
@@ -182,7 +196,7 @@ A review assignment records both its dispatch sequence and the target it was sen
 
 Rules-2 builds require coverage for acceptance criteria, pins, Verification entries and steps without a check of their own (including steps covered only by a shared criterion on newly stamped builds). Verification commands have generated `check-…` IDs; unchecked steps use task IDs. Automatic definitions specify the service, expected line, observation and either argv or a supported structured Vitest runner and file list. Manual definitions describe how to obtain a receipt and are not evidence themselves; manual Verification cannot be configured as an automatic check. A structured manual procedure matches the receipt’s service, argv, expected line and observation, and requires the named artifact and its digest when specified. Legacy procedure strings do not add a field-level receipt filter. [`create_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4880-L4889) accepts a nonblank operator `unprovable` reason for a known claim instead of an automatic check or a manual procedure. The saved reason exempts that claim from the runtime receipt requirement. The report labels excused claims **not shown locally**, not verified. Final-phase manual receipts need not be present on lane targets; completion checks them on the merged target.
 
-A deployment ID belongs to the run that started it. If a manual check names a deployment from another run, the refusal identifies the owner when found and directs the caller to start a deployment under the intended run ID. OrbStack [writes the receipt before adding the diagnostic tail](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1876-L1893): a blocked or contradicted manual check can return redacted stdout and stderr, but that tail is not stored in the receipt.
+A deployment ID belongs to the run that started it. If a manual check names a deployment from another run, the refusal identifies the owner when found and directs the caller to start a deployment under the intended run ID. OrbStack [writes the receipt before adding the diagnostic tail](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1927-L1944): a blocked or contradicted manual check can return redacted stdout and stderr, but that tail is not stored in the receipt.
 
 **Original-base deployments.** To check an original base rather than a candidate, call `start_deployment` under the build run ID with `base_sha`. With `task_id`, a base from a wave in which that task had a lane is also eligible. This is not a review-run operation and cannot be combined with `lane_id`. The resolver materializes detached worktrees and uses a `base:<base_sha>` target, so those receipts cannot satisfy proof for a lane or merge target.
 
@@ -222,7 +236,7 @@ The [automatic check handler](../../plugins/spec-workflow/review-tracker/server/
 
 ### Replaying a build check on a new target
 
-For a missing claim with neither an automatic check nor a manual procedure, lane and merge recording can replay the newest eligible verified receipt previously cited as proof for that claim in lane history or a wave merge. Uncited receipts and reproduction receipts do not seed replays; rules-2 builds also require the current creation-pinned approval hash. The tracker revalidates the saved check definition and runs it in the same deployment as configured checks. The result is a fresh receipt on the current target with `replayed_from` pointing to the earlier receipt. The old receipt supplies the command, not proof for the new revision.
+For a missing claim with neither an automatic check nor a manual procedure, lane and merge recording can replay the newest eligible verified receipt previously cited as proof for that claim in lane history or a wave merge. Uncited receipts and reproduction receipts do not seed replays; rules-2 builds also require the current creation-pinned approval hash. The tracker revalidates the saved check definition and runs it in the same deployment as configured checks. The result is a fresh receipt on the current target. The ordinary executor records `replayed_from`; the decomposed batch path records step proofs and reuse instead. The old receipt supplies the command, not proof for the new revision.
 
 If there is no eligible seed and no applicable receipt, the refusal gives `start_deployment` before the `run_claim_check` steps. A blocked replay follows the normal lane failure rule above; at merge, it refuses the record and names the failed receipt. The [receipt selection and replay handlers](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3010-L3187) implement these distinctions.
 
@@ -254,9 +268,11 @@ If the baseline and replay are on the same source and show the same line, repeat
 - **Container baselines** come from preflight probes of active Verification obligations on the base commit. Creation copies the records into the run, so a later preflight does not redefine an open build’s baseline. Automatic container Verification compares active obligations against the baseline for that claim and base commit; deferred obligations are judged absolutely when run. Bypassing probing leaves no baseline to excuse a recognized failure.
 - **Run receipts** record observations on a particular deployment target. Neither a passing host result nor a captured container baseline proves a candidate’s runtime claim: the tracker still needs an applicable receipt unless the claim has an explicit proof exception.
 
-[`record_wave_gate`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L11306-L11315) rechecks claims credited by a passing merge before recording the gate, even on the no-review path. [`close_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13696-L13724) with `outcome: "complete"` uses the same `completeBlockers` calculation as status guidance to revalidate the latest integration revision and check environment where applicable. It also requires the latest applicable receipts on the merged target, including for claims credited at merge and final-phase manual checks. A receipt ID saved by the merge does not freeze the result: a later applicable blocked receipt can prevent completion. Unfinished work, failing or deferred checks, conflicts, a non-`OPEN` gate, and publication holds can also block completion. A ready deployment or an old receipt cannot substitute for these checks.
+[`record_wave_gate`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L11458-L11465) rechecks claims credited by a passing merge before recording the gate, even on the no-review path. [`close_impl_run`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13865-L13893) with `outcome: "complete"` uses the same `completeBlockers` calculation as status guidance to revalidate the latest integration revision and check environment where applicable. It also requires the latest applicable receipts on the merged target, including for claims credited at merge and final-phase manual checks. A receipt ID saved by the merge does not freeze the result: a later applicable blocked receipt can prevent completion. Unfinished work, failing or deferred checks, conflicts, a non-`OPEN` gate, and publication holds can also block completion. A ready deployment or an old receipt cannot substitute for these checks.
 
-**Cleanup is separate from the verdict.** Failed startup, automatic checks and run close attempt teardown, including the build's gate deployments on build close. [Build close saves the closed tracker before attempting runtime cleanup](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13723-L13739). A failed `down` leaves source and Compose state for retry. Successful teardown persists `stopped` before removing the copied source. If source deletion fails, a retry only attempts deletion and does not rerun Compose. Deployment metadata, the Compose model, and receipts survive. A cleanup failure need not undo a recorded close. Use `get_deployment_status` to inspect and `stop_deployment` against the same store to retry. Preflight teardown failure prevents a pass and returns the state root, run ID and deployment ID for recovery.
+**The report records proof, but does not grant it.** The rules-2 [`Proof` section](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13612-L13643) lists excused claims under **Not shown locally** and shows each criterion with its recorded receipt and merge revision, or **no proof recorded**. Final manual evidence takes precedence over the last merge’s saved receipt for the same criterion. If any Verification obligation is waived, the report separately lists the obligations currently classified as verified. Completion still uses the live receipt and blocker checks above.
+
+**Cleanup is separate from the verdict.** Failed startup, automatic checks and run close attempt teardown, including the build's gate deployments on build close. [Build close saves the closed tracker before attempting runtime cleanup](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13900-L13907). A failed `down` leaves source and Compose state for retry. Successful teardown persists `stopped` before removing the copied source. If source deletion fails, a retry only attempts deletion and does not rerun Compose. Deployment metadata, the Compose model, and receipts survive. A cleanup failure need not undo a recorded close. Use `get_deployment_status` to inspect and `stop_deployment` against the same store to retry. Preflight teardown failure prevents a pass and returns the state root, run ID and deployment ID for recovery.
 
 ## Focused regression tests
 

@@ -5,7 +5,7 @@ description: How spec-workflow approves recipes and read-only host mounts, quali
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -21,6 +21,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
+  - id: openwiki-source-14fa111af02cb71aeb5df0c5
+    resource: repo://plugins/spec-workflow/review-tracker/server/repro-container.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
@@ -29,7 +31,7 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 # Approved Environments
@@ -147,7 +149,14 @@ sequenceDiagram
         else Owned deployment is not ready or lacks exactly one healthy container for the service
             Store-->>Tracker: Refuse without running the check
         else Owned deployment is ready and has one healthy container for the service
+            opt Artifact required
+                Store->>Docker: Hash the artifact before execution
+            end
             Store->>Docker: Execute the targeted check
+            Store->>Store: Judge the exit and exact stdout assertion
+            opt Artifact required and check otherwise qualifies
+                Store->>Docker: Recheck the artifact hash before awarding credit
+            end
             Store->>Store: Persist the source-bound receipt without output tails
             Store-->>Tracker: Return the receipt
             opt Blocked or contradicted with command output available
@@ -163,7 +172,7 @@ sequenceDiagram
 
 ## Resume an existing build
 
-For an open build of the same plan, `preflight_impl_run` can return `ready: true` with `resume: <run_id>` without running environment preflight. `create_impl_run` then resumes the saved run instead of consuming a new pass or replacing its recipe pin. This applies to [single-repo builds](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6370-L6401) and [workspace builds](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5982-L6015). A resume response is not a fresh environment qualification. A later `start_deployment` still checks the currently approved recipe against the saved pin, whether the request comes from the resumed build or its wave gate.
+For an open build of the same plan, `preflight_impl_run` can return `ready: true` with `resume: <run_id>` without running environment preflight. `create_impl_run` then resumes the saved run instead of consuming a new pass or replacing its recipe pin. This applies to [single-repo builds](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6455-L6484) and [workspace builds](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6051-L6085). A resume response is not a fresh environment qualification. A later `start_deployment` still checks the currently approved recipe against the saved pin, whether the request comes from the resumed build or its wave gate.
 
 ## Choose the recipe and provision the snapshot
 
@@ -189,13 +198,17 @@ Eligible build services get a shared `specwf-img:` tag in the resolved Compose m
 
 ## From runtime checks to receipts
 
-A wave gate inherits its new-rules parent build’s recipe locations and pinned digest, but [starts a deployment under the gate’s own run ID and source target](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3270-L3286). Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
+A wave gate inherits its new-rules parent build’s recipe locations and pinned digest, but [starts a deployment under the gate’s own run ID and source target](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3296-L3313). Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
 
 `run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
 
 A check defaults to `timeout_sec: 120`. New build requests default to a 600-second `claim_check_ceiling_sec`; set an explicit ceiling (120–86,400 seconds) in preflight and creation for longer configured checks. This is separate from the host `check_timeout_sec`; the ceiling is part of the preflight digest when check inputs are bound. An incoming check cannot raise its own limit. A saved run without a ceiling uses the greater of 600 seconds and the longest saved runtime or manual check timeout. A wave gate uses its parent build's ceiling.
 
 The stored receipt records the supplied `expected` assertion and `observation` alongside the judged outcome, exit code, and any scrubbed reason. These fields are not a transcript of stdout or stderr.
+
+For ordinary command checks, exit zero is not enough: stdout must contain the exact expected line, and reported test failures or non-runs block credit. If an artifact is required, the tracker hashes it in the selected container before the check and rechecks it before awarding credit. A changed artifact or failed recheck blocks verification rather than certifying the file.
+
+A lifecycle `baseline-delta` check can verify a recognized nonzero test failure when comparison with the bound baseline finds only pre-existing failures. New failures, timeouts, execution errors, and non-runs do not earn delta credit. The comparator uses the command observation before display redaction; receipts store scrubbed diagnostics rather than the raw output.
 
 When `run_claim_check` returns a blocked or contradicted result and command output is available, its `output_tail` reports up to the last 4,000 characters of each stream and whether either original stream exceeded that limit. The tracker redacts before slicing, including masking passwords in connection URLs. The tail is response-only: verified results and internal checks omit it, and the stored receipt never contains it.
 
@@ -227,7 +240,10 @@ sequenceDiagram
         alt Eligible step results available
             Store->>Store: Evaluate selected steps
         else Ordinary check or wrapper fallback
-            Store->>Docker: Run original command
+            Store->>Store: Reuse matching command result if eligible and available
+            opt No reusable execution
+                Store->>Docker: Run original command
+            end
         end
         Store-->>Tracker: Write and return claim receipt
     end
@@ -249,6 +265,10 @@ A rules 2 `report.md` opens with **Proof**. **Not shown locally** lists claims w
 A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. Legacy reports omit the Proof section. See the [report writer](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12586-L12619) for how the rows are assembled.
 
 ### When checks can share execution
+
+Automatic configured checks and eligible replays share a deployment for the target. Container reproductions are different: each runnable reproduction starts a separate approved single-repo deployment, installs only that reproduction’s saved test into the snapshot, checks the requested HEAD and environment, and attempts teardown in `finally`. The test overlay does not modify the checkout.
+
+A proof batch can also reuse one ordinary command execution for multiple claims with the same execution key. Each claim still gets its own verdict against its own expected line. Artifact checks, baseline-delta checks, and checks requesting a non-verifying verdict do not use this command cache.
 
 The file-level path requires a proof batch. It accepts structured `runner` and `files` definitions without `pins`, or narrowly recognized command shapes such as Encore/Vitest, PHP assertion, and Playwright wrapper chains. Artifact checks, non-verifying verdicts, and baseline-delta checks are not decomposed. Unrecognized commands stay on the ordinary command path, which checks for the exact expected stdout line and rejects reported test failures or non-runs.
 

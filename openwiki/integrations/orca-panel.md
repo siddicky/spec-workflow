@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,14 +37,14 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 # Orca Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and Claude Code applies the workflow’s human or automatic checkpoint rules. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
-Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers [OrbStack MCP](../../plugins/spec-workflow/.mcp.json). The [build skill’s local deployment evidence rules](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L25-L27) describe how the workflow uses deployment tools, also exposed by the bundled OrbStack MCP, and which receipts the tracker requires for completion. The Orca panel neither starts deployments nor validates receipts. Rex is an optional terminal context: when `REX_BLOCK` is set, `spec-flow` keeps the Rex session and workflow windows named for the operator. That naming is done in Claude Code, not by the Orca worker.
+Orca is separate from **OrbStack** and **Rex**. The Claude Code plugin registers [OrbStack MCP](../../plugins/spec-workflow/.mcp.json). The [build skill’s local deployment evidence rules](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#local-deployment-evidence) describe how the workflow uses deployment tools, also exposed by the bundled OrbStack MCP, and which receipts the tracker requires for completion. The Orca panel neither starts deployments nor validates receipts. Rex is an optional terminal context: when `REX_BLOCK` is set, `spec-flow` keeps the Rex session and workflow windows named for the operator. That naming is done in Claude Code, not by the Orca worker.
 
 ## From focused workspace to board
 
@@ -126,11 +126,11 @@ Before the first checkpoint brief, `spec-flow` asks about optional flags and fea
 
 The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup (including verification-map follow-ups), and build invocations, including resumes. This keeps an explicit `--no-auto` from being overridden by a saved auto setting in a child skill. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. It also does not supply operator-only decisions such as reasons a claim cannot be proven locally, verification preflight bypass reasons, or approval of a held contract change. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
-For planning and building, including light runs, `spec-flow` checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.29.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
+For planning and building, including light runs, the [`spec-flow` checkpoint](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#3-checkpoint) checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.51.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
 
 On build resume, a `resumed: true` response from `create_impl_run` means the run keeps its creation-time gate rules. `spec-ralph` reconstructs progress from `impl_status` and leaves the run alone if a dispatcher is already driving it. The panel’s **Build in progress** preview does not make that determination.
 
-For a new build, the handoff leads to a separate set of checks in [`spec-ralph`](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L25-L44). Before creating the run, the build skill preflights the approved environment recipe and requires each claim that needs local proof to have an automatic check, a manual procedure, or an operator-given reason it cannot be shown locally. For Vitest checks, including through Encore, it uses structured definitions and stops before `create_impl_run` if the tracker does not advertise `strict_structured_checks`. Those checks require every named file to report at least one passing test and no failed, skipped, todo, or pending tests; a named pin also needs a passing test whose title names the pin. To close as `complete`, the tracker requires the latest receipt for each checked claim on the merged revision to be verified. Orca projects the recorded build state; its Go button does not run preflight or prove that any of these checks passed.
+For a new build, the handoff leads to a separate set of checks in [`spec-ralph`](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#local-deployment-evidence). Before creating the run, the build skill preflights the approved environment recipe and requires each claim that needs local proof to have an automatic check, a manual procedure, or an operator-given reason it cannot be shown locally. For Vitest checks, including through Encore, it uses structured definitions and stops before `create_impl_run` if the tracker does not advertise `strict_structured_checks`. Those checks require every named file to report at least one passing test and no failed, skipped, todo, or pending tests; a named pin also needs a passing test whose title names the pin. To close as `complete`, the tracker requires the latest receipt for each checked claim on the merged revision to be verified. Orca projects the recorded build state; its Go button does not run preflight or prove that any of these checks passed.
 
 ## After the build closes
 

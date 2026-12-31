@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:25bb834436d582d88cc50f5fe6a607893fc29bfef286201ea2e17bc1098f0490",
+  "pageVersion": "sha256:f11f6933942a501833079d362c4a04052872310f92f5fd3da4fe86bf68f54cd2",
   "claims": [
     {
       "id": "claim_0d5034ffa87845a2baa5ae3fc10cfdc2",
       "statement": "Tracker code and deterministic runners own routing, merging, gating and refusals.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L288-L292",
+          "resource": "repo://docs/development.md#L293-L297",
           "version": "repo-lines-v1:sha256:53e571b7f44908eb3f61669912bf95e6870c7912e58b892316f40792eb655677:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTc0MGIwM2MzMmM5Nzc5MTgzYWUyYWQ3NTBkMTA1ZWRlNzA3YTkzNDFkMDcxMGRhY2M3YWEyMTFkYTg0NGVjNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdmYzQ1Mjg3ZjcwYmI1NWNkNTA0ZjUxYWE1ODIxOGVhNTBjNzkwZGU4NmFjNGEzZmE3MDlhN2QzODg3YmZmZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmE1OWYxZGI0OWIxN2NjNjMzYmIwZDhjMTAxNjJjYjY1MTczMjUxNWM3MzE2ZDUzNDcxN2Y2ZjE2MGNhYTE4MiJ9"
         }
       ]
@@ -41,8 +41,8 @@
       "statement": "The rules-2 fixture helper requires explicit ready:true before creation, even with empty environment rows.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L130-L178",
-          "version": "repo-lines-v1:sha256:5bcd7532fd9d8af39cc00413d48f444f88fbe4056b2baec194aaf60652c1804a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNDE5MjYyMDkxYjQxMDU0Zjk1M2ZjNTUyN2YyMGE3OWMyMWYyYmI1YmY1NTViNDk4OGU4NjFmN2FhYWIyOGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlMWY4M2Q4NWQwMjAzZTVjOGViMGZjZGYwODYxMjA2ZWQ3MTE2NTQzZjUwOGFlMTRjNDE5MGQxMDI2MjRkZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNjZmYWNmMmMyNWM4NDU1ZjNlMzY3MTA2MmQ1MjhhNWUwMThlMDAzNTAzZTU2MmMxZjZlMmJjZTI3NjhjOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmZDBiN2Q5N2QxY2JiNzU3YWIzM2E5NDc4NGIwZTNkNzBjMGJjNzYzMTVhNTA5MDU0MmFhNTA3OGYxOTljMzAifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L130-L179",
+          "version": "repo-lines-v1:sha256:4d8577346f4f88fa4c7cea8cf9c09bb7909b6517f087c41b401936b97abbda19:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwNDE5MjYyMDkxYjQxMDU0Zjk1M2ZjNTUyN2YyMGE3OWMyMWYyYmI1YmY1NTViNDk4OGU4NjFmN2FhYWIyOGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlMWY4M2Q4NWQwMjAzZTVjOGViMGZjZGYwODYxMjA2ZWQ3MTE2NTQzZjUwOGFlMTRjNDE5MGQxMDI2MjRkZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNjZmYWNmMmMyNWM4NDU1ZjNlMzY3MTA2MmQ1MjhhNWUwMThlMDAzNTAzZTU2MmMxZjZlMmJjZTI3NjhjOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmZDBiN2Q5N2QxY2JiNzU3YWIzM2E5NDc4NGIwZTNkNzBjMGJjNzYzMTVhNTA5MDU0MmFhNTA3OGYxOTljMzAifQ"
         }
       ]
     },
@@ -80,7 +80,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L120",
-          "version": "repo-lines-v1:sha256:4c8c6a026232c5c2c0d0fea246003bae56a5a3abc815648f98bf4200583ab965:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3MWIzMTY5NjhkOWZlZGMwN2FkMWQ0YjYzOGY1YzFkNmQ1ZDYwYWU5ZjliMzllYzYwOTk1NmM5OGY3MjM0M2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwZWRmNjQ1YWU5NGJmNjg1Y2IyNjAxZGFkNGNiNTMzODgzOTY4NDExZDhhYmI2NjNhYWE2ZDJlYzgzNzFmODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQyNzAyYWJjZjAwYjY1OGIzNWNlNzFmOTIyYjhmODAxZWQ3NTMzMjAyZWE4Y2I0OTlhZTdlMzllYTEzY2FlN2YifQ"
+          "version": "repo-lines-v1:sha256:64190db2ec96c18175c540d042a651baaa6eab6bf4a53b2469872de5133c1388:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3MWIzMTY5NjhkOWZlZGMwN2FkMWQ0YjYzOGY1YzFkNmQ1ZDYwYWU5ZjliMzllYzYwOTk1NmM5OGY3MjM0M2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwZWRmNjQ1YWU5NGJmNjg1Y2IyNjAxZGFkNGNiNTMzODgzOTY4NDExZDhhYmI2NjNhYWE2ZDJlYzgzNzFmODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQyNzAyYWJjZjAwYjY1OGIzNWNlNzFmOTIyYjhmODAxZWQ3NTMzMjAyZWE4Y2I0OTlhZTdlMzllYTEzY2FlN2YifQ"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs#L229-L236",
@@ -121,7 +121,7 @@
       "statement": "Tracker subsystem tests use Node 22+ and built-in node:test.",
       "evidence": [
         {
-          "resource": "repo://docs/development.md#L283-L287",
+          "resource": "repo://docs/development.md#L288-L292",
           "version": "repo-lines-v1:sha256:4e39131fc9ecc32460cb628413fede9338f337403a7dbd1ec9a2b53abbb173c2:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODkxMmU2ZDkzODdjY2YyYTJhZmY5NGM1NGIwZThkMzMyMmNhZjU2MmQzMTU2MTZjNTBlMWU3YzhmNjkxOTJkMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2Y4Mjc2OTQ5ODUzNjIzZmVjNGUwMWNkMTI0NjNkMzg5MzRkMzQ4ZmM0ZjgxZjEwYzk5NThhZDQ4MmQ0ODU5ZSJ9"
         }
       ]
@@ -399,8 +399,8 @@
           "version": "repo-lines-v1:sha256:69a85a3a62d156059eb15ecfbc67cb8daba80bc63202c6b923eaa9a7917dd239:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1MzU4NzQ5YjY2YTQwMTEyNDZjZGFhMmFmOTBhY2UyODgwMGFjNDQ2YzQ5ZWE4MWM0NjIzYjE2M2NmN2FjOGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFmYTEzZDlmOTQ4MjZmZDQ1ZmE4NDliNDU1ZDcyN2I3M2Q3OTg1YzUzZTc5MzU5MTlhMTEwNGM5ZDRmZjQyMzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjMzkyNWFkMWEyMGM1ODBkNDI2ZjM0YTIwN2I5ZDc3ZjNjM2FkNmNiYzMzMGQ2NTZlOWUwYTMxM2ZmYmJlYjAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L171-L192",
-          "version": "repo-lines-v1:sha256:78dd937510904679f976423ca142bd9d85dec7c84ee865fd0467b09cada3a288:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyZGFjM2U2MjE1ODdmYjIwMDk1NzNkYTM1NTk0NzBkM2FiODgwZTZlOTQ1NDlhMzZiMjJjNWUxYTY4ZTYwZmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkODg0NjllMzFkN2NjZDk0NmQyNWU5Y2Q5NDA4MGYyMDQ0NzNlY2I1N2E3YzRmYTAyMWVmMDVmMzBlYmZiNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc0YWNkNzE5ZGVlODViOWYwOTE4MTJhYmNjYzE2Nzg3NDA0ZGI1MGM0ZDAzYjg5ZjhhZmY0YzdhMWMyYjE3MmYifQ"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L171-L194",
+          "version": "repo-lines-v1:sha256:2e7cd2196b313ebcb56ed58715d9fa9192df668b93afe95ae7bf8dcd064a0836:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyZGFjM2U2MjE1ODdmYjIwMDk1NzNkYTM1NTk0NzBkM2FiODgwZTZlOTQ1NDlhMzZiMjJjNWUxYTY4ZTYwZmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkODg0NjllMzFkN2NjZDk0NmQyNWU5Y2Q5NDA4MGYyMDQ0NzNlY2I1N2E3YzRmYTAyMWVmMDVmMzBlYmZiNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc0YWNkNzE5ZGVlODViOWYwOTE4MTJhYmNjYzE2Nzg3NDA0ZGI1MGM0ZDAzYjg5ZjhhZmY0YzdhMWMyYjE3MmYifQ"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L39-L65",
@@ -447,7 +447,7 @@
       "statement": "The focused routing fixture uses fake model answers to test route selection and fallback on malformed answers, and separately checks that disabled routing returns no decision and that routing guards respect escalation policy.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs#L99-L140",
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs#L100-L141",
           "version": "repo-lines-v1:sha256:10e2769d32e5ed9e8992ebfc6b692a240f0d7c2838e66908aa4c3317568484f8:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3YTIwMjI5MDc4OGM0MjJlNDNmYTk2NTRmMGQyY2ExOGExNjYzYTI5YWJjYTIyOWU1Njg5M2ZkYjU4OGE4ZWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1ODNlZTM3MTQ2MjdjZTJkOTEwNjMyM2FhYjI0NDE3Nzc2NWY3ZGUwZjc4YWEwOGJhNjdiOGM0YjkzZmJiNjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwMDIwOWM0N2E5OTRmMGYzYzU4OTI3MWQ4M2Q5NmQ1MjU2NmYyNjUyMWFmNzE0ZjJiNWMzYzk1NWZhOTRiM2YifQ"
         }
       ]
@@ -519,10 +519,102 @@
           "version": "repo-lines-v1:sha256:545622a316800a6cf3b2e7261aea4dbbaf7318c8b5a407b74ae00f89866dd768:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRjZmZmMzc2MjZiNWE3OGY0ODVhMjVhZTY5ZTk1MWE0OTdiMzliNzY3NzlkOTg3ZGM5NTUwYWUyZTA0N2NhNzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4ZjRjMWFhODUyN2MwYTgyNGU1M2Q0MDlhNjI2YjUxMjE4NjJmOWFmNDM4ZmEzMjczY2YwMWVjZTIzYzI0ZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
+    },
+    {
+      "id": "claim_ce3e1c303727439486cb3112a329272b",
+      "statement": "The rules-2 fixture helper defaults test_lifecycle to false; callers testing opt-in behavior override it in params.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs#L171-L191",
+          "version": "repo-lines-v1:sha256:fc3a5f6e729a1b4bd3e7208cbb7237478d1da17d368fa7d5cd050a08c4eb01bc:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYTJjYjI1YTEyMmI0NDIyMWE2MjM0ZWM2NjBhN2I1ZmI3ZjliZGU3YjNiOWUyYjNjNTU5YTBkOTZmYWM3MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkODg0NjllMzFkN2NjZDk0NmQyNWU5Y2Q5NDA4MGYyMDQ0NzNlY2I1N2E3YzRmYTAyMWVmMDVmMzBlYmZiNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMxMWZjNzJjOWY5ZTFjMjE2ZDBhMGE1OTAzNDgzZGFkMWRlNjkxZmVkYWMyY2Q3ZjBhMjA5MWViOGZlMTk2OTkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0ff30466516a45f39eb86a4b486471a3",
+      "statement": "The enabled lifecycle build fixture closes complete without committing the temporary reviewer test and runs it only at the merge that lands the fix; omitted and false use old behavior, and a resumed build lacking a stored switch retains old behavior even if resume requests true.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/lifecycle-build.test.mjs#L125-L154",
+          "version": "repo-lines-v1:sha256:466d255749ee2d9e6ef4d08798cfbb174d9dcec333047444116b8c96a6e32544:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3MGY2ODljNjMwNjUxZjc1YTk0YTY5N2JmNzllZjA0ZWE1ZWVmYTQ2NzhjYTNlNjU4YzY0OTIzY2FhNzdhZjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI3NTdmMGNmYTEwMDhlZTBkY2RjMDJjODQxNTQzMWEyOTkzYmEyZTdiMjRhZGQxYWMzM2M3MGFmYjk1MjQ5MDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_491a125ed5094251bcf9c40035473770",
+      "statement": "Temporary reviewer tests are isolated from executor commits without losing unrelated changes; the reviewed commit determines retention, and a retained test that fails at delivery is routed to repair rather than deferred to a later merge.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/temporary-tests.test.mjs#L594-L739",
+          "version": "repo-lines-v1:sha256:778c183cfc51be70a23b573687158f8dcfa87c67b447b5d23a9b9e0561f5018e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQ2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjZWE0Yjg0NTZkZGRiMjU4NTg5NGY3OWRmZmU5OTQ5ODFhNDNjOGYzNWRhYzUyY2Y2NTZkY2ZiMGRmMGI0OTQ5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyZDAzY2RlYjJhOTRiNWQ1M2Q0MWZkNmY1NDQwMzg3YmI2MDcyMzI2ZTBjMjM5Y2UyYTRhOTlkMDMzZDdjMGRmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ZWE0ZDQzN2I2MmUzMDI2MTA3NzBmMjBjN2Q0ZTdjNGNmMDk0MzhiZjhmZGFmYzAyMzIwNjk5OGU3YmIwYzRhIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_b967faa7c46745a8b9967beaa0008e79",
+      "statement": "Lifecycle fixtures cover recording run stages, durations and files, test and code change counts, and reporting repeated work; recorded telemetry does not change the next action, completion blockers, or gate scope.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/lifecycle-records.test.mjs#L252-L309",
+          "version": "repo-lines-v1:sha256:b376883462358f8a8fa0f2af852cefc7bc6ba7f6d7b8c5ce31435ee2142c7281:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhMmMzODhkZjU0ZTM1YmFhNmJjNjM5MTJmOWY2ZDc2Y2M3OGQ4N2NkNDMzMjY0ODMyMTI3NjIyOWZjM2JkYTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5MzRjNmZhNDU3NGEwNjQ2OTVkMTUxNWRiOTM0MzFlZTZhZWE2MWEzNjAwN2QzYmU1M2I2MjE1ZDY0NmIwMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiNTgwZTk2NGY4M2E0NzNmNDNkNDQzODQ2Mjk0OWQ2OGI1NjAwZmRhNzg3ZjE2Mzc0NWQwMGRlODljYmYzNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRiMDA0MTJiOWZhYzI1ZDU5OTdhZGQ2NzAzYjNkYmVlMzA1NDhmMzA3ZTQ0MmFlN2NiOTY4MmQzMTdiZWYzZTcifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/lifecycle-records.test.mjs#L623-L680",
+          "version": "repo-lines-v1:sha256:121968d828a98220c0449243a49f36d1e0c2964ccc4d4f2fd353d725dd381ac8:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzYTcwMWViMDYzYWI3NTkyOWI4NGZhZDQ1YmI1MTM0ZWQ2NWYwNjY4NGNlZDczYWY3MDAyYTE4NmJhMDI3YmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliNDUzYjE1YjEyZDc4YjBiYjE2YjA2NjA2NmM5OWRmYmMwNzA5Y2UyMTUxNzUyZTFlNzZlYWQ3MDNlYTM5MTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3NzlkMTE4ZDZlM2NiZjQ1MDUzOTc0OGRlZTdhNDMwN2FjYmU2NDQ2Y2JhMjk3ZjI3NjBmYTVkMGJiYTFiYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3OWQ4YmNlMWFhN2NhNjZmMWIzOWEzMmFkOTQ3MjFmOTE3MjkwMWM1ZWRlMjk2ODc4OWI1Y2VmY2JjNjliYmQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/lifecycle-records.test.mjs#L757-L795",
+          "version": "repo-lines-v1:sha256:76adf816c12e33b0b5057198677da3f405dee90f0d707027a2ccd2784eacddac:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlNmFkMjZlMjFkZTJkMmI3YjVmM2IyZTNjNmE1YzU5NTk3YTk0Njc1ZmMzMTA4MjVlN2MxOWIxMTJiMGM3ZTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5ZDlhM2IxZjI0ZTExZTc3YjFiODJjODMyOGViMjhmOTJjNjk2NmI4YjZjYzQ0MmY1Y2ExZmRhOGQwNWEzNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjYjY5OGI5MTU1MzYwYzAxNmJhMTU0YWQ5ZmY1NTllNjYyNTJkY2FiZDNhNmZhODhhZGFlN2I3NmExMTJiYjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI1MmM3OGZiNTYwNzU3ZWIzNDlhMmNhMWM1MDk5OWE2YWM0NDZiNDI2ZGI3OGQ4YzFlNWNhN2NiNzNiY2Y5NWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2bc96b9954ec42fea09a5b90ca77c552",
+      "statement": "Naming an existing test to answer a mutation requires an unchanged test to pass, fail by assertion with the change, and pass again without it. Skips, runtime errors, and changed test files do not satisfy this check and leave the change open.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/named-test-catches-change.test.mjs#L201-L249",
+          "version": "repo-lines-v1:sha256:3bd5fa49ae2745b6f41ef01d82c9f09f67c18241850e62a55c43f641ee1def18:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhYzgxNTJkM2QxMzFhM2ZjYWE1NjU3ZDZhMzgyMTNkNTI1MzcxNmE0OWI5YTA1NzUzY2ZiMmY4NjI2ODcwNzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJmODZhNGI4ODVhZmI2ZDQxZjZhZjliY2RhZDNkY2U4NTZlYjQyYTI0ZTdlYWU2NGVjM2U4ZWNhNWJjM2QxOWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNmOWYxMTkxMTM2Nzg3NzQzMWQxNjNiMWM2MTdjZjJjM2VjODQ1NTRhZWRkZmM1Yzk1YmIxZjFhNjQ0OGFjOGMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/named-test-catches-change.test.mjs#L277-L320",
+          "version": "repo-lines-v1:sha256:ba84071918e1fcde682cacabae3872a2a4a374d5683ea67c300b1f905a16149d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmYzZhOTRjZmM1MjE0ZjljYzMxNzliNjcyZGM2MTFkYjMzN2M0N2IzYWY4NTg4NTYxZjZlZWRlOWFiMjQwZjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiYTU3N2M0MTFkODg2MTkyMWI5Y2RhYWQ1NjU1OTBjMGZlOTY1NTk1NDkyOTQ5MDdkZTQ0YzJjZGM1ZDc4YjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQyYjc2NjZlOTE0YTYzMzNkNGRmYjZiOTc1Yjg2MWY2ZTZjNjc5YWY4ZWY5OWI2YzJjZjM3NTgxMjNjODc2NjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM2MjdhMWE4NDU2NTUzMTc3ODg1MjIyOTIyZjYzN2I0YmZlYWZjOWNhY2U3YzA0ZTQyZTVkZjk5YTU1ZGQzMGUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_6f4c4de7a4064aafbaa0fafa8a146450",
+      "statement": "Routing fixture coverage distinguishes disabled routing, live-mode decisions driven by a fake answer, and fallback on malformed answers; it does not test a live provider.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs#L100-L134",
+          "version": "repo-lines-v1:sha256:df5279c8d052198067fcb48158a1fa109c335fc6676d47725dc29052ba27fc01:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3YTIwMjI5MDc4OGM0MjJlNDNmYTk2NTRmMGQyY2ExOGExNjYzYTI5YWJjYTIyOWU1Njg5M2ZkYjU4OGE4ZWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhM2U0NmY5NDI3NmI2ZjZmNGVkMWYwMmFmNzhiZWY2YTJlZTFjNDM5ZGQ1NTg0Yjk3Mzk0ODMxMzIxNGQyYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1ODNlZTM3MTQ2MjdjZTJkOTEwNjMyM2FhYjI0NDE3Nzc2NWY3ZGUwZjc4YWEwOGJhNjdiOGM0YjkzZmJiNjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyMmQ2MTE1NTRhNDdkYzM2NTM3ZjYwZTNlODNhM2ViMDVjOWQ5MTdhNzBiMGI1ZTMzZmMzYTEzZjVmNDg4ZDUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3eab83b4176c40bf931fb7df7f3ee415",
+      "statement": "The archived harness-realign plan's P-25 walkthrough specified approval and preflight before creation, two deployment receipts for completion, and a proof table naming the receipts and revisions; P-24 included skill version floors and live-test integrity.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/harness-realign.plan.md#L318-L328",
+          "version": "repo-lines-v1:sha256:dc528271de63f744c7376b2b176ac803f6903f0d81c2da43251f2af34fe1232d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlZGZlYmNiOGRmMWZlYzM1MDkxZjUxMWIyYzkwZjNiMjgxN2I0MWUxZjNjZWZiNzQ3ZTcxMTA0NDc1Y2FmYTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2ZWZjMzY1MjBjNjRjMTQ3YmI1N2E2MjY2NDM0YjM4NmVjYTA3N2M3MmJlZTg2OTNiNmJhMDRmNzQ4MWNlNWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI3MDM3YmNhNjk1MjA4ZmU3OTM5OGUzMTdiY2MyODZmYjcxNDNhYjY5NGI3NzYwMGIzMjYxM2U3MDdmODkxOWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYwMTgwN2NmOTZkNzJhYzcyYzJjNWM1MGRjOGJiMTk1OGQwMmVlZjFlMDYxYjQzODIyZTVlMTIyMTViODY3OGIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_11af855c5434402b8d45c8e40fc8e2c2",
+      "statement": "The archived harness-realign plan called for the PR-stage script to read the expected tracker version from source instead of pinning it in the script.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/harness-realign.plan.md#L176-L183",
+          "version": "repo-lines-v1:sha256:eadef60e12057bb0f0a12e9a589237d04c4b278d0499c9bfde434338e044da2c:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDQ0NmVhODU1OTMyNmJjNWRmOWJlOTJhNzA4MWU5Yzc0NWVlNzQxZDlhZGU0NzkzMTYxMjkzMGQ0MjVmZmI4YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjA0M2U0MWUxNWRjYTUxNDg0YTM2MDM4Nzk1ZTFiZTRhNDIyZjc2ZWRmMGE5M2M1ZjI4ODQ5ZmMzYTc3YzE4MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2M1YmQwNGZmZjYzMTIxNTE3MWIxYTg4OTQ0NzY3NWIyNTJiZjQ0MWJmODUxN2RjYzYyYWMyNTc5ZDczNTQ2YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjUwOWVhOGVlZmVlZTVmZmE5OWM3Mjk2Mzc0YzE3ZGFiNzQ5NzFiMDM3MGQ3ZWFjM2FlOGY0YzdlNmEyYzk2YSJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-30T08:11:53.572Z"
+    "at": "2026-12-31T08:12:22.196Z"
   }
 }

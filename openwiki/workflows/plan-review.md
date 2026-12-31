@@ -1,11 +1,8 @@
 ---
 type: workflow
-title: Plan Review and Build Contract
+title: Plan Format and Review
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
-verified:
-  - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -49,10 +46,13 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+verified:
+  - by: openwiki/0.11.0
+    at: 2026-12-31T08:12:22.196Z
 ---
 
-# Plan Review and Build Contract
+# Plan Format and Review
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -76,11 +76,15 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 [Research bases](../../docs/plan-format.md#research-bases) record where the source research was done, separately from the preview's citation check. Before reading source, resolve the intended integration ref for each repo; use its fetched commit for reads and line citations. Record full SHAs in `## Research bases` as `Repo | Ref | Commit`, using `repo` for a single repo or the workspace aliases. Preflight reports changed paths on drift, except when the changed paths include the plan and are otherwise limited to its matching spec and known-issues file. For workspace plans, see [multi-repo builds](multi-repo-builds.md).
 
-**Lane text is not routing or tamper state.** [`parsePlan`'s step parser](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L578-L627) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1673-L1716) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1725-L1764) fails an iteration that edits a protected path or modifies or deletes a check's program script unless the path has an applicable approved edit or `names_text` names the path or basename. The naming exception does not apply to strictly protected paths. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
+**Lane text is not routing or tamper state.** [`parsePlan`'s step parser](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L578-L627) derives task `files` and `names_text` from the full step body before clipping `step_text` for lanes and attesters. `files` comes from recognized backticked path mentions outside `Builds on:`, not just from `Files:`; the citation resolver, by contrast, uses only a dependency's explicit `Files:` declarations. `names_text` removes `Builds on:` and its continuation bullets. [`route_wave`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1683-L1722) uses the stored paths; [tamper protection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1728-L1770) fails an iteration that edits a protected path or modifies or deletes a check's program script unless the path has an applicable approved edit or `names_text` names the path or basename. The naming exception does not apply to strictly protected paths. A read citation alone does not declare an edit, grant that exemption, or serialize two readers, even when the citation is at or beyond the clip boundary. Older stored tasks without the derived fields fall back to `step_text`.
 
 **Declare product code that runs tests.** If a check runs tests through a program that is itself the product, name that program under `Product files:` in a step for its repo. Use backticked repo-relative paths; continuation lines containing only backticked paths also count. An exact file entry overrides even a test glob; a directory entry only covers non-test files. This is a classification, not a replacement for `Files:`. Without it, the tracker can classify a script as a helper when a recorded check ran tests through it. Under `always_back` and `auto_policy`, rule 5 can accept a deviation and file a known issue only when the reviewer's `DEFECT-FILES:` list identifies only test or helper code, the task would otherwise close, and measured evidence does not oppose closing. The tracker reads the hash-bound plan and uses declarations from the lane's own repo. See the [step format](../../docs/plan-format.md#steps) and [hold policy implementation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12888-L12955).
 
 ## Checks, pins, and proof
+
+**Extending existing tests.** Use `[extends]` beside or instead of `[new]` when the delivering step adds cases to a test file already in the base. Name that file relative to the command's working directory; a folder, glob, or package script cannot stand in for it. Preview rejects an `[extends]` check that names no existing test file. Passing on base is expected and does not produce `passed_on_base`. The lane must add a test case (including a table row) or add or change an assertion in its own diff of the named file; a comment, formatting change, or skipped case does not count. Wrong-answer twins still test whether the check detects the wrong behavior. See the [AC trace format](../../docs/plan-format.md#ac-trace-table).
+
+An optional `## Verification profile` maps evidence requirements for a feature, bug fix, refactor, performance change, or visual parity to existing ACs. A mixed plan can declare a step-level profile that maps only to ACs delivered by that step. Specify the inputs, revisions, and deciding observation in the AC's verification procedure. This does not replace acceptance checks or receipts. See [verification maps](verification-maps.md).
 
 - **`## AC trace table`** uses `| AC | Delivering step | Verified by |`. Map every spec `AC-n` to its delivering step(s) and an observable check. The skill checks completeness against the spec; the plan-only preview checks the rows supplied and cannot tell whether a spec AC was omitted. The parser selects the first eligible backticked command whose program resolves on the login `PATH`; a row with no runnable check is a problem. One delivering step with a check in its own repo gets a local check on each iteration and a rerun at merge once it has landed. A multi-step check waits at merge until its delivering work lands; a check running in a different repo from its sole step is also merge-only. Tag intent (`[behavioral_test]`, `[regression_check]`, `[static_assertion]`) and whether it covers `[new]` or `[existing]` behavior. A regression check can legitimately pass on base. For new behavior, choose a selector that would fail without it, not a bare suite, an existence test, or `true`. For a `[new]` behavioral or regression check, list the named test files in `Files:` for the step that creates them. The preview can warn about missing or misrouted files; the build does not credit exit zero if the runner silently skipped a missing named test.
 - **Witness polarity (optional).** In `Verified by`, add standalone `[required-behavior]`, `[forbidden-behavior]`, or `[state-preservation]` tags alongside the check tags, outside code spans and Markdown links. For example, an export check can show that valid records are exported, malformed records are rejected, and rejection leaves stored records unchanged. `parsePlan` stores `witness_polarity` on `acs[].check` and carries it into the corresponding local or merge check. One unique tag is a string; multiple unique tags form an array in first-appearance order. Untagged checks omit the field entirely. A declared repo alias with the same name takes precedence over a polarity tag.
@@ -110,7 +114,7 @@ Write one bullet per oracle, starting with a plain `AC-n:` after `-`, `*`, or `+
 
 ### Legacy model-checker pins are not accepted in new builds
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5466-L5510) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5503-L5551) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -120,7 +124,7 @@ Use the preview's `planning_profile` to scope the review. Cross-repo work, prote
 
 [`/spec-ralplan` run setup](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#2-run-setup) confirms the paid review configuration with the operator before `create_run`. In default `adversary` mode the verify lane sees the ledger and checks the AC trace, check strength, and past fixes; the discover lane is blind to earlier findings. `combo` adds attack coverage. Both normally use diff-scoped confirmation and a cap of three cycles; cycle one reviews the full plan unless verified continuation supplies a prior target. `advisory` stays full-scope, defaults to two cycles and is attack-only with no merits gate, though missing reconciliation or runtime evidence can still produce `HELD`. `--cycles` sets the cap for normal runs; operator-selected `light` uses one verifier, one full-scope cycle, and no blind confirmation. See [model lanes](../integrations/model-lanes.md) for dispatch and failover.
 
-New plan reviews, including light reviews, [require tracker 1.29.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+New plan reviews, including light reviews, [require tracker 1.51.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, check `list_runs` and pass `min_server_version: "1.51.0"` as a second guard. `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
 
 ### Choose the evidence path
 
@@ -142,7 +146,12 @@ Copy the tracker-returned skeleton file from `review-run/<run_id>/c<N>/skeletons
 flowchart TD
     Draft["Draft from the approved spec"] --> Preview{"Preview and contract checks clear"}
     Preview -->|No| Draft
-    Preview -->|Yes| Assign["Assign approved lanes to the current revision"]
+    Preview -->|Yes| Setup["Confirm paid review and check tracker capabilities"]
+    Setup --> Create{"Runtime contract kept"}
+    Create -->|Yes| Runtime["Use deployment evidence or bind future pins"]
+    Create -->|No code| Text["Use plan text without deployment"]
+    Runtime --> Assign["Assign lanes to the current revision"]
+    Text --> Assign
     Assign --> Review["Record structured lane returns"]
     Review --> Ledger["Reconcile reports into distinct defects"]
     Ledger --> View["Derive one defect per report group"]

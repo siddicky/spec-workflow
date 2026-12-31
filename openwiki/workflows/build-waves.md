@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Build Waves and Gates
+title: Build Waves
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -33,6 +33,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-69f1926ef5628a81ab93e133
     resource: repo://plugins/spec-workflow/review-tracker/server/runtime-proof-batch.mjs
+  - id: openwiki-source-d204977dd60d1b5c29cfce1d
+    resource: repo://plugins/spec-workflow/review-tracker/test/lifecycle-build.test.mjs
   - id: openwiki-source-25ebbe1390460f9b35535671
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-hold-test-code.test.mjs
   - id: openwiki-source-388c3eedaf6b592d0e041bf9
@@ -43,7 +45,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -112,7 +114,11 @@ sequenceDiagram
         end
         Note over T,L: Handover moves reproductions and notes, not new execution credit
         O->>T: Assign wave merge
-        Note over T,M: Snapshot required reproductions as strict checks
+        alt Default reproduction lifecycle
+            Note over T,M: Snapshot strict checks for this and later merges
+        else Opt-in stored tests
+            Note over T,M: Run tests due at this landing merge after other checks
+        end
         O->>M: Merge eligible branches and run checks
         M-->>O: Merged revision and check results
         O->>T: Record merge and collect applicable proof
@@ -158,7 +164,7 @@ sequenceDiagram
 
 ## Before opening a build
 
-Start from a plan marked `APPROVED by user`, with no tracked checkout changes. Pass the operator's login `PATH` as `path_env` so command resolution and the workers use the same environment. The skill checks `list_runs.server_version` and passes `min_server_version: "1.29.0"` for new builds. The approved plan is hash-locked; a changed plan is not a way to change an open run. See [Plan Review](plan-review.md) for plan approval and [Spec Lifecycle](spec-lifecycle.md) for the build checkpoint.
+Start from a plan marked `APPROVED by user`, with no tracked checkout changes. Pass the operator's login `PATH` as `path_env` so command resolution and the workers use the same environment. The skill checks `list_runs.server_version` and passes `min_server_version: "1.51.0"` for new builds. The approved plan is hash-locked; a changed plan is not a way to change an open run. See [Plan Review](plan-review.md) for plan approval and [Spec Lifecycle](spec-lifecycle.md) for the build checkpoint.
 
 1. **Approve each repo's recipe outside the build.** For a hand-written `<repo>/.spec-ralph/environment.json`, the operator runs the exact command the tracker prints. [approve-environment.mjs](../../plugins/spec-workflow/review-tracker/bin/approve-environment.mjs) prints what will run, requires terminal input and the first eight SHA-256 characters, and records approval for the full hash. This is an operator checkpoint, not authentication of the typist or a trial of the environment. Alternatively, [/spec-environment](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) shows the recipe to the operator before writing it and uses `check-environment.mjs --trial --expect <sha8> --approve` to approve the exact recipe hash after a full trial pass. Neither path grants a build preflight pass. The build neither edits nor approves recipes. See [Approved Environments](../architecture/approved-environments.md) for the recipe and approval model. Each checkout's `HEAD` must be at the tip of its recipe's `base_branch`. Setup commands, ignored secret files, tool probes, and the inline Compose model come from the recipe; `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` are not overrides. A changed recipe needs fresh approval. To use the new hash, start a fresh build rather than resuming one pinned to the old hash.
 2. **Define the local proof at creation.** [`newRulesProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5517) enforces the recipe and reason rules; [`runtimeProblems` and `requiredClaims`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5737-L5786) define and validate the coverage set. Supply `runtime.checks`, `runtime.manual_checks`, or an operator-provided `unprovable` reason for **every** acceptance criterion (AC), pin, approved Verification command, and plan step with no local check of its own (use its task ID). That includes a step with no AC and one covered only by a shared AC delivered by several steps. Rules 2 enforces coverage even without the coverage flag. The tracker rejects an automatic check paired with a structured manual procedure for the same claim. It also accepts legacy nonempty text procedures, which are exempt from that overlap validation. A Verification item marked `[manual:name]` must have a manual procedure and cannot have an automatic check or use `unprovable` in place of the procedure. For other eligible claims, an `unprovable` reason excludes both check types and removes the receipt obligation; pass the operator's words unchanged and never invent a reason to unblock a run.
@@ -247,7 +253,15 @@ Those same monotonic container builds can close some `PARTIAL` verdicts as `acce
 
 New rules-2 single-repo builds validate the stored test in the approved service on the reviewed head at `record_lane_attest`. Only a confirmed failure becomes an executor check; fix and merge replay the stored bytes and bind receipts to the environment, revision and attempt. Existing runs without container reproduction validation, legacy-rules runs, and workspace builds use the host lane runner before the next executor: only a demonstrated test failure is kept, not a timeout, infrastructure error, pass, or non-run. Edits and deletions of kept tests reach the next attester. These commands run without individual operator approval; disable handoff with `repro_handoff: false` if that trust is not appropriate.
 
-The [tracker's `closeTask` handover](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4839-L4862) preserves reproduction records when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran: the successor keeps the existing record and its provenance (`moved_from`), with a new ID if necessary to avoid a collision. The same handoff moves filed reproduction notes. An operator can separately use `disposition_repro` to retire an active reproduction or supersede it with a distinct reproduction verified on the original reviewed source and in the same repository; the tracker checks the successor's stored bytes against its digest. [`reproMergeRows`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7855) selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
+The [tracker's `closeTask` handover](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L4839-L4862) preserves reproduction records when a task is replaced: `landed_by` and `superseded_by` move reproductions to the receiving task, while `on_base` and `waived` leave them on the closed task and report that they were not handed over. Moving a reproduction is not evidence that it ran: the successor keeps the existing record and its provenance (`moved_from`), with a new ID if necessary to avoid a collision. The same handoff moves filed reproduction notes. An operator can separately use `disposition_repro` to retire an active reproduction or supersede it with a distinct reproduction verified on the original reviewed source and in the same repository; the tracker checks the successor's stored bytes against its digest. With the default lifecycle, [`reproMergeRows`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L7943-L7973) selects verified reproductions on done tasks that passed in a lane being merged, already merged, or marked `superseded`. They become strict checks at this merge and subsequent merges. If the command overlaps with existing merge-check rows, **every** matching row keeps its identity but becomes strict and names the reproduction. `assign_wave_merge` snapshots the expected reproductions. At recording, a newly assigned lane's standalone reproduction row can be dropped if the branch is explicitly reported as conflicted or failed to merge and no other associated reproduction is required. Simply omitting the branch from the landing list does not waive the check. Missing required rows fail verification, as do missing merge-attempt receipts for container-validated reproductions. If an older assignment has no `repro_rows` snapshot, reassign and rerun the merge before recording it.
+
+### Opt-in stored tests: `test_lifecycle`
+
+The preceding every-merge regression rules describe the default (`test_lifecycle: false`). Spec Ralph passes `true` only for `--test-lifecycle on`. The setting is fixed at creation; resuming keeps the saved value, and older builds without it behave as off.
+
+With the switch on, the harness stores reviewer tests in the run folder, inserts each test temporarily to run it alone, and removes it afterward. The test must demonstrate failure on the reviewed commit, even if a later lane starts elsewhere. For a pass, each originally failing case must pass by name; when the report has no names, it must show exactly one test and that test must pass. Exit zero alone is insufficient. The test runs on each try and after the other checks at the merge that lands the fix, including retries of that merge. A later wave does not rerun a settled test. A landing failure opens a repair task carrying the stored test, not an ordinary local check. Merge assignment refuses a lane with a commit containing the stored test. See the [two-wave lifecycle test](../../plugins/spec-workflow/review-tracker/test/lifecycle-build.test.mjs#L115-L153).
+
+**Reliability warning:** the [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) documents KI-32 and KI-36: the opt-in path can record a stored-test pass even when it did not pass on committed code. Leave it off for builds whose result must be relied on.
 
 **Host rows and container receipts are separate.** A standalone container-only merge row is emitted but not run on the host; the approved-service merge receipt decides it. A shared command can still have host rows for its other obligations, but a green host result does not replace container credit. Validation, fix, and merge produce separate receipts; the tracker rejects missing or altered receipt bytes and receipts bound to another revision or attempt. These reproduction receipts do not replace the ordinary claim receipts used at final close.
 

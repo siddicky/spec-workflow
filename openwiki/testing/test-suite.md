@@ -1,12 +1,14 @@
 ---
 type: testing guide
-title: Test Suite and Regression Coverage
+title: Test Suite and Release Checks
 description: Choose focused regressions, end-to-end fixtures, and release checks for tracker proof and orchestration changes. Distinguish offline coverage from live validation and build runtime evidence.
 tags: [testing, review-tracker, runtime-evidence, orca]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
+  - id: openwiki-source-a3e38a5703bef1df7ae5be37
+    resource: repo://.claude/specs/harness-realign.plan.md
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
   - id: openwiki-source-385e8348f9dc91e4d21d43b4
@@ -29,6 +31,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs
   - id: openwiki-source-991416edd6ae75db0a75d0ea
     resource: repo://plugins/spec-workflow/review-tracker/test/helpers/realign.mjs
+  - id: openwiki-source-d204977dd60d1b5c29cfce1d
+    resource: repo://plugins/spec-workflow/review-tracker/test/lifecycle-build.test.mjs
+  - id: openwiki-source-c07489deab72229ed35a86c0
+    resource: repo://plugins/spec-workflow/review-tracker/test/lifecycle-records.test.mjs
+  - id: openwiki-source-2e1446f1b24cda19f9865760
+    resource: repo://plugins/spec-workflow/review-tracker/test/named-test-catches-change.test.mjs
   - id: openwiki-source-177c77337ec5cad8401519d5
     resource: repo://plugins/spec-workflow/review-tracker/test/oracle-headings.test.mjs
   - id: openwiki-source-d3e3c6970b33166a97699cad
@@ -51,12 +59,14 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
   - id: openwiki-source-c31adb2927d246b40e3f66c9
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
+  - id: openwiki-source-13c816411ae9138056ffd936
+    resource: repo://plugins/spec-workflow/review-tracker/test/temporary-tests.test.mjs
   - id: openwiki-source-df24feaf96b347ca60b29b5a
     resource: repo://plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
-# Test Suite and Regression Coverage
+# Test Suite and Release Checks
 
 Start with the invariant that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -92,6 +102,16 @@ For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spe
 [Schema and protocol](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles schemas and spawns the server directly for `initialize`, tool discovery, and `list_runs`. Its release assertion compares the Claude manifest and marketplace versions; the stdio test checks that `server_version` is nonempty, not that it equals source `SERVER_VERSION`. Do not count this as a PR-stage version-equality check or an installed-plugin check.
 
 The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs) checks version agreement across plugin manifests, marketplace metadata, the direct `list_runs` result, and release notes. The release check also compares the server package manifest and both lockfile version fields with the direct `list_runs` result. The same suite checks plan-line verdict wording in the skill, tracker README, and `attest` tool description; those targeted assertions do not replace the old `skill-text.test.mjs` mutation coverage.
+
+The [archived harness-realign plan](../../.claude/specs/harness-realign.plan.md#L318-L328) describes P-25 as a two-criterion walkthrough: approval and preflight precede creation, both deployment receipts are required for `complete`, and the proof table names each receipt and revision. P-24 was a broader release checklist, including skill version floors and live-test integrity, not just metadata alignment. The same plan [records the PR-stage version change](../../.claude/specs/harness-realign.plan.md#L176-L183): `test-pr-stage.sh` was to read `SERVER_VERSION` from source instead of hard-coding the expected version. That script is also absent; the current nonempty stdio assertion is not equivalent.
+
+## Test lifecycle coverage
+
+- **Switch and compatibility:** Start with [lifecycle build](../../plugins/spec-workflow/review-tracker/test/lifecycle-build.test.mjs#L125-L154) when changing creation, resume, or close. With `test_lifecycle: true`, the build closes complete, the reviewer's test never appears in branch history, and only the merge that lands the fix runs it. Omitted and explicit `false` use the old behavior; an older build with no stored switch stays on the old behavior even when resumed with `true`. When building a fixture with `createNewRulesBuild`, opt in through `params`; the helper passes `false` by default.
+- **Temporary reviewer tests:** Use [temporary tests](../../plugins/spec-workflow/review-tracker/test/temporary-tests.test.mjs#L594-L739) for isolation and merge handling. Executor commits keep their other changes but not the reviewer's test. The reviewed commit, not the lane's starting state, determines whether a test is kept. A stored test runs when its fix lands; a failure goes to a repair task and does not silently slip to a later merge.
+- **Stored records:** Use [lifecycle records](../../plugins/spec-workflow/review-tracker/test/lifecycle-records.test.mjs) for run stage, duration, files, and test/code change counts, and for the report's breakdown of repeated work. These records are observational: adding them does not change the next step, completion blockers, or gate scope.
+- **Named existing tests:** Use [named-test catches change](../../plugins/spec-workflow/review-tracker/test/named-test-catches-change.test.mjs#L201-L320) when a lane cites an existing test to answer a mutation. The unchanged named test must pass, fail by assertion with the change, and pass again after removal. A skip, runtime error, or changed test file is not equivalent evidence; an unsuccessful answer leaves the change open.
+- **Routing:** [Routing and models](../../plugins/spec-workflow/review-tracker/test/routing-and-models.test.mjs#L100-L142) checks that routing returns no decision when off, uses a fake response to exercise live-mode decision logic, and falls back on malformed responses. It checks policy guards separately; it does not validate a live provider.
 
 ## Follow the regression invariant
 

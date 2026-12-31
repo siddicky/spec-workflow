@@ -5,7 +5,7 @@ description: Map plan claims to automated checks, manual receipts, or operator-a
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -49,7 +49,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -186,7 +186,7 @@ Provide coverage for every acceptance criterion, pin, approved `## Verification`
 | Proof path | What to supply |
 |---|---|
 | Automatic | Put the assertion in `runtime.checks` to run it in the approved deployment. |
-| Manual | Put the receipt procedure in `runtime.manual_checks`. A Verification bullet marked `[manual:name]` requires the corresponding manual procedure, not an automatic check or a waiver. Ordinary claims may have both an automatic check and a manual procedure. |
+| Manual | Put the receipt procedure in `runtime.manual_checks`. A Verification bullet marked `[manual:name]` requires the corresponding manual procedure, not an automatic check or a waiver. An ordinary claim can pair an automatic check with a text-only manual procedure, but not with a structured manual procedure. Structured procedures use `phase: "each_merge"` or `phase: "final"`; the final form requires `artifact_path`. |
 | Not shown locally | At creation, put the operator's reason in `unprovable`. Do not also define an automatic check or manual procedure for that claim. It is not a pass or a receipt. For a Verification command, its host check must still pass for the obligation to be waived. Do not invent a reason or start an unattended build that needs one. |
 
 ### Qualify the checks at the base revision
@@ -215,10 +215,13 @@ flowchart TD
     F --> G
     G -->|Yes| H[Fix the reported blocker and rerun]
     G -->|No| I[Write a single use pass and create the build]
-    I --> J[Check host results and deployment receipts at merge]
-    J --> K[Check current merged proof before closure]
+    I --> J{Required host proof accepted}
+    J -->|No| M[Hold merge proof]
+    J -->|Yes| N[Run applicable automatic checks on merged deployment]
+    N --> P[Require due manual receipts on the same target]
+    P --> K[Recheck latest qualifying receipts at closure]
 ```
-The build path qualifies checks at the base and evaluates proof on the integration revision; neither operation writes map credit.
+The build path qualifies checks at the base, then evaluates host results and revision-bound receipts on the integration revision. Neither operation writes map credit.
 
 If a deferred check's script already exists but needs a service a later step adds, an automatic probe can still run and fail with a connection refusal. Use a manual procedure at creation, or an operator reason when local proof is impossible. For checks that need the changed paths, read the file named by `SPEC_RALPH_CHANGED_FILES` instead of invoking `git diff`: the container snapshot has no `.git`, and the list is empty at preflight. See the [Verification plan format](../../docs/plan-format.md#verification).
 
@@ -228,7 +231,7 @@ Leave `preflight_verification` unset for normal builds. Only at the operator's r
 
 ### Use receipts at merge and closure
 
-The tracker runs applicable automatic checks on lane and merged deployments. For ordinary runtime claims at merge, `record_wave_merge` runs the automatic checks after the required host checks pass (including Verification failures accepted by delta). When a manual check is due at merge, collect its receipt on the merged deployment before retrying `record_wave_merge`; for a lane receipt, target that lane explicitly. A manual procedure marked `phase: "final"` is skipped at lane and wave recording but requires a receipt on the final merged target. Keep the evidence IDs when reporting acceptance.
+The tracker runs applicable automatic checks on lane and merged deployments. For ordinary runtime claims at merge, `record_wave_merge` runs the automatic checks after the required host checks pass (including Verification failures accepted by delta). When a manual check is due at merge, collect its receipt on the merged deployment before retrying `record_wave_merge`; for a lane receipt, target that lane explicitly. For a Verification obligation active at creation, the container uses that claim’s own captured base record for delta. A deferred obligation uses an absolute verdict once activated. Ordinary mapped steps do not use either build obligation strategy. See [strategy selection](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3131-L3148). A manual procedure marked `phase: "final"` is skipped at lane and wave recording but requires a receipt on the final merged target. Keep the evidence IDs when reporting acceptance.
 
 If merge recording returns `pending: true`, the runtime proof job is still running; this is not a recorded merge or an evidence verdict. Set `async: true` to return without waiting, or use `wait_sec` to bound the wait (900 seconds by default). Poll `record_wave_merge` again with the same run ID; the tracker uses the existing job for that merge attempt rather than starting another deployment for each poll.
 
@@ -248,7 +251,7 @@ In the AC trace table, put witness-polarity tags in the `Verified by` cell outsi
 
 A plan's `## Verification` commands are evaluated separately from mapped service steps. A recognized lint, format, or type-check command can still be inferred as a `static_assertion` behind a variable-path shell wrapper: a successful static check does not need a test count. A wrapped test runner or an unrecognized tool behind a variable-path shell wrapper is treated as a behavioral test unless explicitly classified otherwise; exit zero alone does not prove tests ran. Behavioral proof requires a recognized report with a positive executed-test count; an unknown count is not proof. An explicit `[static_assertion]` tag on a Verification bullet carries through to the merge manifest, but does not turn a Node report with zero executed tests into valid evidence. See the [wrapper classification rules](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1041-L1068) and the [test suite](../testing/test-suite.md).
 
-Count executed tests, not selected tests or passing test files. Vitest's `Tests` summary counts passing and failing tests, not skips or todos; its separate `Test Files` row cannot prove a test ran. Node's report can likewise show a passing file when no test body matched. After file entries are subtracted, a recognized Node report with zero executed tests is a non-run even if a wrapper relays the report or the check is tagged static. The receipt evaluator also checks output independently of exit status: a reported non-run or test failure blocks an exit-zero deployment check. Deterministic unit proof additionally requires valid executed-test evidence before the expected stdout line can count. See [report counting](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1652-L1664) and [deployment receipt evaluation](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1792-L1823).
+Count executed tests, not selected tests or passing test files. Vitest's `Tests` summary counts passing and failing tests, not skips or todos; its separate `Test Files` row cannot prove a test ran. Node's report can likewise show a passing file when no test body matched. After file entries are subtracted, a recognized Node report with zero executed tests is a non-run even if a wrapper relays the report or the check is tagged static. The receipt evaluator also checks output independently of exit status: a reported non-run or test failure blocks an exit-zero deployment check. Deterministic unit proof additionally requires valid executed-test evidence before the expected stdout line can count. See [report counting](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1652-L1664) and [deployment receipt evaluation](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1830-L1859).
 
 For an ordinary successful check, `expected` is the exact line that must appear on stdout; `observation` describes what that line demonstrates. A blocked `run_claim_check` response can include a redacted `output_tail` for diagnosis. The stored receipt keeps the selected assertion, observation, outcome, and scrubbed facts, not that output tail. Finding checks (`F-NNN`) that only print when the defect holds can generate a warning: write the procedure to report both states so it can later be replayed on a fix. Acceptance and pin checks are pass-only. See [receipt recording](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1871-L1893).
 

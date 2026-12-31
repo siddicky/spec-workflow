@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-30T08:11:53.572Z
+    at: 2026-12-31T08:12:22.196Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -71,7 +71,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-30T08:11:53.572Z" }
+generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -116,9 +116,9 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.50.0"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), [marketplace](../.claude-plugin/marketplace.json), and all three host manifests identify the **plugin** as **0.51.0**. The marketplace description and [server package metadata](../plugins/spec-workflow/review-tracker/server/package.json) both say tracker **1.50.0**, but neither verifies the running server: `list_runs` reports the version and capabilities from the live [server entrypoint](../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5901).
+**Expect `server_version: "1.51.0"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), [marketplace](../.claude-plugin/marketplace.json), and all three host manifests identify the **plugin** as **0.52.0**. The marketplace description and [server package metadata](../plugins/spec-workflow/review-tracker/server/package.json) identify tracker **1.51.0**, but only `list_runs` reports the version and capabilities of the server actually running in your session.
 
-**Minimum compatible tracker: 1.29.0.** Plan review and builds (including light mode) and PR review stop if the live `server_version` is missing or below that floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
+**Minimum tracker for plan review and builds: 1.51.0**, including light and workspace runs. The separate PR review route requires **1.29.0**. Each route stops if the live `server_version` is missing or below its floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
 A missing required capability blocks the stage even if the version looks right. Check the names in the live response against your route:
 
@@ -174,6 +174,8 @@ In Codex, the same checkpoint uses structured input when available. Otherwise, t
 **Opt-in auto mode.** Use `--auto` for this invocation or enable auto in `/spec-settings`. Investigation and interview still require human input, including initial spec approval. After that approval, auto prints the brief and can take recommended actions at unblocked plan and build checkpoints. It can start recipe setup only when a missing or unapproved recipe is the sole blocker. It does not override a held gate, invent reasons for missing proof or a preflight bypass, or start the optional guard. The separate PR review route still requires Go.
 
 **Unattended is a separate choice.** It defaults to no, including in auto mode unless you explicitly pass `--unattended`. Opt in only if you want a dispatcher to continue without your session and paid headless sessions to make gate and replan decisions. The default headless decider needs Claude Code even when you start the build in Codex. The dispatcher stops for a pause, remote hold, wave cap, a close other than `complete`, or two sessions that leave the same decision pending. A plan hold means an attester found that a change departs from the plan step’s design. With the default `ask` policy, the dispatcher pauses for the operator; with `auto_policy`, the tracker answers by rule.
+
+**Keep the test lifecycle off for a first build.** `--test-lifecycle on` is opt-in and fixed when the run is created. It keeps reviewer-written tests outside commits, but the current skill warns that a stored test can be recorded as passed even when it did not pass on the committed code (KI-32, KI-36). See [Build Evidence](workflows/build-evidence.md) for how to interpret build checks.
 
 **Before stage 3.** Start from an approved plan with plan mode off. Every affected repo needs a clean tracked working tree, no leftover build worktrees from a closed run, and no claim held by another open build. Each repo also needs an approved `.spec-ralph/environment.json`, and its checked-out commit must match the tip of the recipe’s local `base_branch`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also invoke it directly with `/spec-environment <repo>` or `/spec-environment --workspace <root>`, with `[--plan <plan>]` and `[--revise]` as needed. Recipe setup requires plan mode off, a working `docker --context orbstack info`, no open build on the repo, and a recipe path that is not tracked by Git.
 
