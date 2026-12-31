@@ -62,7 +62,7 @@ ensures:
 
 - **Status line.** `> Status: DRAFT — unapproved` until you approve; `> Status: APPROVED by user on <YYYY-MM-DD>` after. `/spec-ralplan` refuses anything else.
 - **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor), followed by a fenced ```` ```contract ```` YAML block (`ac`, `requires` (`R<n>`), `ensures` (`E<n>`), `invariants` (`I<n>`), `assumes` (`A-<n>`), and optional `verify: {E1: review}`). Every `ensures` and `invariants` clause becomes a verification obligation tracked by the build.
-- **Stakes.** Five lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, what the user accepts shipping broken and fixing when production shows it, `Moves money or ownership: yes` or `no`, and `Owner of money, compliance and trust and safety:` a name or role (the operator unless they name another). Reviews rate every finding against it. A spec without the last two lines counts as `no`, unless its text names money or ownership; then the plan stage asks.
+- **Stakes.** Five lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, what the user accepts shipping broken and fixing when production shows it, `Moves money or ownership: yes` or `no`, and `Owner of money, compliance and trust and safety:` a name or role (the operator unless they name another). Reviews rate every finding against it. When the `Moves money or ownership:` line is missing and the text of the spec's `## Stakes` names money or ownership, the planner asks the operator.
 - **Project state.** Three lines directly after the Goal: whether the work is new or existing, what exists that the change must fit (modules, interfaces, data, conventions, with `path:lines`), and the limits the change must respect. The interview counts it as a weight-3 entity, and the spec is not offered for approval while the section is empty. `/spec-ralplan` checks every step against it, and the plan review reports a step that ignores a stated limit.
 - **Environment.** Variables per environment, grants and permissions, secrets that may be empty and what the code then does, and the migration numbers in use on the default branch and on other long-lived branches. Names of secrets only, never values. A spec that needs none of them has the line `None: <reason>`. The interview looks these up before it asks, and `/spec-ralplan` turns each row the build depends on into a step, a check or an open item.
 - **Promises over retries and order.** An AC for a promise that depends on retries or the order of events (a "Never acceptable" item) is written over all those cases, with an AC for what must remain possible. The build ships with the examples it can test; the rest is checked after the build by the [guard stage](#the-guard-stage-spec-guard).
@@ -110,6 +110,8 @@ None: no step depends on a service.
 
 ## Verification
 - `npm test`
+- Environment, `STORE_URL` and the read grant: check by running `export --json` once on staging.
+- Environment, empty `STORE_TOKEN`: step 1's test opens the store without sign-in.
 
 ## Protected paths
 - `test/fixtures/golden/**`
@@ -133,7 +135,7 @@ The build does not parse the section. Plan reviewers check it: a step that depen
 
 ### Stakes
 
-The spec's `## Stakes` section copied word for word, or `None stated: defaults apply` when the spec has none. The one addition is the `Moves money or ownership:` line, which `/spec-ralplan` asks the operator for when the spec lacks it and its Stakes text names money or ownership. The build does not parse the section; `contract-check.mjs` reads that line. It is there because gate reviewers see the plan, not the spec, and rate each finding's realism against it: damage in "Never acceptable" keeps its severity at any realism, and a finding that needs a coincidence the spec does not call routine ships as a known issue in `.claude/specs/<slug>.known-issues.md`.
+The spec's `## Stakes` section copied word for word, or `None stated: defaults apply` when the spec has none. When the `Moves money or ownership:` line is missing and the text of the spec's `## Stakes` names money or ownership, the planner asks the operator and writes the answer as that line, the one addition. The build does not parse the section; `contract-check.mjs` reads that line. It is there because gate reviewers see the plan, not the spec, and rate each finding's realism against it: damage in "Never acceptable" keeps its severity at any realism, and a finding that needs a coincidence the spec does not call routine ships as a known issue in `.claude/specs/<slug>.known-issues.md`.
 
 ### Failure tables
 
