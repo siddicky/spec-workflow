@@ -8,9 +8,10 @@ const USAGE = "usage: migration-check.mjs --repo <path> --dir <migrations folder
 class Unreadable extends Error {}
 
 function git(repo, args) {
+  const inherited = Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"));
   const r = spawnSync("git", ["-C", repo, "--literal-pathspecs", ...args], {
     encoding: "utf8",
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...Object.fromEntries(inherited), GIT_TERMINAL_PROMPT: "0" },
     maxBuffer: 256 * 1024 * 1024,
   });
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: (r.stderr || r.error?.message || "").trim() };
@@ -37,7 +38,11 @@ function branchCommit(repo, name) {
 function fetchBranch(repo, name) {
   mustGit(
     repo,
-    ["fetch", "--no-tags", "--no-write-fetch-head","--no-recurse-submodules", "--refmap=", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`],
+    [
+      "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+      "fetch", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=",
+      "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`,
+    ],
     `fetch of ${name} from origin failed`,
   );
 }
@@ -90,7 +95,17 @@ function checkFolder({ repo, dir, mergeBase, head, headRef, branches }) {
   };
 }
 
-function options() {
+const refused = (option, value, why) => new Unreadable(`${option} ${JSON.stringify(value)} ${why}`);
+
+function folderOf(value) {
+  const folder = path.posix.normalize(value).replace(/\/+$/, "");
+  if (path.posix.isAbsolute(value) || folder === ".." || folder.startsWith("../")) {
+    throw refused("--dir", value, "is not a folder inside the repo");
+  }
+  return folder;
+}
+
+function checkedOptions() {
   const { values } = parseArgs({
     options: {
       repo: { type: "string" },
@@ -101,12 +116,23 @@ function options() {
       fetch: { type: "boolean", default: false },
     },
   });
-  if (!values.repo || !values.base || !values.dir?.length) throw new Unreadable(USAGE);
-  return values;
+  const { repo, base, branch, dir, head } = values;
+  if (repo === undefined || base === undefined || !dir) throw new Unreadable(USAGE);
+
+  const branchOptions = [["--base", base], ...branch.map((name) => ["--branch", name])];
+  const given = [["--repo", repo], ["--head", head], ...branchOptions, ...dir.map((value) => ["--dir", value])];
+  for (const [option, value] of given) if (!value) throw refused(option, value, "is empty");
+
+  mustGit(repo, ["rev-parse", "--git-dir"], `--repo ${JSON.stringify(repo)} is not a Git repository`);
+  for (const [option, name] of branchOptions) {
+    const checked = git(repo, ["check-ref-format", "--branch", name]);
+    if (!checked.ok || checked.stdout !== `${name}\n`) throw refused(option, name, "is not a branch name");
+  }
+  return { ...values, dir: dir.map(folderOf) };
 }
 
 function main() {
-  const { repo, dir: dirs, base, branch, head: headRef, fetch } = options();
+  const { repo, dir: dirs, base, branch, head: headRef, fetch } = checkedOptions();
   const names = [...new Set([base, ...branch])];
   if (fetch) for (const name of names) fetchBranch(repo, name);
   const branches = names.map((name) => ({ name, commit: branchCommit(repo, name) }));
@@ -114,9 +140,7 @@ function main() {
   if (!head) throw new Unreadable(`head ${headRef} cannot be read`);
   const mergeBase = mustGit(repo, ["merge-base", branches[0].commit, head], `no merge base of ${base} and ${headRef}`).trim();
 
-  const folders = dirs.map((dir) =>
-    checkFolder({ repo, dir: path.posix.normalize(dir).replace(/\/+$/, ""), mergeBase, head, headRef, branches }),
-  );
+  const folders = dirs.map((dir) => checkFolder({ repo, dir, mergeBase, head, headRef, branches }));
   const clashes = folders.flatMap((folder) => folder.clashes);
   const unreadable = folders.flatMap((folder) => folder.unreadable);
   const lines = [...clashes, ...unreadable, ...folders.flatMap((folder) => folder.notChecked)];
