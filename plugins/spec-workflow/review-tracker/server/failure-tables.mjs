@@ -4,11 +4,11 @@ import { pinLines } from "./contract.mjs";
 const MD = new MarkdownIt({ html: true });
 const CASES = ["lost", "late", "repeated", "after a switch"];
 const COLUMNS = ["case", "possible", "expected result", "pin or reason"];
-const MONEY_LINE_RE = /^moves money or ownership:(.*)$/i;
+const MONEY_LINE_RE = /^moves money or ownership:([\s\S]*)$/i;
 const DECLARES_PIN_RE = /^P-\d+\.\d+/i;
+const WHOLE_PIN_ID_RE = /^P-\d+\.\d+(?=[\s:[]|$)/i;
 const PIN_ID_RE = /^P-\d+\.\d+$/i;
 const NONE_LINE_RE = /^none\s*:/i;
-const LIST_MARKER_RE = /^\s*(?:[-*+]|\d+[.)])\s+/;
 const SOURCE_LINE_END_RE = /\r\n?|\n/;
 const UNREADABLE = new Set(["html_inline", "image", "link_open"]);
 
@@ -16,29 +16,45 @@ const hasContent = (text) => /[\p{L}\p{N}]/u.test(text);
 const partsOf = (text) => text.split(/[\s,]+/).filter(Boolean);
 const hasReason = (text) => partsOf(text).some((part) => !/P-\d/i.test(part) && /\p{L}/u.test(part));
 
-const visibleText = (children) =>
-  children.some((child) => UNREADABLE.has(child.type)) ? null : children.map((child) => child.content).join("").trim();
+const contentOf = (children) => children.map((child) => child.content).join("").trim();
+const visibleText = (children) => (children.some((child) => UNREADABLE.has(child.type)) ? null : contentOf(children));
 
 const isHeading = (token, ...tags) => token.type === "heading_open" && token.level === 0 && tags.includes(token.tag);
 
 function sectionsNamed(tokens, title) {
   const bounds = tokens.flatMap((token, i) => (isHeading(token, "h1", "h2") ? [i] : []));
   return bounds.flatMap((start, n) =>
-    tokens[start].tag === "h2" && tokens[start + 1].content.toLowerCase() === title ? [tokens.slice(start + 3, bounds[n + 1])] : [],
+    tokens[start].tag === "h2" && visibleText(tokens[start + 1].children)?.toLowerCase() === title ? [tokens.slice(start + 3, bounds[n + 1])] : [],
   );
 }
 
-const ownLines = (section, lines) =>
-  section.flatMap(({ type, level, map }) => {
-    if (type === "paragraph_open" && level === 0) return lines.slice(...map).map((line) => line.trimStart());
-    if (type === "list_item_open" && level === 1) return [lines[map[0]].replace(LIST_MARKER_RE, "")];
+function sourceLines(children) {
+  const lines = [[]];
+  for (const child of children) {
+    if (child.type === "softbreak" || child.type === "hardbreak") lines.push([]);
+    else lines.at(-1).push(child);
+  }
+  return lines;
+}
+
+const ownLines = (section) =>
+  section.flatMap(({ type, level }, i) => {
+    if (type === "paragraph_open" && level === 0) return sourceLines(section[i + 1].children);
+    if (type === "list_item_open" && level === 1 && section[i + 1].type === "paragraph_open") {
+      return sourceLines(section[i + 2].children).slice(0, 1);
+    }
     return [];
   });
 
-function moneyAnswerOf(tokens, lines) {
+const declarationsIn = (section, declaration) =>
+  ownLines(section)
+    .filter(([first]) => first?.type === "text" && declaration.test(first.content))
+    .map(contentOf);
+
+function moneyAnswerOf(tokens) {
   const values = sectionsNamed(tokens, "stakes")
-    .flatMap((section) => ownLines(section, lines))
-    .flatMap((line) => MONEY_LINE_RE.exec(line)?.[1].trim().toLowerCase() ?? []);
+    .flatMap((section) => declarationsIn(section, MONEY_LINE_RE))
+    .map((line) => MONEY_LINE_RE.exec(line)[1].trim().toLowerCase());
   if (!values.length) return null;
   const [first] = values;
   if ((first === "yes" || first === "no") && values.every((value) => value === first)) return first;
@@ -55,11 +71,10 @@ function parsePlan(planText) {
  * first-level list item has that line, or else the text of the problem with what the line says.
  */
 export function moneyAnswer(text) {
-  const { tokens, lines } = parsePlan(text);
-  return moneyAnswerOf(tokens, lines);
+  return moneyAnswerOf(parsePlan(text).tokens);
 }
 
-function readTables(section) {
+function readTables(section, lines) {
   const calls = [];
   const noneLines = [];
   let looseTables = 0;
@@ -76,9 +91,8 @@ function readTables(section) {
     else if (token.type === "tr_open") table?.push([]);
     else if (token.type === "inline") table?.at(-1).push({ text: visibleText(token.children), source: token.content });
     else if (token.type === "paragraph_open" && token.level === 0 && NONE_LINE_RE.test(section[i + 1].content)) {
-      const { children } = section[i + 1];
-      const end = children.findIndex((child) => child.type === "softbreak" || child.type === "hardbreak");
-      noneLines.push(visibleText(end < 0 ? children : children.slice(0, end)));
+      const [{ children }] = MD.parseInline(lines[token.map[0]].trim(), {});
+      noneLines.push(visibleText(children));
     }
   });
   return { calls, noneLines, looseTables };
@@ -136,10 +150,10 @@ function nameProblems(calls) {
   return [...unreadable, ...unnamed, ...[...repeated].map((name) => `failure table "${name}": the call has more than one ### heading`)];
 }
 
-function declaredPins(tokens, lines) {
+function declaredPins(tokens) {
   const declarations = sectionsNamed(tokens, "pins")
-    .flatMap((section) => ownLines(section, lines))
-    .filter((line) => DECLARES_PIN_RE.test(line));
+    .flatMap((section) => declarationsIn(section, DECLARES_PIN_RE))
+    .filter((line) => WHOLE_PIN_ID_RE.test(line));
   return new Set(pinLines(["## Pins", ...declarations.map((line) => `- ${line}`)].join("\n")).map((pin) => pin.id));
 }
 
@@ -151,19 +165,19 @@ function declaredPins(tokens, lines) {
  */
 export function failureTableProblems(planText) {
   const { tokens, lines } = parsePlan(planText);
-  const answer = moneyAnswerOf(tokens, lines);
+  const answer = moneyAnswerOf(tokens);
   if (answer === null || answer === "no") return [];
   const problems = answer === "yes" ? [] : [answer];
   const sections = sectionsNamed(tokens, "failure tables");
   if (!sections.length) return [...problems, "no ## Failure tables section"];
   if (sections.length > 1) problems.push("more than one ## Failure tables section");
-  const { calls, noneLines, looseTables } = readTables(sections.flat());
+  const { calls, noneLines, looseTables } = readTables(sections.flat(), lines);
   if (looseTables) problems.push("Failure tables: a table has no ### call heading above it");
   if (noneLines.includes(null)) problems.push('Failure tables: the "None:" line needs plain text');
   if (calls.length && noneLines.length) problems.push('Failure tables: a "None:" line stands beside calls');
   if (!calls.length && !noneLines.some((line) => line && hasReason(line.replace(NONE_LINE_RE, "")))) {
     problems.push('Failure tables: no table and no "None: <reason>" line');
   }
-  const pins = declaredPins(tokens, lines);
+  const pins = declaredPins(tokens);
   return [...problems, ...nameProblems(calls), ...calls.flatMap((call) => callProblems(call, pins))];
 }
