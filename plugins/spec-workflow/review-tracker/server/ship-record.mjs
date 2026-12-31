@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 
+// List parsing is off: markdown-it would otherwise count an indented heading after a list as part of the list.
 const MD = new MarkdownIt({ html: true }).disable("list");
 const SETTLED_TASK = new Set(["done", "skipped"]);
 const SETTLED_CLAUSE = new Set(["satisfied", "operator_accepted"]);
