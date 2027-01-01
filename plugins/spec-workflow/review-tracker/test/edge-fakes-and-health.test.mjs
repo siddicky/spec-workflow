@@ -8,8 +8,9 @@ import { collect, renderEvidence } from "../bin/cycle-health.mjs";
 import { TEST_DISCIPLINE, cheatList, reviewSkeleton } from "../server/prompts.mjs";
 import { testRules } from "../server/test-lifecycle.mjs";
 
-const env = setupTestEnv("rt-edge-fakes-");
-after(env.cleanup);
+let env;
+after(() => env?.cleanup());
+env = setupTestEnv("rt-edge-fakes-");
 
 const lineWith = (text, ...parts) => text.split("\n").find((line) => parts.every((part) => (part instanceof RegExp ? part.test(line) : line.includes(part))));
 
