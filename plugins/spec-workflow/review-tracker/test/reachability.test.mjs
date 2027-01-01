@@ -431,7 +431,8 @@ const NAMED_TESTS = [
 ];
 const RUST_TESTS = { "named/tests/deep/inside.rs": "#[test]\nfn holds() {}\n", "named/tests/deep/later.rs": "#[tokio::test]\nasync fn holds() {}\n" };
 const NO_TESTS = {
-  ".claude/specs/test/trial.mjs": "", "named/__tests__/data.json": "{}", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
+  ".claude/specs/test/trial.mjs": "", ".claude/specs/evidence/demo.test.mjs": "", "named/fixtures/sample.test.mjs": "", "named/__fixtures__/sample.test.mjs": "",
+  "named/__tests__/__snapshots__/cart.test.js.snap": "", "named/__tests__/data.json": "{}", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
   "named/test/help.go": "", "named/tests/build.py": "", "named/tests/deep/mod.rs": "pub fn latest() {}\n", "node_modules/dep/tests/inside.rs": "#[test]\nfn holds() {}\n",
   "src/inside.rs": "#[test]\nfn holds() {}\n",
 };
@@ -439,13 +440,13 @@ const TEST_GLOBS = ["checks/**"];
 const mixed = newRepo({
   ...Object.fromEntries([...FALLBACKS, ...BOUNDED].map(([file, text]) => [file, text])),
   "src/cart.js": "", "test/cart.test.js": 'import "../src/cart.js";\n', "node_modules/dep/test/dep.test.js": "", "test/run.out": "",
-  "checks/price.mjs": "", ...Object.fromEntries(NAMED_TESTS.map((file) => [file, ""])), ...RUST_TESTS, ...NO_TESTS,
+  "checks/fixtures/price.json": "{}", "checks/price.mjs": "", ...Object.fromEntries(NAMED_TESTS.map((file) => [file, ""])), ...RUST_TESTS, ...NO_TESTS,
 });
 for (const [file, , , now] of FALLBACKS) {
   if (now === null) fs.rmSync(path.join(mixed.dir, file));
   else if (now !== undefined) write(path.join(mixed.dir, file), now);
 }
-const ALL_TESTS = ["checks/price.mjs", "checks/run.sh", ...NAMED_TESTS, ...Object.keys(RUST_TESTS), "spec/cart_spec.rb", "test/cart.test.js"];
+const ALL_TESTS = ["checks/fixtures/price.json", "checks/price.mjs", "checks/run.sh", ...NAMED_TESTS, ...Object.keys(RUST_TESTS), "spec/cart_spec.rb", "test/cart.test.js"];
 
 for (const [file, , reason] of FALLBACKS) {
   test(`P-5.3 a change of ${file} runs every test`, () => {
@@ -641,7 +642,8 @@ test("P-5.4 a later edit of an indirectly imported helper invalidates what a che
   const { prompts, ran } = await landWave(run, steps, [1, 2, 3, 4, 5]);
   assert.deepEqual(ran, passed(5));
   const startedFrom = read(run.state_file).lanes[0].start_from;
-  assert.ok(prompts[0].split("\n").some((line) => line.includes("bin/reachable-tests.mjs") && line.includes(`--repo . --base '${startedFrom}'`) && line.includes("every test")), prompts[0]);
+  const innerLoop = prompts[0].split("\n").find((line) => line.includes("bin/reachable-tests.mjs") && line.includes(`--repo . --base '${startedFrom}'`));
+  assert.match(innerLoop ?? prompts[0], /`every test:`, do not run them all: run the checks of this step and the test files you touched\b/);
 
   assert.deepEqual((await landWave(run, steps, [6])).ran, passed(6));
   const unrelated = await standing(run);

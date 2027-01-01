@@ -513,7 +513,7 @@ function runnerOperands(runner, args) {
 function wholeSuiteReason({ runner, args, dir }, root) {
   const operands = runnerOperands(runner, args);
   if (!operands) return null;
-  const advice = `list the test files your change reaches with \`node ${REACHABLE_TESTS} --repo .\``;
+  const advice = `list the test files your change reaches with \`node ${shq(REACHABLE_TESTS)} --repo .\``;
   if (!operands.named.length)
     return hasLargeSuite(root) ? `${runner} with no test file and no test-name selector runs the whole suite, more than ${MAX_FILES} test files; ${advice}` : null;
 

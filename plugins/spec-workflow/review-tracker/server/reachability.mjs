@@ -618,7 +618,7 @@ const IMPORT_READERS = { javascript: scriptImports, typescript: scriptImports, p
 const MASK = { keepsTests: true };
 const importReaderOf = (file) => IMPORT_READERS[maskLanguageOf(file)] ?? null;
 
-const RUST_TEST = /#\[(?:\w+::)*\w*test/;
+const RUST_TEST = /#\s*\[\s*(?:\w+\s*::\s*)*\w*test/;
 
 /**
  * A function that gives for some of `files` what each imports: `{imports, isDynamic, problem, holdsRustTests}`, where
@@ -635,16 +635,17 @@ function importsReader(files) {
     const { isLink } = files.entries.get(file);
     if (!isLink && !readImports) return { imports: [], isDynamic: false, problem: `${file} is in a language whose imports are not read` };
     const language = maskLanguageOf(file);
+    const code = isLink ? "" : toBytes(maskNonCode(text, language, MASK));
     const { links, isDynamic, isComputed } = isLink
       ? { links: [{ shown: text, candidates: [join(dirname(file), text)], isLocal: true }] }
-      : readImports({ file, files, projectOf, code: toBytes(maskNonCode(text, language, MASK)), withStrings: toBytes(maskCommentsAndTypes(text, language, MASK)) });
+      : readImports({ file, files, projectOf, code, withStrings: toBytes(maskCommentsAndTypes(text, language, MASK)) });
     const found = links.map(({ candidates }) => candidates.filter((candidate) => files.entries.has(candidate)));
     const missing = links.find(({ isLocal }, index) => isLocal && found[index].length === 0);
     return {
       imports: sorted(found.flat()),
       isDynamic,
       problem: isComputed ? `${file} loads a file whose name is computed` : missing ? `${file} imports ${missing.shown}, which is no file of the repository` : null,
-      holdsRustTests: language === "rust" && RUST_TEST.test(text),
+      holdsRustTests: language === "rust" && RUST_TEST.test(code),
     };
   };
   return (wanted) => {
@@ -656,14 +657,22 @@ function importsReader(files) {
 const INSTALLED_PACKAGE = /(?:^|\/)node_modules\//;
 
 const IN_RUNNER_FOLDER = /(?:^|\/)(?:__tests__\/.+\.[cm]?[jt]sx?|tests\/[^/]+\.rs)$/;
+const IN_FIXTURE_OR_DOT_FOLDER = /(?:^|\/)(?:fixtures|__fixtures__|\.[^/]+)\//;
+const SCRIPT_TEST_NAME = /\.(?:test|spec)\.(?:[^/]+\.)?[cm]?[jt]sx?$/;
+const SCRIPT_TEST_MARK = /\.(?:test|spec)(?=\.)/g;
+
+const isTestName = (name) => SCRIPT_TEST_NAME.test(name) || TEST_PATH_RE.test(name.replace(SCRIPT_TEST_MARK, ""));
 
 /**
- * A matcher for the repository's own files that a test runner takes by their name, or that a glob names. A helper or a
- * fixture beside the tests is none.
+ * A matcher for the repository's own files that a test runner takes by their name, or that a glob names. A helper, a
+ * fixture or a snapshot beside the tests is none. A Rust file in a test folder is one when it holds tests.
  */
 function testFileMatcher(testGlobs) {
-  const patterns = [IN_RUNNER_FOLDER, ...testGlobs.map(globToRe)];
-  return (file) => !INSTALLED_PACKAGE.test(file) && (TEST_PATH_RE.test(basename(file)) || patterns.some((pattern) => pattern.test(file)));
+  const globs = testGlobs.map(globToRe);
+  const isConventional = (file, holdsRustTests) =>
+    isTestName(basename(file)) || IN_RUNNER_FOLDER.test(file) || (holdsRustTests && TEST_PATH_RE.test(file));
+  return (file, { holdsRustTests = false } = {}) => !INSTALLED_PACKAGE.test(file)
+    && (globs.some((glob) => glob.test(file)) || (!IN_FIXTURE_OR_DOT_FOLDER.test(file) && isConventional(file, holdsRustTests)));
 }
 
 function graphOf(files, testGlobs) {
@@ -674,10 +683,9 @@ function graphOf(files, testGlobs) {
   for (const [file, imports] of forward) for (const imported of imports) reverse.get(imported).push(file);
   const dynamicFiles = names.filter((_, index) => read[index].isDynamic);
   const isTestFile = testFileMatcher(testGlobs);
-  const isRustTest = (file, index) => read[index].holdsRustTests && TEST_PATH_RE.test(file) && !INSTALLED_PACKAGE.test(file);
   return {
     files: names,
-    tests: names.filter((file, index) => (isTestFile(file) || isRustTest(file, index)) && !files.entries.get(file).isGone),
+    tests: names.filter((file, index) => isTestFile(file, read[index]) && !files.entries.get(file).isGone),
     forward,
     reverse,
     dynamic_files: dynamicFiles,
