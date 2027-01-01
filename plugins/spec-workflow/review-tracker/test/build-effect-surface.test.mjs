@@ -69,6 +69,11 @@ async function createBuild(name, text, place) {
 const stateOf = (run) => read(run.state_file);
 const laneOf = (run, task) => stateOf(run).lanes.findLast((lane) => lane.task_id === task);
 const taskIn = (state, task) => state.tasks.find(({ id }) => id === task);
+function previewOf(plan, root) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [path.join(PLUGIN_ROOT, "skills/spec-flow/scripts/preview_plan.mjs"), plan, root], { encoding: "utf8", env: cleanChildEnv() });
+  assert.equal(status, 0, stderr);
+  return JSON.parse(stdout);
+}
 const savedState = (run) => fs.readFileSync(run.state_file, "utf8");
 function changeState(run, saved, change = () => {}) {
   const state = JSON.parse(saved);
@@ -146,28 +151,33 @@ const openBuild = once(async () => {
 
 test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong name is a problem and an effect under an oracle a warning", async () => {
   const filler = Array.from({ length: Math.ceil(STEP_CLIP / 80) }, () => "a ".repeat(40).trim());
+  const beforeBody = "Step 4\nDepends on: none\nFiles: `src/f4.mjs`\n";
+  const filledToTheLimit = "a".repeat(STEP_CLIP - beforeBody.length);
   const text = planText([
     { file: "src/f1.mjs", effects: "Effects: none" },
     { file: "src/f2.mjs", effects: "- **Effects:** `fs`, clock", body: filler },
     { file: "src/f3.mjs", effects: "Effects: env, teleport" },
-    { file: "src/f4.mjs" },
+    { file: "src/f4.mjs", body: [filledToTheLimit, "past the limit"] },
     { file: "oracle/harness.mjs", check: null },
     { file: "src/f6.mjs", effects: "Effects: env, net", dependsOn: "step 5", check: "node oracle/harness.mjs" },
-    { file: "src/f7.mjs", effects: "Effects: env, db, deps", dependsOn: "step 5", check: "node oracle/harness.mjs" },
+    { file: "src/f7.mjs", effects: "Effects: env, db, deps", dependsOn: "step 5", body: ["Depends on: step 1"], check: "node oracle/harness.mjs" },
   ], { extra: ["## Reference oracles", "", "- AC-6: reference step 5; files `oracle/reference.mjs`, `oracle/harness.mjs`; corpus `oracle/corpus/`; interface `price(x)`", "- AC-7: reference step 5; files `oracle/reference.mjs`, `oracle/harness.mjs`; corpus `oracle/corpus/`; interface `cost(x)`", ""] });
   const { dir: repo } = initGitRepo(path.join(env.root, "plan-repo"));
   const plan = path.join(repo, "effects.plan.md");
   write(plan, text);
-  const preview = spawnSync(process.execPath, [path.join(PLUGIN_ROOT, "skills/spec-flow/scripts/preview_plan.mjs"), plan, repo], { encoding: "utf8", env: cleanChildEnv() });
-  assert.equal(preview.status, 0, preview.stderr);
+  const preview = previewOf(plan, repo);
 
   const parsed = parsePlan(text, process.env.PATH, repo);
   assert.ok(parsed.tasks[1].step_text.endsWith("\n- **Effects:** `fs`, clock"), "the line survives the cut of a long step");
-  for (const { tasks, problems, warnings } of [parsed, JSON.parse(preview.stdout)]) {
+  for (const { tasks, problems, warnings } of [parsed, preview]) {
     assert.deepEqual(tasks.map((task) => task.declared_effects), [[], ["clock", "fs"], ["env"], null, null, ["env", "net"], ["db", "deps", "env"]]);
     assert.deepEqual(problems.filter((problem) => /effect/i.test(problem)), ['step 3: Effects: unknown effect "teleport": use none, or some of fs, net, clock, env, process, db, deps']);
     assert.deepEqual(warnings.filter((warning) => /effects/.test(warning)).map((warning) => warning.split(",")[0]), ["step 6: declares the effects net and delivers AC-6"]);
+    assert.deepEqual(tasks[6].depends_on, ["T-1", "T-5"]);
   }
+  assert.equal(parsed.tasks[3].step_text, `${beforeBody}${filledToTheLimit}`);
+  assert.match(preview.tasks[3].clipped, new RegExp(`^step text cut at ${STEP_CLIP} chars`));
+  assert.equal(preview.tasks[0].clipped, undefined);
 });
 
 test("P-2.2 an undeclared dependency change stops the iteration on git's facts, and an approval of the file lets it through", async () => {
@@ -315,6 +325,7 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   ];
   assert.deepEqual(flags.map(({ id }) => id), ["J-1", "E-1", "E-2"]);
   assert.deepEqual(flags.slice(1), E);
+  assert.ok(asked.prompt.includes("\n- J-1: assertion likely weakened or removed in `test/a.test.mjs` ("), asked.prompt);
   assert.deepEqual(read(path.join(first.lane.out_dir, "result.json")).effect_surface, facts.effect_surface, "lane-iter and the server measure the same");
   assert.deepEqual(history[0].effect_surface, facts.effect_surface);
   assert.deepEqual(facts.effect_surface.undeclared.map(({ id, kind }) => [id, kind]), [["E-1", "fs"], ["E-2", "net"]]);
@@ -404,6 +415,7 @@ test("P-3.2 a build of two repos that changed the same path reports each repo's 
   const { ws } = makeWorkspace(env.root, "two", ["api", "web"], { recipe: "none", files: BASE_FILES });
   const steps = ["api", "web"].map((repo) => ({ repo, file: "src/price.mjs", effects: "Effects: deps" }));
   const run = await createBuild("two", planText(steps, { repos: true }), { workspace: ws });
+  assert.deepEqual(previewOf(path.join(env.root, "two.plan.md"), ws).tasks.map(({ repo }) => repo), ["api", "web"]);
   await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1", "T-2"] });
   const CHANGES = {
     "T-1": { "src/price.mjs": 'import "node:fs";\n', "tools/run.sh": "true\n", ...WITH_LODASH },
