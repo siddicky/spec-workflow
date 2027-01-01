@@ -6,6 +6,9 @@
 // half of the test files in the directory they come from (the suite spelled out file by file). Explicit runs of a few
 // named test files (`node --test path/to/a.test.mjs`, `zsh run-all.sh a.test.mjs`) are allowed. Shell redirections
 // (`2>&1`, `> f`, `2>/dev/null`) are not files.
+// vitest, jest, pytest, phpunit and pest: a bare run, a directory, a glob or a missing path is refused only in a repository
+// with more than MAX_FILES test files; a test-name selector, a run of related tests, a listing and
+// SPEC_RALPH_ALLOW_FULL_SUITE=1 are allowed.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -233,8 +236,7 @@ function mentionsRunner(command) {
   return /\bnode(?:js)?\b.*--test\b/.test(t) || /run-all\.sh/.test(t);
 }
 
-// why `command` is refused, or null
-export function blockedReason(command, cwd = process.cwd()) {
+function nodeTestBlockedReason(command, cwd) {
   let dir = cwd;
   // a backslash before a newline continues the line: the two lines are one command
   command = command.replaceAll("\\\n", " ");
@@ -269,7 +271,7 @@ export function blockedReason(command, cwd = process.cwd()) {
     const pm = /^(?:npx|pnpx|bunx|npm|pnpm)$/.test(path.basename(w[k] ?? "")) ? w.findIndex((x, i) => i > k && /^(?:-c|--call)$/.test(x)) : -1;
     const inner = pm >= 0 && w[pm + 1] !== undefined ? w[pm + 1] : shellString(w);
     if (inner !== null) {
-      const why = blockedReason(inner, dir);
+      const why = nodeTestBlockedReason(inner, dir);
       if (why) return why;
     }
     if (/(^|\/)run-all\.sh$/.test(prog)) {
@@ -304,6 +306,270 @@ export function blockedReason(command, cwd = process.cwd()) {
     if (why) return why;
   }
   return null;
+}
+
+const REACHABLE_TESTS = path.resolve(path.dirname(SELF), "../../bin/reachable-tests.mjs");
+const ALLOW_FULL_SUITE = "SPEC_RALPH_ALLOW_FULL_SUITE";
+const JS_RUNNER = {
+  selectors: new Set(["-t", "--testNamePattern"]),
+  values: new Set(["-c", "--config", "--root", "--rootDir", "--dir", "--project", "--reporter", "--reporters", "--outputFile", "--pool", "--maxWorkers", "-w", "--environment", "--env", "--testTimeout", "--shard"]),
+};
+const PHP_RUNNER = {
+  selectors: new Set(["--filter"]),
+  values: new Set(["-c", "--configuration", "--bootstrap", "--testsuite", "--coverage-clover", "--coverage-html", "--log-junit", "-d", "--group", "--exclude-group", "--order-by", "--cache-directory"]),
+};
+const RUNNERS = new Map([
+  ["vitest", JS_RUNNER],
+  ["jest", JS_RUNNER],
+  ["pytest", {
+    selectors: new Set(["-k"]),
+    values: new Set(["-c", "-o", "-p", "-r", "--rootdir", "--confcutdir", "--basetemp", "--maxfail", "--cov", "--cov-config", "--cov-report", "-n", "--numprocesses", "--tb", "--durations", "-m", "-W", "--junitxml", "--junit-xml", "--ignore", "--deselect", "--timeout", "--dist", "--log-level", "--log-cli-level", "--color", "--import-mode"]),
+  }],
+  ["phpunit", PHP_RUNNER],
+  ["pest", PHP_RUNNER],
+]);
+const INFO_FLAGS = ["--version", "-V", "--help", "-h", "--listTests", "--collect-only", "--co"];
+const CHANGED_FLAGS = ["--changed", "--onlyChanged"];
+const RELATED_FLAG = "--findRelatedTests";
+const SWITCHES = new Set([...INFO_FLAGS, ...CHANGED_FLAGS, RELATED_FLAG]);
+const JS_ROOT_FLAGS = new Set(["--root", "--rootDir", "--dir"]);
+const VITEST_RUN_COMMANDS = new Set(["run", "watch", "dev", "bench"]);
+
+const CALL = new Set(["-c", "--call"]);
+const PACKAGE_RUNNER = { packages: true, values: new Set(["-p", "--package", ...CALL, "-w", "--workspace"]), call: CALL };
+const LAUNCHERS = new Map([
+  ["node", { runsScript: true, values: NODE_VALUE_FLAGS, inlineSource: new Set(["-e", "--eval", "-p", "--print", "-pe"]) }],
+  ["php", { runsScript: true, values: new Set(["-d", "-c"]), inlineSource: new Set(["-r", "--run"]) }],
+  ["python", { values: new Set(["-W", "-X"]), module: /^-[bBdEiIOPqsSuvx]*m(.*)$/, moduleRequired: true }],
+  ["npx", PACKAGE_RUNNER],
+  ["pnpx", PACKAGE_RUNNER],
+  ["bunx", PACKAGE_RUNNER],
+  ["npm", { ...PACKAGE_RUNNER, values: new Set([...PACKAGE_RUNNER.values, "-C", "--prefix"]), commands: new Set(["exec", "x"]), commandRequired: true }],
+  ["pnpm", { packages: true, values: new Set(["-F", "--filter", "-C", "--dir", "--package", ...CALL, "--workspace-concurrency"]), call: CALL, cwd: new Set(["-C", "--dir"]), commands: new Set(["run", "exec", "dlx"]) }],
+  ["yarn", { packages: true, values: new Set(["--cwd", "-p", "--package"]), cwd: new Set(["--cwd"]), commands: new Set(["run", "dlx"]) }],
+  ["bun", { packages: true, values: new Set(["--cwd", "-F", "--filter", "--env-file", "-r", "--preload"]), cwd: new Set(["--cwd"]), commands: new Set(["run", "x"]) }],
+  ["uv", { values: new Set(["--with", "--with-editable", "--with-requirements", "-w", "--extra", "--group", "--only-group", "--no-group", "--package", "-p", "--python", "--env-file", "--directory", "--project", "--index"]), cwd: new Set(["--directory"]), module: /^(?:-m|--module=?)(.*)$/, commands: new Set(["run"]), commandRequired: true }],
+  ["poetry", { values: new Set(["-C", "--directory", "-P", "--project"]), cwd: new Set(["-C", "--directory"]), commands: new Set(["run"]), commandRequired: true }],
+  ["pipenv", { values: new Set(["--python"]), commands: new Set(["run"]), commandRequired: true }],
+]);
+
+// the arguments the shell passes for a segment of splitCommands: quoted text is literal, redirections are left out
+function shellArguments(segment) {
+  const out = [];
+  let isRedirectionTarget = false;
+  for (const [, word] of segment.matchAll(/(?:\d+|&)?[<>]+[&|]?|((?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^]|[^\s()<>&"'\\])+)/g)) {
+    if (word !== undefined && !isRedirectionTarget)
+      out.push(word.replace(/"((?:\\[^]|[^"\\])*)"|'([^']*)'|\\([^])/g, (_, double, single, escaped) => double?.replace(/\\(["\\$`])/g, "$1") ?? single ?? escaped));
+    isRedirectionTarget = word === undefined;
+  }
+  return out;
+}
+
+const splitFlag = (word) => /^([^=]+)(?:=([^]*))?$/.exec(word).slice(1);
+
+function afterLauncherOptions(words, spec, dir) {
+  for (let i = 0; ; i++) {
+    const x = words[i] ?? "";
+    if (x === "--") return { command: words.slice(i + 1), dir, separated: true };
+    if (!x.startsWith("-")) return { command: words.slice(i), dir };
+    const module = spec.module?.exec(x);
+    if (module) return { command: [...(module[1] ? [module[1]] : []), ...words.slice(i + 1)], dir, isModule: true };
+    const [flag, attached] = splitFlag(x);
+    if (spec.inlineSource?.has(flag)) return { command: [], dir };
+    const value = attached ?? (spec.values.has(flag) ? words[++i] : undefined);
+    if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), dir };
+    if (value && spec.cwd?.has(flag)) dir = beneath(dir, value);
+  }
+}
+
+// what a simple command executes: a runner with its arguments, a shell script (`bash -c`, `npx --call`), or null
+function runnerInvocation(words, dir, fromPackage = false) {
+  const script = shellString(words);
+  if (script !== null) return { script, dir };
+  const [executable = "", ...args] = words.slice(launcher(words));
+  const name = path.basename(fromPackage ? executable.replace(/^([^/@]+)@[^/]*$/, "$1") : executable);
+  if (RUNNERS.has(name)) return { runner: name, args, dir };
+  const spec = LAUNCHERS.get(name.replace(/^python[\d.]+$/, "python").replace(/^nodejs$/, "node"));
+  if (!spec) return null;
+  let at = afterLauncherOptions(args, spec, dir);
+  if (spec.commands?.has(at.command?.[0])) at = afterLauncherOptions(at.command.slice(1), spec, at.dir);
+  else if (at.command && spec.commandRequired) return null;
+  if (!at.command) return at;
+  if (spec.moduleRequired && !at.isModule) return null;
+  const { command } = at;
+  // npm takes the first `--` for itself: `npm exec jest -- -t name` runs `jest -t name`
+  if (name === "npm" && !at.separated && command.includes("--")) command.splice(command.indexOf("--"), 1);
+  if (!spec.runsScript && !at.isModule) return runnerInvocation(command, at.dir, spec.packages);
+  const runner = path.basename(command[0] ?? "");
+  return RUNNERS.has(runner) ? { runner, args: command.slice(1), dir: at.dir } : null;
+}
+
+const JS_CODE = /\.[mc]?[jt]sx?$/;
+const CODE_FILE = /\.(?:[mc]?[jt]sx?|py|go|rs|php)$/;
+const FIXTURE_DIR = /^(?:fixtures?|__fixtures__)$/;
+function isRunnerTestFile(relativePath) {
+  const name = path.basename(relativePath);
+  const dirs = path.dirname(relativePath).split(path.sep);
+  if (dirs.some((dir) => FIXTURE_DIR.test(dir))) return false;
+  if (JS_CODE.test(name)) return /\.(?:test|spec)\./.test(name) || dirs.includes("__tests__");
+  return /^test_.*\.py$|_test\.(?:py|go|rs)$|(?:Test|Spec)\.php$/.test(name);
+}
+
+function repositoryRoot(dir) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (directoryEntries(d).some((entry) => entry.name === ".git")) return d;
+    if (d === path.dirname(d)) return path.resolve(dir);
+  }
+}
+
+function directoryEntries(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+}
+
+const NOT_SEARCHED = new Set(["node_modules", ".git", "vendor", ".venv", "dist", "build", ".spec-ralph"]);
+function hasLargeSuite(root) {
+  let count = 0;
+  const pending = [root];
+  while (pending.length) {
+    const dir = pending.pop();
+    for (const entry of directoryEntries(dir)) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!NOT_SEARCHED.has(entry.name)) pending.push(full);
+      } else if (entry.isFile() && isRunnerTestFile(path.relative(root, full)) && ++count > MAX_FILES) return true;
+    }
+  }
+  return false;
+}
+
+const MAX_LINKS = 40;
+const isWithin = (root, target) => path.relative(root, target).split(path.sep)[0] !== "..";
+// joins without collapsing `..`: after a symlink it names the parent of the link's target
+const beneath = (base, target) => (path.isAbsolute(target) ? target : `${base}${path.sep}${target}`);
+
+// `target` with its symlinks resolved in the order of the file system, or null when it leaves `root`; nothing outside `root` is read
+function insideWorktree(root, target) {
+  const pending = target.split(path.sep);
+  let current = path.sep;
+  let links = 0;
+  while (pending.length) {
+    current = path.join(current, pending.shift());
+    if (isWithin(current, root)) continue;
+    if (!isWithin(root, current)) return null;
+    let link;
+    try { link = fs.readlinkSync(current); } catch { continue; }
+    if (++links > MAX_LINKS) return null;
+    pending.unshift(...link.split(path.sep));
+    current = path.isAbsolute(link) ? path.sep : path.dirname(current);
+  }
+  return isWithin(root, current) ? current : null;
+}
+
+function codeFileInside(root, file, bases) {
+  for (const base of bases) {
+    const found = insideWorktree(root, beneath(base, file));
+    if (found && CODE_FILE.test(found) && fs.statSync(found, { throwIfNoEntry: false })?.isFile()) return found;
+  }
+  return null;
+}
+
+// the files and directories a runner's arguments name, or null when they select tests by name or relation, or run none
+function runnerOperands(runner, args) {
+  const spec = RUNNERS.get(runner);
+  const isJs = spec === JS_RUNNER;
+  const operands = [];
+  const roots = [];
+  const enabled = new Map();
+  let selector = "";
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    if (x === "--") { operands.push(...args.slice(i + 1)); break; }
+    if (!x.startsWith("-")) { operands.push(x); continue; }
+    const [flag, attached] = splitFlag(x);
+    const option = flag.replace(/^--no-/, "--");
+    if (SWITCHES.has(option)) {
+      const value = attached ?? (/^(?:true|false)$/.test(args[i + 1]) ? args[++i] : "true");
+      const namesRevision = option === "--changed" && !/^(?:false)?$/.test(value);
+      enabled.set(option, option === flag && (value === "true" || namesRevision));
+      continue;
+    }
+    const isSelector = spec.selectors.has(flag);
+    const takesNext = attached === undefined && (isSelector || spec.values.has(flag)) && args[i + 1]?.startsWith("-") === false;
+    const value = takesNext ? args[++i] : attached ?? "";
+    if (isSelector) selector = value;
+    if (isJs && JS_ROOT_FLAGS.has(flag) && value) roots.push(value);
+  }
+  const isEnabled = (option) => enabled.get(option);
+  if (selector.trim() || INFO_FLAGS.some(isEnabled) || (isJs && CHANGED_FLAGS.some(isEnabled))) return null;
+  const named = operands.filter((x) => x.trim());
+  let related = runner === "jest" && isEnabled(RELATED_FLAG);
+  if (runner === "vitest" && named[0] === "related") {
+    related = true;
+    named.shift();
+  } else if (runner === "vitest" && VITEST_RUN_COMMANDS.has(named[0])) named.shift();
+  return related && named.length ? null : { named, roots };
+}
+
+function wholeSuiteReason({ runner, args, dir }, root) {
+  const operands = runnerOperands(runner, args);
+  if (!operands) return null;
+  const advice = `list the test files your change reaches with \`node ${REACHABLE_TESTS}\``;
+  if (!operands.named.length)
+    return hasLargeSuite(root) ? `${runner} with no test file and no test-name selector runs the whole suite, more than ${MAX_FILES} test files; ${advice}` : null;
+
+  const bases = [dir, ...operands.roots.map((r) => beneath(dir, r))];
+  const files = new Set();
+  let broad = null;
+  for (const operand of operands.named) {
+    const file = runner === "pytest" ? operand.replace(/::.*$/s, "") : operand;
+    const found = codeFileInside(root, file, bases);
+    if (found) files.add(found);
+    else broad ??= operand;
+  }
+  if (files.size > MAX_FILES) return `${runner} names ${files.size} test files, more than ${MAX_FILES}`;
+  const namedByDir = Map.groupBy(files, (f) => path.dirname(f));
+  for (const [d, named] of namedByDir) {
+    const totalInDir = directoryEntries(d).filter((entry) => {
+      const full = path.join(d, entry.name);
+      return files.has(full) || (entry.isFile() && isRunnerTestFile(path.relative(root, full)));
+    }).length;
+    if (totalInDir >= MIN_SHARE_FILES && named.length * 2 > totalInDir) return `${runner} names ${named.length} of the ${totalInDir} test files in ${d}, more than half`;
+  }
+  if (broad !== null && hasLargeSuite(root)) return `${runner} names a directory, a glob, or a path that is missing or outside the worktree (${broad}); ${advice}`;
+  return null;
+}
+
+function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
+  let dir = cwd;
+  let root = worktree;
+  const joinedLines = command.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
+  for (const { segment, sep } of splitCommands(joinedLines)) {
+    const words = shellArguments(sep === "$(" ? `${segment}$SUBSTITUTION` : segment);
+    const start = launcher(words);
+    if (words[start] === "cd") {
+      const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? "~";
+      if (target === "-" || target.includes("$")) continue;
+      dir = path.resolve(dir, target.replace(/^~(?=\/|$)/, () => os.homedir()));
+      if (!isWithin(root, dir) || insideWorktree(root, dir)) root = repositoryRoot(dir);
+      continue;
+    }
+    const invocation = runnerInvocation(words, dir);
+    if (!invocation) continue;
+    const assignment = words.slice(0, start).findLast((x) => x.startsWith(`${ALLOW_FULL_SUITE}=`));
+    const allowed = assignment ? assignment === `${ALLOW_FULL_SUITE}=1` : overridden;
+    let why = null;
+    if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, invocation.dir, root, allowed);
+    else if (!allowed) why = wholeSuiteReason(invocation, root);
+    if (why) return why;
+  }
+  return null;
+}
+
+// why `command` is refused, or null
+export function blockedReason(command, cwd = process.cwd()) {
+  const why = nodeTestBlockedReason(command, cwd);
+  if (why || process.env[ALLOW_FULL_SUITE] === "1") return why;
+  return runnerSuiteBlockedReason(command, cwd, repositoryRoot(cwd), false);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
