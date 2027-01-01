@@ -6,8 +6,10 @@ import { setupTestEnv } from "./helpers/env.mjs";
 import { createNewRulesBuild, drivers, execRules, installFakeDocker, makeRepo, read, runtimeFor, write } from "./helpers/realign.mjs";
 import { FIX_QUESTION, PLAN_LENSES, RATING_LINE, reviewSkeleton } from "../server/prompts.mjs";
 
-const T = setupTestEnv("rt-defect-lenses-");
-after(T.cleanup);
+let T;
+// Node reads NODE_TEST_CONTEXT when a file registers its first hook or test, and setupTestEnv deletes it.
+after(() => T.cleanup());
+T = setupTestEnv("rt-defect-lenses-");
 
 const { tools } = await import("../server/review-tracker.mjs");
 const D = drivers(tools);
