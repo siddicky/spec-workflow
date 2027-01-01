@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { tokenizer } from "acorn";
 import { isAssertionLine } from "./jev-integrity.mjs";
-import { CHECK_BUDGET_MIN } from "./prompts.mjs";
+import { CHECK_BUDGET_MIN, EDGE_FAKES_RULE } from "./prompts.mjs";
 
 const NOT_RECORDED = "not recorded";
 const RUNS_NOTE = "Entries that share a run count once. A run is repeated when an earlier one had the same command, the same files (those that git ignores by path and size) and the same environment: everything the process was started with, read at that start. A run of which a part could not be read is not compared.";
@@ -204,6 +204,7 @@ export const testRules = (protectedPaths) => [
   "- Take expected values from the plan or spec, never from the code you wrote.",
   "- Commit only the tests the plan asks for (this step's pins, acceptance checks and must-fail twins), and beside them the fewest that show your change works.",
   "- Write no test about another test, a test helper or a fault sweep, no near-copy of a pinned test, and none that pins wording, unless the plan names it.",
+  EDGE_FAKES_RULE,
   "- Never satisfy a grep-style check with a comment or string; implement the behaviour.",
   "- A test you write to explore, to debug or to prove one step is temporary. Keep it in a temp folder outside the repository and delete it before your turn ends. The harness commits every file you leave in the worktree, so also delete a temporary test that the runner could only load from there.",
   "- Run no test-the-tests pass and no mutation sweep of your own: the harness makes the small wrong changes. Trying one change or one wrong answer that this prompt lists, on the test it is about, is fine.",
