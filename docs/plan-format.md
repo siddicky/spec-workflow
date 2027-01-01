@@ -219,7 +219,7 @@ A step becomes one task, and a task has one acceptance decision. The attester ju
 
 ### A fix round
 
-Review findings on your own pull request are fixed in rounds, one spec and plan per round (spec-flow, "Fix round"). The plan has one step per finding. Each step delivers its finding's criterion and has its own `Verification profile: bug-fix`, so no `## Verification profile` section stands for the whole plan. It also tells the builder to start from the finding's failing test, kept in a folder beside the spec. A round with two findings:
+Review findings on your own pull request are fixed in rounds, one spec and plan per round (spec-flow, "Fix round"). A light plan has one step per finding. On the standard path a finding may have several steps, for example one per repo, that all name its criterion; the finding keeps its one criterion and its one failing test. Each finding has one `Verification profile: bug-fix`, in the step whose change makes its test pass, so no `## Verification profile` section stands for the whole plan. That step also tells the builder to start from the finding's failing test, kept in a folder beside the spec. A light round with two findings:
 
 ```markdown
 # Review round 1: JSON export
