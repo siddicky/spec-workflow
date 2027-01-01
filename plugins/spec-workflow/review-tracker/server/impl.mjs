@@ -649,7 +649,8 @@ const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
 // "Effects: fs, net" or "Effects: none" — the only effects the step's production code may reach. Such a line is a declaration
-// when its first word is "none" or a name of EFFECT_KINDS, or its value is a comma-separated list of single words; else it is step text.
+// when its first word is "none" or a name of EFFECT_KINDS, or every item between its commas is one word holding at least one
+// letter (an empty or punctuation-only item is no word); else it is step text.
 const EFFECTS_RE = /^effects\s*:/i;
 const bareLine = (l) => stripListMarker(l.replace(/[*_]+/g, "").trim()).trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
@@ -691,8 +692,8 @@ function effectsValue(line) {
   }
   const written = unwrapped(value.trim());
   const names = written.split(/[\s,]+/).filter(Boolean).map(unwrapped);
-  const items = written.split(",").map((item) => item.trim()).filter(Boolean);
-  const declares = names[0] === "none" || EFFECT_KINDS.includes(names[0]) || (items.length > 0 && items.every((item) => !/\s/.test(item)));
+  const items = written.split(",").map((item) => item.trim());
+  const declares = names[0] === "none" || EFFECT_KINDS.includes(names[0]) || items.every((item) => /^\S*\p{L}\S*$/u.test(item));
   return declares ? names.join(",") : null;
 }
 // The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
