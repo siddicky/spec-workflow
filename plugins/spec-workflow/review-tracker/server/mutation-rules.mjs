@@ -851,14 +851,13 @@ const READERS = {
 
 /**
  * For each character of `text`: 0 for code, or COMMENT, STRING or ERASED (a regular expression, a type body).
- * With `hidesHeads` also ERASED_HEAD, for what stands before the body of a `type` or `interface` declaration, and without
- * `keepsTests` also ERASED_TESTS, for a test module.
+ * Also ERASED_HEAD, for what stands before the body of a `type` or `interface` declaration, and ERASED_TESTS, for a test
+ * module, except where `kept` lists them.
  */
-function hiddenParts(text, language, { hidesHeads = false, keepsTests = false } = {}) {
+function hiddenParts(text, language, kept = [ERASED_HEAD]) {
   const hidden = new Uint8Array(text.length);
   READERS[language](text, (start, end, part) => {
-    const isKept = (part === ERASED_HEAD && !hidesHeads) || (part === ERASED_TESTS && keepsTests);
-    if (!isKept) hidden.fill(part, start, end);
+    if (!kept.includes(part)) hidden.fill(part, start, end);
     return end;
   }, language);
   return hidden;
@@ -868,14 +867,14 @@ function hiddenParts(text, language, { hidesHeads = false, keepsTests = false } 
 const DECLARED_BY_PATTERN = new Set(["typescript", "rust"]);
 
 function maskedParts(text, language, keepsTests) {
-  const options = { hidesHeads: true, keepsTests };
-  const hidden = hiddenParts(text, language, options);
+  const kept = keepsTests ? [ERASED_TESTS] : [];
+  const hidden = hiddenParts(text, language, kept);
   if (!DECLARED_BY_PATTERN.has(language)) return hidden;
   const withoutComments = text.replace(/[^\n\r\u2028\u2029]/g, (char, at) => (hidden[at] === COMMENT ? " " : char));
-  return hiddenParts(withoutComments, language, options).map((part, at) => (hidden[at] === COMMENT ? COMMENT : part));
+  return hiddenParts(withoutComments, language, kept).map((part, at) => (hidden[at] === COMMENT ? COMMENT : part));
 }
 
-function blank(text, language, { keepsTests = false }, isBlank) {
+function blank(text, language, { keepsTests }, isBlank) {
   const hidden = maskedParts(text, language, keepsTests);
   return text.replace(/[^\n\r\u2028\u2029]/gu, (char, at) => (isBlank(hidden[at]) ? " ".repeat(Buffer.byteLength(char)) : char));
 }

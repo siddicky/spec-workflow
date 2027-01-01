@@ -8,13 +8,15 @@ import { maskCommentsAndTypes, maskLanguageOf, maskNonCode } from "./mutation-ru
 import { globToRe, testPathMatcher } from "./test-paths.mjs";
 
 const { basename, dirname, extname, join } = path.posix;
-const byText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
-const sorted = (items) => [...new Set(items)].sort(byText);
+const sorted = (items) => [...new Set(items)].sort();
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // Both masks keep byte offsets, so one character per byte makes their indexes agree.
 const toBytes = (text) => Buffer.from(text).toString("latin1");
 const fromBytes = (text) => Buffer.from(text, "latin1").toString();
+
+/** A call that asks for something which cannot be answered as it stands. */
+export class UsageError extends Error {}
 
 const SCRIPT_LANGUAGES = ["javascript", "typescript"];
 
@@ -307,6 +309,7 @@ function git(repo, args, input) {
   return ran.stdout;
 }
 const gitPaths = (repo, args) => git(repo, args).toString().split("\0").filter(Boolean);
+const rootOf = (repo) => fs.realpathSync(git(repo, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/, ""));
 const commitOf = (repo, ref) => git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).toString().trim();
 
 function headCommitOrNull(repo) {
@@ -367,7 +370,7 @@ function unlinkedFolderMatcher(top) {
 
 /** As `committedFiles`, for the working tree with what git does not ignore. No file is looked up or read through a link. */
 function workingFiles(repo) {
-  const top = fs.realpathSync(git(repo, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/, ""));
+  const top = rootOf(repo);
   const isUnlinked = unlinkedFolderMatcher(top);
   const entries = new Map();
   for (const file of gitPaths(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])) {
@@ -400,9 +403,26 @@ const matchesInCode = (pattern, code, withStrings) => [...withStrings.matchAll(p
 
 const ancestorsOf = (file) => {
   const folders = [dirname(file)];
-  while (folders.at(-1) !== ".") folders.push(dirname(folders.at(-1)));
+  while (folders.at(-1) !== dirname(folders.at(-1))) folders.push(dirname(folders.at(-1)));
   return folders;
 };
+
+const LEADS_OUT = /^\.\.(?:\/|$)/;
+
+/** `file` as a path from `top`, the root of its repository. An absolute `file` may reach `top` through a link. */
+function pathFromRoot(top, file) {
+  const named = path.resolve(top, file);
+  const found = ancestorsOf(named).filter((folder) => fs.existsSync(folder))
+    .map((folder) => path.relative(top, path.join(fs.realpathSync(folder), path.relative(folder, named))))
+    .findLast((fromTop) => !LEADS_OUT.test(fromTop));
+  if (found === undefined) throw new UsageError(`${file} is not in the repository ${top}`);
+  return path.normalize(found);
+}
+
+function namedFiles(repo, files) {
+  const top = rootOf(repo);
+  return files.map((file) => pathFromRoot(top, file));
+}
 
 const SCRIPT_EXTENSIONS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".json"];
 const TYPED_SOURCES = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
@@ -487,7 +507,7 @@ function goImports({ file, code, withStrings, files, projectOf }) {
     const folders = projectOf(goModules).filter((module) => `${name}/`.startsWith(`${module.name}/`)).map((module) => join(module.folder, name.slice(module.name.length)));
     return { shown: name, candidates: folders.flatMap(filesIn).filter((candidate) => !isGoTest(candidate)), isLocal: folders.length > 0 };
   });
-  return { links: [{ shown: "its package", candidates: ownPackage, isLocal: false }, ...links], isDynamic: false, isComputed: false };
+  return { links: [{ shown: "its package", candidates: ownPackage, isLocal: false }, ...links] };
 }
 
 function classFolders(files) {
@@ -591,7 +611,7 @@ function rustImports({ file, code, projectOf }) {
     const named = segments.flatMap((name, depth) => inFolder(join(source, ...segments.slice(0, depth)), name));
     return [{ shown, candidates: [join(source, "lib.rs"), join(source, "main.rs"), ...named], isLocal: true }];
   });
-  return { links: [...modules, ...paths], isDynamic: false, isComputed: false };
+  return { links: [...modules, ...paths] };
 }
 
 const IMPORT_READERS = { javascript: scriptImports, typescript: scriptImports, python: pythonImports, go: goImports, php: phpImports, rust: rustImports };
@@ -614,7 +634,7 @@ function importsReader(files) {
     if (!isLink && !readImports) return { imports: [], isDynamic: false, problem: `${file} is in a language whose imports are not read` };
     const language = maskLanguageOf(file);
     const { links, isDynamic, isComputed } = isLink
-      ? { links: [{ shown: text, candidates: [join(dirname(file), text)], isLocal: true }], isDynamic: false, isComputed: false }
+      ? { links: [{ shown: text, candidates: [join(dirname(file), text)], isLocal: true }] }
       : readImports({ file, files, projectOf, code: toBytes(maskNonCode(text, language, MASK)), withStrings: toBytes(maskCommentsAndTypes(text, language, MASK)) });
     const found = links.map(({ candidates }) => candidates.filter((candidate) => files.entries.has(candidate)));
     const missing = links.find(({ isLocal }, index) => isLocal && found[index].length === 0);
@@ -730,19 +750,20 @@ function changedInterfaces(before, after, changed) {
  * The tests that a change can reach through static imports, or every test when the imports cannot tell.
  * @param {object} o
  * @param {string} o.repo a directory of the repository
- * @param {string[]|null} [o.changedFiles] paths from the root of the repository; null takes them from git
+ * @param {string[]|null} [o.changedFiles] absolute paths, or paths from the root of the repository; null takes them from git
  * @param {string|null} [o.base] the commit before the change; `HEAD`, if there is one, when neither it nor `head` is given
  * @param {string|null} [o.head] the commit with the change, or null for the working tree with its new files
  * @param {string[]} [o.testGlobs] the globs of test files beyond the conventions
  * @returns {{tests: string[], direct: string[], transitive: string[], interface_changed: string[], fallback_all: boolean, fallback_reason: string|null, graph_sha256: string}}
  *   `direct` are the changed tests, the tests that import a changed file and those beside it; `interface_changed` are the
  *   changed JavaScript and TypeScript files with other exports than before
+ * @throws {UsageError} when a changed file is not in the repository
  */
 export function reachableTests({ repo, changedFiles = null, base = null, head = null, testGlobs = [] }) {
   if (head !== null && base === null) throw new Error("a head needs the base to compare it with");
   const baseId = base === null ? headCommitOrNull(repo) : commitOf(repo, base);
   const headId = head === null ? null : commitOf(repo, head);
-  const changed = sorted((changedFiles ?? changedIn(repo, baseId, headId)).map((file) => path.posix.normalize(file)));
+  const changed = sorted(changedFiles ? namedFiles(repo, changedFiles) : changedIn(repo, baseId, headId));
   const before = baseId === null ? NO_FILES : committedFiles(repo, baseId);
   const present = filesAt(repo, headId);
   const graph = graphOf(withGone(present, changed.filter((file) => !present.entries.has(file))), testGlobs);

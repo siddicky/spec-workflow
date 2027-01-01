@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { reachableTests } from "../server/reachability.mjs";
+import { UsageError, reachableTests } from "../server/reachability.mjs";
 
 const USAGE = "usage: reachable-tests.mjs --repo <dir> [--base <sha>] [--head <sha>] [--changed <csv>] [--test-paths <json>] [--json]";
-
-class UsageError extends Error {}
 
 function parseFlags(args) {
   let values;

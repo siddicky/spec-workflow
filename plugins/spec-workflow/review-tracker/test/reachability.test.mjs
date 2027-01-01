@@ -106,6 +106,9 @@ const PROJECTS = {
 
 const polyglot = newRepo(Object.assign({}, ...Object.entries(PROJECTS).map(([name, { files }]) => inFolder(name, files))));
 
+const linkToPolyglot = path.join(T.root, "link-to-polyglot");
+fs.symlinkSync(polyglot.dir, linkToPolyglot);
+
 for (const [name, { changed, direct, transitive }] of Object.entries(PROJECTS)) {
   test(`P-5.1 a change in ${name} reaches the tests that import it, directly and through other files`, () => {
     const under = (files) => files.map((file) => `${name}/${file}`);
@@ -118,8 +121,10 @@ for (const [name, { changed, direct, transitive }] of Object.entries(PROJECTS)) 
     assert.match(found.graph_sha256, /^[0-9a-f]{64}$/);
     assert.equal(found.graph_sha256, buildImportGraph(polyglot.dir, { ref: "HEAD" }).graph_sha256);
 
-    const ran = runCli("--repo", path.join(polyglot.dir, name), "--changed", `${name}/${changed}, `, "--json");
-    assert.deepEqual(JSON.parse(ran.stdout), found, ran.stderr);
+    for (const root of ["", `${polyglot.dir}/`, `${linkToPolyglot}/`]) {
+      const ran = runCli("--repo", path.join(polyglot.dir, name), "--changed", `${root}${name}/${changed}, `, "--json");
+      assert.deepEqual(JSON.parse(ran.stdout), found, ran.stderr);
+    }
   });
 }
 
@@ -149,7 +154,7 @@ const IMPORT_FORMS = [
   ...[["js", "ts"], ["js", "tsx"], ["jsx", "tsx"], ["mjs", "mts"], ["cjs", "cts"]].map(([named, source]) => form("a.ts", `import "./m.${named}";`, [`m.${source}`])),
   form("a.ts", [
     '// import "./m.js"', '/* require("./m.js") */', 'const a = `import "./m.js"`;', "const b = 'require(\"./m.js\")';",
-    'x.require("./m.js");', 'import "m.js";', 'import "../../m.js";', 'type T = { a: typeof import("./m.js") };',
+    'x.require("./m.js");', 'import "m.js";', 'import "../../m.js";', 'type T = { a: typeof import("./m.js") };', 'interface I extends A<typeof import("./m.js")> { a: 1 }',
   ].join("\n"), [], { others: ["m.js"] }),
   form("x.py", "import a.b as y, c", ["a/__init__.py", "a/b.py", "c.py"]),
   form("x.py", "import os; import c", ["__init__.py", "c/__init__.py"]),
@@ -252,6 +257,7 @@ test("P-5.1 a linked file counts as its target, and no link leads out of the rep
   fs.rmSync(path.join(dir, "folder"), { recursive: true });
   fs.symlinkSync(outside, path.join(dir, "folder"));
   assert.deepEqual(reachableTests({ repo: dir, changedFiles: ["src/cart.js"] }).tests, ["test/link.test.js"]);
+  assert.deepEqual(reachableTests({ repo: dir, changedFiles: ["src/link.js"] }).tests, ["test/link.test.js"]);
   const { files, forward } = buildImportGraph(dir);
   assert.ok(!files.includes("folder/far.js"));
   assert.deepEqual(forward.get("far.js"), []);
@@ -271,6 +277,8 @@ test("P-5.1 the CLI refuses a call it cannot read and names what is wrong", () =
     [["--repo", polyglot.dir, "--test-paths", "{"], /--test-paths takes a JSON list/],
     [["--repo", polyglot.dir, "--test-paths", "{}"], /--test-paths takes a JSON list/],
     [["--repo", polyglot.dir, "--test-paths", "[1]"], /--test-paths takes a JSON list/],
+    [["--repo", polyglot.dir, "--changed", `${polyglot.dir}-other/py/shop/cart.py`], /-other\/py\/shop\/cart\.py is not in the repository/],
+    [["--repo", polyglot.dir, "--changed", "js/src/cart.js,../cart.js"], /^\.\.\/cart\.js is not in the repository/],
   ];
   for (const [args, problem] of refusals) {
     const ran = runCli(...args);
@@ -305,7 +313,7 @@ const EXPORTS = [
   ["class C {}\nexport let z;\nexport const { length } = (a) => a;", ["val:length", "val:z"]],
   ["export class C { m(a) {} }", ["cls:C"]],
   ["function f(a) {}\nclass C {}\nconst v = 1;\nexport { f, C as D, v as \"a-b\", unknown };", ["cls:D", "fn:f:1", "val:a-b", "val:unknown"]],
-  ["export { a as b, c, default as d } from \"./m\";", ["re:b:./m", "re:c:./m", "re:d:./m"]],
+  ["export { a as b, c, default as d } from \"./m\";\nexport { e }from \"./n\";", ["re:b:./m", "re:c:./m", "re:d:./m", "re:e:./n"]],
   ["export * from \"./m\";\nexport * as ns from './n';", ["re:ns:./n", "star:./m"]],
   ["export default function (a, b) {}", ["default:fn:2"]],
   ["export default async function named(a) {}", ["default:fn:1"]],
