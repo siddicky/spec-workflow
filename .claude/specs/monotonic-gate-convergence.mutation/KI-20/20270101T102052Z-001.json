@@ -1,0 +1,1668 @@
+{
+  "date": "2027-01-01T10:20:52.909Z",
+  "repo": "/Users/siddicky/Projects/spec-workflow-blood-ideas-build/.spec-ralph/worktrees/L-19",
+  "commit": "a5d3114ef32d1d1477f4d7ae1c3bb69cd6361c0d",
+  "digests": {
+    "model": "e0c7ded038986eac1f5cb652f8a3117784ba98292ec19302783074b140bf9ea7",
+    "driver": "e049884133f6462644a06d259f75ce5af1332992c61c407e0065323b4de3bb2e",
+    "view": "6624039028dd3e5fc4ccb520d63cb58ff894be3dad7a237a52370895e284b651",
+    "edit": "6acbfc5b8aa7436fe296edd2c0f16c4533f78b62d285d8cb59b6f6616daea3e4",
+    "code": {
+      "plugins/spec-workflow/review-tracker/server/impl.mjs": "83b8ed3bdf39fab23233daf1fe491957e1588a665bee747aa7292ec11fd611d3"
+    }
+  },
+  "refused": {
+    "Iterate": 215,
+    "AssignAttest": 249,
+    "FirstMiss": 351,
+    "Record": 393,
+    "Done": 0
+  },
+  "number_of_changes": 164,
+  "changes": [
+    {
+      "file": "Attest.tla",
+      "id": "comparison@26:17",
+      "line": 26,
+      "before": "Init == /\\ iter = 0",
+      "after": "Init == /\\ iter # 0",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier iter is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@26:19",
+      "line": 26,
+      "before": "Init == /\\ iter = 0",
+      "after": "Init == /\\ iter = 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@27:1",
+      "line": 27,
+      "before": "        /\\ laneStatus = \"checking\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@27:9",
+      "line": 27,
+      "before": "        /\\ laneStatus = \"checking\"",
+      "after": "        \\/ laneStatus = \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 27, col 9 to line 27, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@27:23",
+      "line": 27,
+      "before": "        /\\ laneStatus = \"checking\"",
+      "after": "        /\\ laneStatus # \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier laneStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@28:1",
+      "line": 28,
+      "before": "        /\\ taskStatus = \"open\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@28:9",
+      "line": 28,
+      "before": "        /\\ taskStatus = \"open\"",
+      "after": "        \\/ taskStatus = \"open\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 28, col 9 to line 28, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@28:23",
+      "line": 28,
+      "before": "        /\\ taskStatus = \"open\"",
+      "after": "        /\\ taskStatus # \"open\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier taskStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@29:1",
+      "line": 29,
+      "before": "        /\\ flagged = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@29:9",
+      "line": 29,
+      "before": "        /\\ flagged = FALSE",
+      "after": "        \\/ flagged = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 29, col 9 to line 29, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@29:20",
+      "line": 29,
+      "before": "        /\\ flagged = FALSE",
+      "after": "        /\\ flagged # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier flagged is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@29:22",
+      "line": 29,
+      "before": "        /\\ flagged = FALSE",
+      "after": "        /\\ flagged = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@30:1",
+      "line": 30,
+      "before": "        /\\ assigned = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@30:9",
+      "line": 30,
+      "before": "        /\\ assigned = FALSE",
+      "after": "        \\/ assigned = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 30, col 9 to line 30, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@30:21",
+      "line": 30,
+      "before": "        /\\ assigned = FALSE",
+      "after": "        /\\ assigned # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier assigned is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@30:23",
+      "line": 30,
+      "before": "        /\\ assigned = FALSE",
+      "after": "        /\\ assigned = TRUE",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@31:1",
+      "line": 31,
+      "before": "        /\\ misses = 0",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@31:9",
+      "line": 31,
+      "before": "        /\\ misses = 0",
+      "after": "        \\/ misses = 0",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 31, col 9 to line 31, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@31:19",
+      "line": 31,
+      "before": "        /\\ misses = 0",
+      "after": "        /\\ misses # 0",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier misses is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@31:21",
+      "line": 31,
+      "before": "        /\\ misses = 0",
+      "after": "        /\\ misses = 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@32:1",
+      "line": 32,
+      "before": "        /\\ needsReattest = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@32:9",
+      "line": 32,
+      "before": "        /\\ needsReattest = FALSE",
+      "after": "        \\/ needsReattest = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 32, col 9 to line 32, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@32:26",
+      "line": 32,
+      "before": "        /\\ needsReattest = FALSE",
+      "after": "        /\\ needsReattest # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier needsReattest is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@32:28",
+      "line": 32,
+      "before": "        /\\ needsReattest = FALSE",
+      "after": "        /\\ needsReattest = TRUE",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@33:1",
+      "line": 33,
+      "before": "        /\\ reviewRule \\in BOOLEAN",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@33:9",
+      "line": 33,
+      "before": "        /\\ reviewRule \\in BOOLEAN",
+      "after": "        \\/ reviewRule \\in BOOLEAN",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 33, col 9 to line 33, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@34:1",
+      "line": 34,
+      "before": "        /\\ lastUnanswered = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@34:9",
+      "line": 34,
+      "before": "        /\\ lastUnanswered = FALSE",
+      "after": "        \\/ lastUnanswered = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 34, col 9 to line 34, col 10 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@34:27",
+      "line": 34,
+      "before": "        /\\ lastUnanswered = FALSE",
+      "after": "        /\\ lastUnanswered # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier lastUnanswered is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@34:29",
+      "line": 34,
+      "before": "        /\\ lastUnanswered = FALSE",
+      "after": "        /\\ lastUnanswered = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@35:1",
+      "line": 35,
+      "before": "        /\\ repeatMiss = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@35:9",
+      "line": 35,
+      "before": "        /\\ repeatMiss = FALSE",
+      "after": "        \\/ repeatMiss = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@35:23",
+      "line": 35,
+      "before": "        /\\ repeatMiss = FALSE",
+      "after": "        /\\ repeatMiss # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier repeatMiss is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@35:25",
+      "line": 35,
+      "before": "        /\\ repeatMiss = FALSE",
+      "after": "        /\\ repeatMiss = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@39:26",
+      "line": 39,
+      "before": "Iterate == /\\ laneStatus = \"checking\"",
+      "after": "Iterate == /\\ laneStatus # \"checking\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 3"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@40:1",
+      "line": 40,
+      "before": "           /\\ iter < MaxIter",
+      "after": "",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@40:12",
+      "line": 40,
+      "before": "           /\\ iter < MaxIter",
+      "after": "           \\/ iter < MaxIter",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 40, col 12 to line 40, col 13 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@40:20",
+      "line": 40,
+      "before": "           /\\ iter < MaxIter",
+      "after": "           /\\ iter <= MaxIter",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@41:1",
+      "line": 41,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variable is not assigned: iter."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@41:12",
+      "line": 41,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           \\/ iter' = iter + 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 41, col 12 to line 41, col 13 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@41:21",
+      "line": 41,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' # iter + 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier iter is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "arithmetic@41:28",
+      "line": 41,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' = iter - 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 3"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@41:30.1",
+      "line": 41,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' = iter + 2",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 3"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@41:30.2",
+      "line": 41,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' = iter + 0",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 3"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@42:1",
+      "line": 42,
+      "before": "           /\\ laneStatus' = \"attesting\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variable is not assigned: laneStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@42:12",
+      "line": 42,
+      "before": "           /\\ laneStatus' = \"attesting\"",
+      "after": "           \\/ laneStatus' = \"attesting\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 42, col 12 to line 42, col 13 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@42:27",
+      "line": 42,
+      "before": "           /\\ laneStatus' = \"attesting\"",
+      "after": "           /\\ laneStatus' # \"attesting\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier laneStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@43:1",
+      "line": 43,
+      "before": "           /\\ flagged' \\in BOOLEAN",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variable is not assigned: flagged."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@43:12",
+      "line": 43,
+      "before": "           /\\ flagged' \\in BOOLEAN",
+      "after": "           \\/ flagged' \\in BOOLEAN",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 43, col 12 to line 43, col 13 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@44:1",
+      "line": 44,
+      "before": "           /\\ assigned' = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variable is not assigned: assigned."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@44:12",
+      "line": 44,
+      "before": "           /\\ assigned' = FALSE",
+      "after": "           \\/ assigned' = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 44, col 12 to line 44, col 13 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@44:25",
+      "line": 44,
+      "before": "           /\\ assigned' = FALSE",
+      "after": "           /\\ assigned' # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier assigned is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@44:27",
+      "line": 44,
+      "before": "           /\\ assigned' = FALSE",
+      "after": "           /\\ assigned' = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 5"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@45:1",
+      "line": 45,
+      "before": "           /\\ needsReattest' = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variable is not assigned: needsReattest."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@45:12",
+      "line": 45,
+      "before": "           /\\ needsReattest' = FALSE",
+      "after": "           \\/ needsReattest' = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 45, col 12 to line 45, col 13 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@45:30",
+      "line": 45,
+      "before": "           /\\ needsReattest' = FALSE",
+      "after": "           /\\ needsReattest' # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier needsReattest is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@45:32",
+      "line": 45,
+      "before": "           /\\ needsReattest' = FALSE",
+      "after": "           /\\ needsReattest' = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 7"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@46:1",
+      "line": 46,
+      "before": "           /\\ UNCHANGED <<taskStatus, misses, reviewRule, lastUnanswered, repeatMiss>>",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variables are not assigned: lastUnanswered, misses, repeatMiss, reviewRule, taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@46:12",
+      "line": 46,
+      "before": "           /\\ UNCHANGED <<taskStatus, misses, reviewRule, lastUnanswered, repeatMiss>>",
+      "after": "           \\/ UNCHANGED <<taskStatus, misses, reviewRule, lastUnanswered, repeatMiss>>",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variables are not assigned: lastUnanswered, misses, repeatMiss, reviewRule, taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@53:31",
+      "line": 53,
+      "before": "AssignAttest == /\\ laneStatus = \"attesting\"",
+      "after": "AssignAttest == /\\ laneStatus # \"attesting\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@54:1",
+      "line": 54,
+      "before": "                /\\ assigned' = TRUE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action AssignAttest of the next-state relation. The following variable is not assigned: assigned."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@54:17",
+      "line": 54,
+      "before": "                /\\ assigned' = TRUE",
+      "after": "                \\/ assigned' = TRUE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 54, col 17 to line 54, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@54:30",
+      "line": 54,
+      "before": "                /\\ assigned' = TRUE",
+      "after": "                /\\ assigned' # TRUE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier assigned is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@54:32",
+      "line": 54,
+      "before": "                /\\ assigned' = TRUE",
+      "after": "                /\\ assigned' = FALSE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@55:1",
+      "line": 55,
+      "before": "                /\\ misses' = IF needsReattest THEN 1 ELSE 0",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action AssignAttest of the next-state relation. The following variable is not assigned: misses."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@55:17",
+      "line": 55,
+      "before": "                /\\ misses' = IF needsReattest THEN 1 ELSE 0",
+      "after": "                \\/ misses' = IF needsReattest THEN 1 ELSE 0",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Attempted to evaluate an expression of form P /\\ Q when P was"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@55:28",
+      "line": 55,
+      "before": "                /\\ misses' = IF needsReattest THEN 1 ELSE 0",
+      "after": "                /\\ misses' # IF needsReattest THEN 1 ELSE 0",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier misses is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@55:52.1",
+      "line": 55,
+      "before": "                /\\ misses' = IF needsReattest THEN 1 ELSE 0",
+      "after": "                /\\ misses' = IF needsReattest THEN 2 ELSE 0",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 12"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@55:52.2",
+      "line": 55,
+      "before": "                /\\ misses' = IF needsReattest THEN 1 ELSE 0",
+      "after": "                /\\ misses' = IF needsReattest THEN 0 ELSE 0",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 12"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@55:59",
+      "line": 55,
+      "before": "                /\\ misses' = IF needsReattest THEN 1 ELSE 0",
+      "after": "                /\\ misses' = IF needsReattest THEN 1 ELSE 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 7"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@56:1",
+      "line": 56,
+      "before": "                /\\ needsReattest' = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action AssignAttest of the next-state relation. The following variable is not assigned: needsReattest."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@56:17",
+      "line": 56,
+      "before": "                /\\ needsReattest' = FALSE",
+      "after": "                \\/ needsReattest' = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 56, col 17 to line 56, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@56:35",
+      "line": 56,
+      "before": "                /\\ needsReattest' = FALSE",
+      "after": "                /\\ needsReattest' # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier needsReattest is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@56:37",
+      "line": 56,
+      "before": "                /\\ needsReattest' = FALSE",
+      "after": "                /\\ needsReattest' = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 67, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@57:1",
+      "line": 57,
+      "before": "                /\\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action AssignAttest of the next-state relation. The following variables are not assigned: flagged, iter, laneStatus, lastUnanswered, repeatMiss, reviewRule, taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@57:17",
+      "line": 57,
+      "before": "                /\\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>",
+      "after": "                \\/ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action AssignAttest of the next-state relation. The following variables are not assigned: assigned, misses, needsReattest."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@64:31",
+      "line": 64,
+      "before": "FirstMiss(v) == /\\ laneStatus = \"attesting\"",
+      "after": "FirstMiss(v) == /\\ laneStatus # \"attesting\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 9"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@65:1",
+      "line": 65,
+      "before": "                /\\ assigned",
+      "after": "",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 6"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@65:17",
+      "line": 65,
+      "before": "                /\\ assigned",
+      "after": "                \\/ assigned",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 65, col 17 to line 65, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@66:1",
+      "line": 66,
+      "before": "                /\\ flagged",
+      "after": "",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 76, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@66:17",
+      "line": 66,
+      "before": "                /\\ flagged",
+      "after": "                \\/ flagged",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 66, col 17 to line 66, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@67:1",
+      "line": 67,
+      "before": "                /\\ misses < 1",
+      "after": "",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 13"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@67:17",
+      "line": 67,
+      "before": "                /\\ misses < 1",
+      "after": "                \\/ misses < 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 67, col 17 to line 67, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@67:27",
+      "line": 67,
+      "before": "                /\\ misses < 1",
+      "after": "                /\\ misses <= 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 13"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@67:29.1",
+      "line": 67,
+      "before": "                /\\ misses < 1",
+      "after": "                /\\ misses < 2",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 13"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@67:29.2",
+      "line": 67,
+      "before": "                /\\ misses < 1",
+      "after": "                /\\ misses < 0",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 9"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@68:1",
+      "line": 68,
+      "before": "                /\\ v \\in Verdicts",
+      "after": "",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@68:17",
+      "line": 68,
+      "before": "                /\\ v \\in Verdicts",
+      "after": "                \\/ v \\in Verdicts",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 68, col 17 to line 68, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@69:1",
+      "line": 69,
+      "before": "                /\\ assigned' = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action FirstMiss of the next-state relation. The following variable is not assigned: assigned."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@69:17",
+      "line": 69,
+      "before": "                /\\ assigned' = FALSE",
+      "after": "                \\/ assigned' = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 69, col 17 to line 69, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@69:30",
+      "line": 69,
+      "before": "                /\\ assigned' = FALSE",
+      "after": "                /\\ assigned' # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier assigned is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@69:32",
+      "line": 69,
+      "before": "                /\\ assigned' = FALSE",
+      "after": "                /\\ assigned' = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 10"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@70:1",
+      "line": 70,
+      "before": "                /\\ needsReattest' = TRUE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action FirstMiss of the next-state relation. The following variable is not assigned: needsReattest."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@70:17",
+      "line": 70,
+      "before": "                /\\ needsReattest' = TRUE",
+      "after": "                \\/ needsReattest' = TRUE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 70, col 17 to line 70, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@70:35",
+      "line": 70,
+      "before": "                /\\ needsReattest' = TRUE",
+      "after": "                /\\ needsReattest' # TRUE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier needsReattest is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@70:37",
+      "line": 70,
+      "before": "                /\\ needsReattest' = TRUE",
+      "after": "                /\\ needsReattest' = FALSE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 12"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@71:1",
+      "line": 71,
+      "before": "                /\\ misses' = 1",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action FirstMiss of the next-state relation. The following variable is not assigned: misses."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@71:17",
+      "line": 71,
+      "before": "                /\\ misses' = 1",
+      "after": "                \\/ misses' = 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 71, col 17 to line 71, col 18 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@71:28",
+      "line": 71,
+      "before": "                /\\ misses' = 1",
+      "after": "                /\\ misses' # 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier misses is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@71:30.1",
+      "line": 71,
+      "before": "                /\\ misses' = 1",
+      "after": "                /\\ misses' = 2",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 9"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@71:30.2",
+      "line": 71,
+      "before": "                /\\ misses' = 1",
+      "after": "                /\\ misses' = 0",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 9"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@72:1",
+      "line": 72,
+      "before": "                /\\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action FirstMiss of the next-state relation. The following variables are not assigned: flagged, iter, laneStatus, lastUnanswered, repeatMiss, reviewRule, taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@72:17",
+      "line": 72,
+      "before": "                /\\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>",
+      "after": "                \\/ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action FirstMiss of the next-state relation. The following variables are not assigned: assigned, misses, needsReattest."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@78:29",
+      "line": 78,
+      "before": "  LET unanswered == flagged /\\ a = \"NONE\"",
+      "after": "  LET unanswered == flagged \\/ a = \"NONE\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@78:34",
+      "line": 78,
+      "before": "  LET unanswered == flagged /\\ a = \"NONE\"",
+      "after": "  LET unanswered == flagged /\\ a # \"NONE\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@79:26",
+      "line": 79,
+      "before": "      problem == flagged /\\ a = \"PROBLEM\"",
+      "after": "      problem == flagged \\/ a = \"PROBLEM\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@79:31",
+      "line": 79,
+      "before": "      problem == flagged /\\ a = \"PROBLEM\"",
+      "after": "      problem == flagged /\\ a # \"PROBLEM\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@80:29",
+      "line": 80,
+      "before": "      demoteUnanswered == v = \"FIXED\" /\\ unanswered /\\",
+      "after": "      demoteUnanswered == v # \"FIXED\" /\\ unanswered /\\",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@80:39",
+      "line": 80,
+      "before": "      demoteUnanswered == v = \"FIXED\" /\\ unanswered /\\",
+      "after": "      demoteUnanswered == v = \"FIXED\" \\/ unanswered /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 80, col 39 to line 80, col 40 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@80:53",
+      "line": 80,
+      "before": "      demoteUnanswered == v = \"FIXED\" /\\ unanswered /\\",
+      "after": "      demoteUnanswered == v = \"FIXED\" /\\ unanswered \\/",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 80, col 39 to line 80, col 40 of module Attest and \\lor."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@81:45",
+      "line": 81,
+      "before": "                          (DemoteUnanswered = \"always\" \\/ (DemoteUnanswered = \"review_rule\" /\\ reviewRule))",
+      "after": "                          (DemoteUnanswered # \"always\" \\/ (DemoteUnanswered = \"review_rule\" /\\ reviewRule))",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@81:56",
+      "line": 81,
+      "before": "                          (DemoteUnanswered = \"always\" \\/ (DemoteUnanswered = \"review_rule\" /\\ reviewRule))",
+      "after": "                          (DemoteUnanswered = \"always\" /\\ (DemoteUnanswered = \"review_rule\" /\\ reviewRule))",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@81:77",
+      "line": 81,
+      "before": "                          (DemoteUnanswered = \"always\" \\/ (DemoteUnanswered = \"review_rule\" /\\ reviewRule))",
+      "after": "                          (DemoteUnanswered = \"always\" \\/ (DemoteUnanswered # \"review_rule\" /\\ reviewRule))",
+      "outcome": "open",
+      "by": "comparison",
+      "detail": "Broken.cfg: only the original model can take Record(\"FIXED\", \"NONE\", FALSE): repeatMiss = TRUE, reviewRule = TRUE, lastUnanswered = TRUE, misses = 1, flagged = TRUE, taskStatus = \"done\", laneStatus = \"done\", iter = 1, after Init: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 0, flagged = FALSE, taskStatus = \"open\", laneStatus = \"checking\", iter = 0; Iterate: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 0, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1; AssignAttest: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 0, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1; FirstMiss(\"FIXED\"): repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 1, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1; AssignAttest: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 1, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@81:93",
+      "line": 81,
+      "before": "                          (DemoteUnanswered = \"always\" \\/ (DemoteUnanswered = \"review_rule\" /\\ reviewRule))",
+      "after": "                          (DemoteUnanswered = \"always\" \\/ (DemoteUnanswered = \"review_rule\" \\/ reviewRule))",
+      "outcome": "open",
+      "by": "comparison",
+      "detail": "Broken.cfg: only the original model can take Record(\"FIXED\", \"NONE\", FALSE): repeatMiss = TRUE, reviewRule = TRUE, lastUnanswered = TRUE, misses = 1, flagged = TRUE, taskStatus = \"done\", laneStatus = \"done\", iter = 1, after Init: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 0, flagged = FALSE, taskStatus = \"open\", laneStatus = \"checking\", iter = 0; Iterate: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 0, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1; AssignAttest: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 0, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1; FirstMiss(\"FIXED\"): repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 1, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1; AssignAttest: repeatMiss = FALSE, reviewRule = TRUE, lastUnanswered = FALSE, misses = 1, flagged = TRUE, taskStatus = \"open\", laneStatus = \"attesting\", iter = 1"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@82:26",
+      "line": 82,
+      "before": "      demoteProblem == v = \"FIXED\" /\\ problem",
+      "after": "      demoteProblem == v # \"FIXED\" /\\ problem",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 3, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@82:36",
+      "line": 82,
+      "before": "      demoteProblem == v = \"FIXED\" /\\ problem",
+      "after": "      demoteProblem == v = \"FIXED\" \\/ problem",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@83:41",
+      "line": 83,
+      "before": "      contradiction == demoteUnanswered \\/ demoteProblem",
+      "after": "      contradiction == demoteUnanswered /\\ demoteProblem",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@85:24",
+      "line": 85,
+      "before": "      closes == stance = \"FIXED\" \\/",
+      "after": "      closes == stance # \"FIXED\" \\/",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@85:34",
+      "line": 85,
+      "before": "      closes == stance = \"FIXED\" \\/",
+      "after": "      closes == stance = \"FIXED\" /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@86:25",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance # \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@86:37",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" \\/ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 86, col 37 to line 86, col 38 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@86:50",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" /\\ converges \\/ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 86, col 37 to line 86, col 38 of module Attest and \\lor."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "negation@86:53",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" /\\ converges /\\ contradiction /\\ ~problem /\\ ~unanswered)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@86:68",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction \\/ ~problem /\\ ~unanswered)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 86, col 50 to line 86, col 51 of module Attest and \\lor."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "negation@86:71",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ problem /\\ ~unanswered)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@86:80",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem \\/ ~unanswered)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 86, col 68 to line 86, col 69 of module Attest and \\lor."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "negation@86:83",
+      "line": 86,
+      "before": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ ~unanswered)",
+      "after": "                (stance = \"PARTIAL\" /\\ converges /\\ ~contradiction /\\ ~problem /\\ unanswered)",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@87:20",
+      "line": 87,
+      "before": "  IN /\\ laneStatus = \"attesting\"",
+      "after": "  IN /\\ laneStatus # \"attesting\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@88:1",
+      "line": 88,
+      "before": "     /\\ assigned",
+      "after": "",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 5"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@88:6",
+      "line": 88,
+      "before": "     /\\ assigned",
+      "after": "     \\/ assigned",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 88, col 6 to line 88, col 7 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@89:1",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@89:6",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "     \\/ ~(unanswered /\\ misses < 1)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 89, col 6 to line 89, col 7 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "negation@89:9",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "     /\\ (unanswered /\\ misses < 1)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@89:22",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "     /\\ ~(unanswered \\/ misses < 1)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@89:32",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "     /\\ ~(unanswered /\\ misses <= 1)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 14"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@89:34.1",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "     /\\ ~(unanswered /\\ misses < 2)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 14"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "number@89:34.2",
+      "line": 89,
+      "before": "     /\\ ~(unanswered /\\ misses < 1)",
+      "after": "     /\\ ~(unanswered /\\ misses < 0)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 8"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@90:1",
+      "line": 90,
+      "before": "     /\\ assigned' = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: assigned."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@90:6",
+      "line": 90,
+      "before": "     /\\ assigned' = FALSE",
+      "after": "     \\/ assigned' = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 90, col 6 to line 90, col 7 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@90:19",
+      "line": 90,
+      "before": "     /\\ assigned' = FALSE",
+      "after": "     /\\ assigned' # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier assigned is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "boolean@90:21",
+      "line": 90,
+      "before": "     /\\ assigned' = FALSE",
+      "after": "     /\\ assigned' = TRUE",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@91:1",
+      "line": 91,
+      "before": "     /\\ lastUnanswered' = unanswered",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: lastUnanswered."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@91:6",
+      "line": 91,
+      "before": "     /\\ lastUnanswered' = unanswered",
+      "after": "     \\/ lastUnanswered' = unanswered",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 91, col 6 to line 91, col 7 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@91:25",
+      "line": 91,
+      "before": "     /\\ lastUnanswered' = unanswered",
+      "after": "     /\\ lastUnanswered' # unanswered",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier lastUnanswered is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@92:1",
+      "line": 92,
+      "before": "     /\\ repeatMiss' = (repeatMiss \\/ unanswered)",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: repeatMiss."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@92:6",
+      "line": 92,
+      "before": "     /\\ repeatMiss' = (repeatMiss \\/ unanswered)",
+      "after": "     \\/ repeatMiss' = (repeatMiss \\/ unanswered)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 92, col 6 to line 92, col 7 of module Attest and \\land."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@92:21",
+      "line": 92,
+      "before": "     /\\ repeatMiss' = (repeatMiss \\/ unanswered)",
+      "after": "     /\\ repeatMiss' # (repeatMiss \\/ unanswered)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier repeatMiss is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@92:35",
+      "line": 92,
+      "before": "     /\\ repeatMiss' = (repeatMiss \\/ unanswered)",
+      "after": "     /\\ repeatMiss' = (repeatMiss /\\ unanswered)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 13, line 14"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@93:1",
+      "line": 93,
+      "before": "     /\\ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@93:6",
+      "line": 93,
+      "before": "     /\\ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "after": "     \\/ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: assigned, flagged, iter, laneStatus, lastUnanswered, misses, needsReattest, repeatMiss, reviewRule."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@93:21",
+      "line": 93,
+      "before": "     /\\ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "after": "     /\\ taskStatus' # IF closes THEN \"done\" ELSE taskStatus",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier taskStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@94:1",
+      "line": 94,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: laneStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@94:6",
+      "line": 94,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "     \\/ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: assigned, flagged, iter, lastUnanswered, misses, needsReattest, repeatMiss, reviewRule, taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@94:21",
+      "line": 94,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "     /\\ laneStatus' # IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier laneStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "comparison@94:58",
+      "line": 94,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter > MaxIter THEN \"returned\" ELSE \"checking\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 84, line 15"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "condition@95:1",
+      "line": 95,
+      "before": "     /\\ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: flagged, iter, misses, needsReattest, reviewRule."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@95:6",
+      "line": 95,
+      "before": "     /\\ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>",
+      "after": "     \\/ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: assigned, laneStatus, lastUnanswered, repeatMiss, taskStatus."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@108:9",
+      "line": 108,
+      "before": "        \\/ AssignAttest",
+      "after": "        /\\ AssignAttest",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 108, col 9 to line 108, col 10 of module Attest and \\lor."
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@109:9",
+      "line": 109,
+      "before": "        \\/ \\E v \\in Verdicts : FirstMiss(v)",
+      "after": "        /\\ \\E v \\in Verdicts : FirstMiss(v)",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "line 110, col 15 to line 110, col 15 of module Attest: Multiply-defined symbol 'v': this definition or declaration conflicts"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@110:9",
+      "line": 110,
+      "before": "        \\/ \\E v \\in Verdicts, a \\in Answers, c \\in BOOLEAN : Record(v, a, c)",
+      "after": "        /\\ \\E v \\in Verdicts, a \\in Answers, c \\in BOOLEAN : Record(v, a, c)",
+      "outcome": "caught",
+      "by": "witness",
+      "detail": "the witness is not reached in 2 distinct states"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@111:9",
+      "line": 111,
+      "before": "        \\/ Done",
+      "after": "        /\\ Done",
+      "outcome": "caught",
+      "by": "witness",
+      "detail": "the witness is not reached in 2 distinct states"
+    },
+    {
+      "file": "Attest.tla",
+      "id": "logical@113:14",
+      "line": 113,
+      "before": "Spec == Init /\\ [][Next]_vars",
+      "after": "Spec == Init \\/ [][Next]_vars",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "The configuration file did not specify the initial state predicate."
+    },
+    {
+      "file": "Rules.tla",
+      "id": "comparison@5:35",
+      "line": 5,
+      "before": "NoCloseOnUnanswered == taskStatus = \"done\" => ~lastUnanswered",
+      "after": "NoCloseOnUnanswered == taskStatus # \"done\" => ~lastUnanswered",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    },
+    {
+      "file": "Rules.tla",
+      "id": "negation@5:47",
+      "line": 5,
+      "before": "NoCloseOnUnanswered == taskStatus = \"done\" => ~lastUnanswered",
+      "after": "NoCloseOnUnanswered == taskStatus = \"done\" => lastUnanswered",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseOnUnanswered is violated"
+    }
+  ],
+  "logs": {
+    "sha256": "4cb2ccdc822b7778ba854f0e3b6e5e06347700cfbb5c92ed8b79be5ceb55f1b6",
+    "runs": 133
+  }
+}
