@@ -28,6 +28,7 @@ import { NotPlaced, commitWithTest, pathIn, quoted, refuseCommitsWith, storedByt
 import { bodyProof } from "../server/body-proof.mjs";
 import { vitestReportFlags } from "../server/vitest-reporter.mjs";
 import { gitReportedPath } from "../server/reference-oracle.mjs";
+import { parseEffectsLine, scanEffectSurface } from "../server/effect-surface.mjs";
 import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
@@ -87,6 +88,8 @@ const FLAGS = [
   "test-lifecycle",
   // the commit that the lane's branch was at when its last recorded try ended, or that it starts from
   "try-base",
+  // the effects the task's step declares ("none" or a comma-separated list): result.json's effect_surface then names the undeclared ones
+  "declared-effects",
 ];
 
 export class InfraError extends Error {}
@@ -903,7 +906,19 @@ function testChangeOrNull(...args) {
   }
 }
 
-export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
+function effectSurfaceOrReason(scan) {
+  try {
+    return scanEffectSurface(scan);
+  } catch (e) {
+    return { not_measured: e.message };
+  }
+}
+
+/**
+ * What `diffBase..headSha` changed. The effect surface is measured only when `declaredEffects` is given: the effects the step
+ * declares, or null when it declares none. The server leaves it out and measures the surface itself.
+ */
+export function diffFacts(wt, diffBase, headSha, checks, testGlobs = [], declaredEffects = undefined) {
   const effectiveBase = resolveDiffBase(wt, diffBase, headSha);
   const changed = changedFiles(wt, effectiveBase, headSha);
   const inputs = checkInputs(wt, effectiveBase, checks);
@@ -925,6 +940,7 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
       added: tests.filter((f) => f.status === "A").map((f) => f.path),
     },
     test_change: testChangeOrNull(wt, effectiveBase, headSha, changed, isTest),
+    ...(declaredEffects !== undefined && { effect_surface: effectSurfaceOrReason({ repo: wt, base: effectiveBase, head: headSha, testGlobs, declaredEffects }) }),
   };
 }
 
@@ -2020,6 +2036,8 @@ async function laneIter(flags, outDir, partial) {
     }
     if (!Array.isArray(testGlobs) || !testGlobs.every((g) => typeof g === "string" && g)) throw new InfraError("--test-paths needs a JSON array of glob strings");
   }
+  const { declared: declaredEffects, problems: effectProblems } = flags["declared-effects"] === undefined ? { declared: null, problems: [] } : parseEffectsLine(flags["declared-effects"]);
+  if (effectProblems.length) throw new InfraError(`--declared-effects: ${effectProblems.join("; ")}`);
   const setup = readSetup(flags["setup-file"]);
   const secretFiles = readSecretFiles(flags["secret-files-file"]);
   const twinPlan = readTwinsFile(flags["twins-file"]);
@@ -2066,7 +2084,7 @@ async function laneIter(flags, outDir, partial) {
   const runSetupCmd = async (cmd, log) =>
     ({ cmd, ...setupRow(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log }), testLifecycle) });
   const factsAt = (revision) => {
-    const { test_change, ...facts } = diffFacts(wt, diffBase, revision, checks, testGlobs);
+    const { test_change, ...facts } = diffFacts(wt, diffBase, revision, checks, testGlobs, declaredEffects);
     return { ...facts, ...(testLifecycle && { test_change }) };
   };
 
