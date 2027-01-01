@@ -66,6 +66,7 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     "pytest --last-failed",
     "vendor/bin/phpunit",
     "./vendor/bin/pest",
+    "pyt\\\nest",
   ];
   for (const cwd of layouts) for (const command of bare) assertBlocked(command, cwd, REACHABLE_TESTS);
   for (const command of bare) {
@@ -179,7 +180,7 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
   fs.symlinkSync(path.join(large, "__tests__"), path.join(large, "absolute"));
   fs.symlinkSync("../four-tests", path.join(large, "outside"));
   fs.symlinkSync("../../missing/.git", path.join(large, "detached/.git"));
-  for (const i of numbered(40, (n) => n)) fs.symlinkSync(i === 1 ? "__tests__" : `hop${i - 1}`, path.join(large, `hop${i}`));
+  for (const i of numbered(41, (n) => n)) fs.symlinkSync(i === 1 ? "__tests__" : `hop${i - 1}`, path.join(large, `hop${i}`));
   const targeted = [
     "jest __tests__/cart.js",
     "npx vitest run test/t1.test.js test/t2.test.js --reporter dot",
@@ -206,6 +207,8 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "jest -- __tests__/cart.js",
     "jest --ci -- __tests__/cart.js",
     "node node_modules/.bin/jest __tests__/cart.js",
+    "node tools/time jest",
+    "php tools/time pest",
     "python3 -m pytest -k tax",
     "jest __tests__/cart.js > /tmp/out-$(date +%s).log",
     "vitest -t 'adds the tax'",
@@ -245,6 +248,8 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
   assertBlocked("SPEC_RALPH_ALLOW_FULL_SUITE=0 jest", large);
   assertBlocked("pytest pytest.ini", large, REACHABLE_TESTS);
   assertBlocked("jest loop/cart.js", large, REACHABLE_TESTS);
+  assertBlocked("jest hop41/cart.js", large, REACHABLE_TESTS);
+  assertBlocked("jest --config __tests__ cart.js", large, REACHABLE_TESTS);
   assert.equal(runHook("jest", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 0);
   assert.equal(runHook("node --test", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 2);
 
