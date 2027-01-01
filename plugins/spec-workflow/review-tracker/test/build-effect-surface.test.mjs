@@ -178,6 +178,20 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
   assert.equal(parsed.tasks[3].step_text, `${beforeBody}${filledToTheLimit}`);
   assert.match(preview.tasks[3].clipped, new RegExp(`^step text cut at ${STEP_CLIP} chars`));
   assert.equal(preview.tasks[0].clipped, undefined);
+
+  const WRITTEN = {
+    "**Effects**: fs, `net`": ["fs", "net"],
+    "* _Effects:_ **fs**, `net`": ["fs", "net"],
+    "_**Effects:**_ fs net": ["fs", "net"],
+    "**Effects: `fs, net`**": ["fs", "net"],
+    "Effects: **`none`**": [],
+    "Effects: `fs": null,
+    "Effects: _dep_s_": null,
+    "**Effects: n**one**": null,
+  };
+  const forms = parsePlan(planText(Object.keys(WRITTEN).map((effects, i) => ({ file: `src/w${i}.mjs`, effects }))), process.env.PATH, repo);
+  const isUnknown = (step) => forms.problems.some((problem) => problem.startsWith(`step ${step}: Effects: unknown effect`));
+  assert.deepEqual(forms.tasks.map((task, i) => (isUnknown(i + 1) ? null : task.declared_effects)), Object.values(WRITTEN));
 });
 
 test("P-2.2 an undeclared dependency change stops the iteration on git's facts, and an approval of the file lets it through", async () => {
@@ -297,10 +311,12 @@ const reviewedBuild = once(async () => {
     "E-1 OK without a reason": [J, "FLAG E-1: OK", E2],
     "E-1 PROBLEM without a reason": [J, "FLAG E-1: PROBLEM —", E2],
     "E-1 PROBLEM": [J, "FLAG E-1: PROBLEM — unauthorized file access", E2],
+    "J-1 left out again": [E1, E2],
+    "E-1 OK without a reason again": ["FLAG E-1: OK", E2],
     "all OK": [J, E1, E2],
   };
   for (const [name, flags] of Object.entries(ANSWERS)) {
-    changeState(run, beforeAnswer);
+    changeState(run, beforeAnswer, ({ lanes: [lane] }) => { if (name.endsWith("again")) lane.attest.flag_misses = 1; });
     answered[name] = await answerReview(run, first.lane.lane_id, asked, ...flags, fixed("T-1"));
   }
 
@@ -345,6 +361,9 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   assert.deepEqual(outcome(answered["E-1 PROBLEM without a reason"]), reattest("E-1"));
   assert.equal(answered["E-1 PROBLEM"].stance, "PARTIAL");
   assert.match(answered["E-1 PROBLEM"].evidence, /FLAG E-1 \(src\/f1\.mjs\) was answered PROBLEM — unauthorized file access/);
+  assert.equal(answered["J-1 left out again"].stance, "FIXED");
+  assert.equal(answered["E-1 OK without a reason again"].stance, "PARTIAL");
+  assert.match(answered["E-1 OK without a reason again"].evidence, /effect flag\(s\) E-1 were left .* \| attester: read the diff$/);
   assert.equal(answered["all OK"].stance, "FIXED");
 
   assert.deepEqual(second.flags, [{ ...E[1], id: "E-1", file: "src/f2.mjs", why: "`fetch(` reaches net, and the step declares only fs" }]);
