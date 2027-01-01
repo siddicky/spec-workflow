@@ -1,0 +1,57 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 102 and seed 2148796834134898393 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 48825] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.F8CbWA/run3/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.F8CbWA/run3/Converge.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Converge
+Semantic processing of module Rules
+Starting... (2026-12-31 19:48:38)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-31 19:48:38.
+Error: Invariant NoCloseWithoutCredit is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = FALSE
+/\ notesHeld = FALSE
+/\ earlierFinding = FALSE
+/\ laneStatus = "checking"
+/\ unsettled = FALSE
+/\ iter = 0
+
+State 2: <Iterate line 45, col 12 to line 51, col 86 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = FALSE
+/\ notesHeld = FALSE
+/\ earlierFinding = FALSE
+/\ laneStatus = "attesting"
+/\ unsettled = FALSE
+/\ iter = 1
+
+State 3: <TakeOver line 61, col 13 to line 64, col 95 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "open"
+/\ verified = TRUE
+/\ notesHeld = FALSE
+/\ earlierFinding = FALSE
+/\ laneStatus = "attesting"
+/\ unsettled = FALSE
+/\ iter = 1
+
+State 4: <Record line 84, col 6 to line 93, col 22 of module Converge>
+/\ credit = "none"
+/\ taskStatus = "done"
+/\ verified = TRUE
+/\ notesHeld = FALSE
+/\ earlierFinding = TRUE
+/\ laneStatus = "done"
+/\ unsettled = FALSE
+/\ iter = 1
+
+103 states generated, 30 distinct states found, 21 states left on queue.
+The depth of the complete state graph search is 4.
+The average outdegree of the complete state graph is 4 (minimum is 3, the maximum 6 and the 95th percentile is 6).
+Finished in 00s at (2026-12-31 19:48:38)
