@@ -217,6 +217,60 @@ A step becomes one task, and a task has one acceptance decision. The attester ju
 4. **Integrated scenario.** One browser run.      Depends on: step 2, step 3
 ```
 
+### A fix round
+
+Review findings on your own pull request are fixed in rounds, one spec and plan per round (spec-flow, "Fix round"). The plan has one step per finding. Each step delivers its finding's criterion and has its own `Verification profile: bug-fix`, so no `## Verification profile` section stands for the whole plan. A round with two findings:
+
+```markdown
+# Review round 1: JSON export
+> Status: APPROVED by user on 2026-11-20
+
+## Service status
+None: no step depends on a service.
+
+## Stakes
+- Never acceptable: a record dropped from the export without an error.
+- Routine scale and workflow: up to 10,000 records, run by hand.
+- Acceptable to ship and fix later: a slow export of a very large table.
+- Moves money or ownership: no
+- Owner of money, compliance and trust and safety: the operator
+
+## Steps
+1. **Empty store.** An export of an empty store writes nothing.
+   Depends on: none
+   Builds on: `src/export/json.ts` (`toJson`)
+   Files: `src/export/json.ts`, `test/json-empty.test.ts`
+   Acceptance condition: the finding's test passes, and before the fix it failed with the line the spec records.
+   Falsifying example: an empty store still writes one blank line.
+   Verification profile: bug-fix
+   - failing-before: AC-1
+   - passing-after: AC-1
+2. **Repeated field name.** A field named twice is written once.
+   Depends on: none
+   Builds on: `src/cli.ts` (flag parsing)
+   Files: `src/cli.ts`, `test/cli-repeated.test.ts`
+   Acceptance condition: the finding's test passes, and before the fix it failed with the line the spec records.
+   Falsifying example: `--fields id,id` still writes `id` twice.
+   Verification profile: bug-fix
+   - failing-before: AC-2
+   - passing-after: AC-2
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | [behavioral_test] [new] `npx vitest run test/json-empty.test.ts` |
+| AC-2 | 2 | [behavioral_test] [new] `npx vitest run test/cli-repeated.test.ts` |
+
+## Pins
+- P-1.1 [AC-1.E1] an export of an empty store writes no byte to stdout
+  Wrong answer: writes one blank line
+- P-2.1 [AC-2.E1] `--fields id,id` writes each record with one `id`
+  Wrong answer: writes `id` twice
+
+## Verification
+- `npm test`
+```
+
 ### AC trace table
 
 Three columns: `| AC | Delivering step | Verified by |`. The check is the first backticked command in the last column whose program resolves on your login `PATH`.
