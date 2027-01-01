@@ -17,6 +17,20 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.53.0 - a build says when it did not converge, and a pull request then needs your decision (review-tracker 1.52.0)
+
+- **Did not converge.** The report and the close result of a build that stopped at the wave cap or was aborted list what is still open. No pull request without your decision, which `record_ship_decision` stores with your words.
+- **Questions for the owner.** A known issue about money, compliance or trust and safety carries an owner mark. You are asked about each one before a pull request.
+- **Failure tables.** A plan that moves money or ownership lists, for each outbound call, what happens when the answer is lost, late or repeated, or after a switch. `contract-check.mjs` refuses a gap.
+- **Fixes and production size.** Reviewers ask whether a fix removes the cause or quiets the check. A plan states the production size of each new query, loop and scheduled job.
+- **Specs.** The Stakes say whether the work moves money or ownership and who owns that risk. A new `## Environment` section lists variables, grants, secrets and migration numbers.
+- **Migration numbers.** `migration-check.mjs` compares a build's new migrations with the other long-lived branches before the final brief.
+- **Fix rounds.** Review findings on your own pull request are fixed in rounds, each finding with a test that fails first.
+- **Guards before the pull request.** After a complete build that moves money or ownership, `/spec-guard` is the recommended next step.
+- **Records are kept.** A copy of each build's tracker file and report stays in the state folder, and `list_runs` shows it as `record_path`.
+- **Open builds** keep their rules for the decision, the prompts and the final brief.
+- **Start a new session after the update.** The skills need review-tracker 1.52.0.
+
 ## 0.52.0 - new rules for a build's tests, off by default (review-tracker 1.51.0)
 
 - **Off by default.** `--test-lifecycle on` on `/spec-ralph` or `/spec-flow` turns the new rules on for one new build. Nothing changes for a build without it. Open builds keep the rules they were created with.

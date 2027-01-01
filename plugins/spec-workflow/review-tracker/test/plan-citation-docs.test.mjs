@@ -102,21 +102,25 @@ test("P-7.2 the five known issues, and no other row of their files, name this sp
   assert.deepEqual(fixedHere("acceptance-contracts"), [["KI-12", FIXED_BY]]);
 });
 
-test("P-7.3 the manifests, the marketplace entry, the server and the release notes agree on the version", async () => {
+test("P-14.1 the manifests, the marketplace entry, the server, the release notes and the skills agree on the version", async () => {
   for (const dir of ["", ".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) {
-    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.52.0", dir || "plugin root");
+    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.53.0", dir || "plugin root");
   }
   const entry = readJson(REPO_ROOT, ".claude-plugin", "marketplace.json").plugins.find((plugin) => plugin.name === "spec-workflow");
-  assert.equal(entry.version, "0.52.0");
-  includes(entry.description, "(tracker 1.51.0)");
+  assert.equal(entry.version, "0.53.0");
+  includes(entry.description, "(tracker 1.52.0)");
   const { server_version } = await tools.list_runs.run({});
-  assert.equal(server_version, "1.51.0");
+  assert.equal(server_version, "1.52.0");
   assert.equal(readJson(TRACKER_ROOT, "server", "package.json").version, server_version);
   const lock = readJson(TRACKER_ROOT, "server", "package-lock.json");
   assert.deepEqual([lock.version, lock.packages[""].version], [server_version, server_version]);
   const releases = visible(PLUGIN_ROOT, "README.md").filter((line) => /^## \d/.test(line));
-  assert.match(releases[0], /^## 0\.52\.0 .*\(review-tracker 1\.51\.0\)$/);
-  assert.match(releases[1], /^## 0\.51\.1 /);
+  assert.match(releases[0], /^## 0\.53\.0 .*\(review-tracker 1\.52\.0\)$/);
+  assert.match(releases[1], /^## 0\.52\.0 /);
+  for (const name of ["spec-ralplan", "spec-ralph", "spec-flow"]) {
+    const minimums = readText(PLUGIN_ROOT, "skills", name, "SKILL.md").match(/\b1\.5\d\.\d+/g);
+    assert.deepEqual([...new Set(minimums)], [server_version], name);
+  }
 });
 
 test("P-7.4 the server gains no dependency and the tests have no package of their own", () => {
