@@ -7,7 +7,7 @@ import { cleanChildEnv, initGitRepo, setupTestEnv, TRACKER_ROOT } from "./helper
 import {
   EFFECT_KINDS, formatEffectPromptSection, formatEffectReportSection, isManifestOrLockfile, parseEffectsLine, scanEffectSurface,
 } from "../server/effect-surface.mjs";
-import { maskCommentsAndTypes, maskNonCode } from "../server/mutation-rules.mjs";
+import { maskCommentsAndTypes, maskNonCode, mutationsOf } from "../server/mutation-rules.mjs";
 
 let env;
 after(() => env?.cleanup());
@@ -35,6 +35,7 @@ function repoWith(name, files) {
 }
 
 const runCli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", env: cleanChildEnv() });
+const includesAll = (text, parts) => assert.deepEqual(parts.filter((part) => !text.includes(part)), [], text);
 const placed = (effects) => effects.map(({ file, line, kind, match }) => [file, line, kind, match]);
 
 const SOURCES = {
@@ -50,6 +51,7 @@ const SOURCES = {
     ["export const url = `${process.env.API}/v1`;", "env", "process.env"],
     ["export const got = await fetch(url);", "net", "fetch("],
     ["export const fresh = new Date();", "clock", "new Date()"],
+    ['const dns = require("node:dns");', "net", "node:dns"],
   ],
   "src/b.ts": [
     ['import fs, { type Stats } from "fs";', "fs", "fs"],
@@ -234,6 +236,14 @@ test("P-1.2: every changed dependency, lockfile and deleted manifest is in new_d
   const renamed = repo.commit({ "package.json": null, "package.json.bak": MANIFESTS["package.json"].after });
   assert.deepEqual(scanEffectSurface({ repo: repo.dir, base: head, head: renamed }).new_deps.map(({ name, change }) => [name, change]),
     [["kept", "removed"], ["moved", "removed"], ["fresh", "removed"]]);
+
+  const described = (from, to) => formatEffectPromptSection(scanEffectSurface({ repo: repo.dir, base: from, head: to }));
+  includesAll(described(repo.base, head), ["`go.sum`: lockfile changed\n", "`gone/pnpm-lock.yaml`: lockfile deleted\n"]);
+  includesAll(described(head, repo.base), ["`go.sum`: lockfile changed\n", "`gone/pnpm-lock.yaml`: lockfile added\n"]);
+
+  const longest = `https://example.com/${"0123456789".repeat(10)}`;
+  const long = repo.commit({ "long/package.json": JSON.stringify({ dependencies: { whole: longest, clipped: `${longest}0` } }) });
+  includesAll(described(renamed, long), [`added whole ${longest} (dependencies)\n`, `added clipped ${longest.slice(0, -3)}... (dependencies)\n`]);
 });
 
 test("P-1.3: comments, strings, type bodies, test files and prose give no capability", () => {
@@ -269,6 +279,8 @@ test("P-1.3: comments, strings, type bodies, test files and prose give no capabi
   assert.deepEqual(surface.files, ["src/a.mjs", "src/b.ts", "src/c.py", "src/d.go", "src/e.php", "src/f.rs"]);
   assert.deepEqual(placed(scanEffectSurface({ repo: repo.dir, base: repo.base, head }).effects),
     [["checks/edge.mjs", 1, "fs", "node:fs"], ["checks/edge.mjs", 2, "clock", "Date.now"]]);
+
+  assert.deepEqual(mutationsOf("type Port = 80 | 443;\nconst digits = /[1-3]/;\n", "typescript"), []);
 });
 
 test("P-1.4: the command line reports a diverged branch alone under --merge-base and leaves the repository clean", () => {
@@ -324,7 +336,6 @@ test("a step's Effects line decides which effects are undeclared", () => {
   assert.deepEqual(strict.undeclared_deps, strict.new_deps);
   assert.deepEqual(scan(["deps", "fs", "net"]).undeclared_deps, []);
 
-  const includesAll = (text, parts) => assert.deepEqual(parts.filter((part) => !text.includes(part)), [], text);
   includesAll(formatEffectPromptSection(strict, ["fs"]), [
     "## Effect surface (measured by harness)\n", "Declared effects: fs\n", "`src/b.mjs`: fs (line 1: `node:fs`); net (lines 2, 3: `fetch(`)", "`src/pure.mjs`: none",
     "`package.json`: added left 1.0.0 (dependencies)",
