@@ -349,6 +349,9 @@ const TYPED_EXPORTS = [
   ["export enum E { A }\nexport const enum F { A }\nexport namespace N { export const inner = 1; }", ["val:E", "val:F", "val:N"]],
   ["export type T = { a: number };\nconst hidden = 1;\nexport /* of that type */ const shown = 1;", ["val:shown"]],
   ["export interface I { a: number }\nconst hidden = 1;", []],
+  ["export interface Cart { items: { id: number }[] }\nexport function total(c: Cart): number { return 1; }", ["fn:total:1"]],
+  ["export interface Cart { items: { id: number }[] }\nexport function renamed(c: Cart, rate: number): number { return 1; }", ["fn:renamed:2"]],
+  ["declare namespace N { interface I { a: number } type T = { b: number } }\nexport const shown = 1;", ["val:shown"]],
   ["export type { T } from \"./m\";\nexport type * from \"./n\";\nexport { type U, v } from \"./o\";", ["re:T:./m", "re:U:./o", "re:v:./o", "star:./n"]],
   ["function f(a: number) {}\nexport = f;", ["cjs:default:fn:1"]],
 ];
@@ -424,17 +427,22 @@ const BOUNDED = [
   ["docs/guide.md", "", []], ["docs/guide.mdx", "", []], ["docs/guide.rst", "", []], ["docs/guide.txt", "", []], ["docs/guide.adoc", "", []],
   ["spec/cart_spec.rb", "", ["spec/cart_spec.rb"]],
   ["checks/run.sh", "", ["checks/run.sh"]],
+  ["src/inside.rs", "", ["src/inside.rs"]], ["src/rate.rs", "", ["src/inside.rs"]],
 ];
 const NAMED_TESTS = [
   "named/ATest.php", "named/__tests__/a.js", "named/__tests__/b.mts", "named/__tests__/c.cjs", "named/__tests__/d.tsx", "named/__tests__/deep/total.js", "named/a.spec.ts", "named/a.test.mjs",
   "named/a_test.go", "named/a_test.py", "named/a_test.rs", "named/test_a.py", "named/tests/a.rs",
 ];
-const RUST_TESTS = { "named/tests/deep/inside.rs": "#[test]\nfn holds() {}\n", "named/tests/deep/later.rs": "#[tokio::test]\nasync fn holds() {}\n" };
+const RUST_TESTS = {
+  "named/tests/deep/inside.rs": "#[test]\nfn holds() {}\n", "named/tests/deep/later.rs": "#[tokio::test]\nasync fn holds() {}\n",
+  "src/inside.rs": "mod rate;\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn holds() {}\n}\n",
+};
 const NO_TESTS = {
   ".claude/specs/test/trial.mjs": "", ".claude/specs/evidence/demo.test.mjs": "", "named/fixtures/sample.test.mjs": "", "named/__fixtures__/sample.test.mjs": "",
   "named/__tests__/__snapshots__/cart.test.js.snap": "", "named/__tests__/data.json": "{}", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
   "named/test/help.go": "", "named/tests/build.py": "", "named/tests/deep/mod.rs": "pub fn latest() {}\n", "node_modules/dep/tests/inside.rs": "#[test]\nfn holds() {}\n",
-  "src/inside.rs": "#[test]\nfn holds() {}\n",
+  "src/fixtures/inside.rs": "#[test]\nfn holds() {}\n", ".cache/inside.rs": "#[test]\nfn holds() {}\n",
+  "named/vendor/dep/src/lib.rs": "#[test]\nfn holds() {}\n",
 };
 const TEST_GLOBS = ["checks/**"];
 const mixed = newRepo({
@@ -446,7 +454,7 @@ for (const [file, , , now] of FALLBACKS) {
   if (now === null) fs.rmSync(path.join(mixed.dir, file));
   else if (now !== undefined) write(path.join(mixed.dir, file), now);
 }
-const ALL_TESTS = ["checks/fixtures/price.json", "checks/price.mjs", "checks/run.sh", ...NAMED_TESTS, ...Object.keys(RUST_TESTS), "spec/cart_spec.rb", "test/cart.test.js"];
+const ALL_TESTS = ["checks/fixtures/price.json", "checks/price.mjs", "checks/run.sh", ...NAMED_TESTS, ...Object.keys(RUST_TESTS), "spec/cart_spec.rb", "test/cart.test.js"].sort();
 
 for (const [file, , reason] of FALLBACKS) {
   test(`P-5.3 a change of ${file} runs every test`, () => {
@@ -579,6 +587,7 @@ function planText(steps, aliases) {
       `### Step ${index + 1}. Step ${index + 1}`, "Depends on: none", ...(repo ? [`Repo: ${repo}`] : []),
       `Files: ${[ownFile(index + 1), ...(edits ? [edits] : [])].map(tick).join(", ")}`, "",
     ])),
+    ...(aliases ? section("Test paths", [`- ${tick(`${aliases[0]}:probes/**`)}`]) : []),
     ...section("AC trace table", [
       "| AC | Delivering step | Verified by |", "|---|---|---|",
       ...steps.map(({ cmd, kind = "behavioral_test" }, index) => `| AC-${index + 1} | ${index + 1} | ${cmd ? `[${kind}] [existing] ${tick(cmd)}` : `[static_assertion] [new] ${tick(`test -f ${ownFile(index + 1)}`)}`} |`),
@@ -643,7 +652,7 @@ test("P-5.4 a later edit of an indirectly imported helper invalidates what a che
   assert.deepEqual(ran, passed(5));
   const startedFrom = read(run.state_file).lanes[0].start_from;
   const innerLoop = prompts[0].split("\n").find((line) => line.includes("bin/reachable-tests.mjs") && line.includes(`--repo . --base '${startedFrom}'`));
-  assert.match(innerLoop ?? prompts[0], /`every test:`, do not run them all: run the checks of this step and the test files you touched\b/);
+  assert.match(innerLoop ?? "no line with the command", /--base '\w+'` prints.*`every test:`, do not run them all: run the checks of this step and the test files you touched\b/);
 
   assert.deepEqual((await landWave(run, steps, [6])).ran, passed(6));
   const unrelated = await standing(run);
@@ -659,7 +668,10 @@ test("P-5.4 in a workspace the helper of one repository invalidates that reposit
   const cmd = "node --test test/cart.test.mjs";
   const steps = [{ repo: "api", cmd }, { repo: "web", cmd }, { repo: "api" }, { repo: "web", edits: HELPER_FILE }];
   const run = await startBuild("several", steps, ["api", "web"]);
-  assert.deepEqual((await landWave(run, steps, [1, 2])).ran, passed(2));
+  const { prompts: [api, web], ran } = await landWave(run, steps, [1, 2]);
+  assert.deepEqual(ran, passed(2));
+  assert.match(api, /bin\/reachable-tests\.mjs' --repo \. --base '\w+' --test-paths '\["probes\/\*\*"\]'` prints/);
+  assert.match(web, /bin\/reachable-tests\.mjs' --repo \. --base '\w+'` prints/);
   assert.deepEqual((await landWave(run, steps, [3])).ran, passed(3));
   const unrelated = await standing(run);
   assert.deepEqual([unrelated["AC-1"], unrelated["AC-2"]], ["carried", "carried"]);
