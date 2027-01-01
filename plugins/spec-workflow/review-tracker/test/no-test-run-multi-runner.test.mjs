@@ -1,0 +1,228 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { COMPANION_ROOT, cleanChildEnv, setupTestEnv } from "./helpers/env.mjs";
+import { blockedReason } from "../companions/_shared/no-test-run.mjs";
+import { cheatList } from "../server/prompts.mjs";
+
+let T;
+after(() => T?.cleanup());
+T = setupTestEnv("rt-no-test-run-multi-runner-");
+delete process.env.SPEC_RALPH_ALLOW_FULL_SUITE;
+
+const HOOK_DIR = path.join(COMPANION_ROOT, "_shared");
+const REACHABLE_TESTS = path.resolve(HOOK_DIR, "../../bin/reachable-tests.mjs");
+
+const numbered = (count, name) => Array.from({ length: count }, (_, i) => name(i + 1));
+
+function makeRepo(name, files) {
+  const dir = path.join(T.root, name);
+  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+  for (const file of files) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), "");
+  }
+  return dir;
+}
+
+const runHook = (command, cwd, env = {}) =>
+  spawnSync("/bin/sh", [path.join(HOOK_DIR, "no-test-run.sh"), process.execPath, path.join(HOOK_DIR, "no-test-run.mjs")], {
+    input: JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command } }),
+    encoding: "utf8",
+    env: cleanChildEnv(env),
+  });
+
+function assertBlocked(command, cwd, says = "") {
+  const reason = blockedReason(command, cwd);
+  assert.ok(reason?.includes(says), `expected a refusal with "${says}" of: ${command} (got: ${reason})`);
+}
+const assertAllowed = (command, cwd) => assert.equal(blockedReason(command, cwd), null, command);
+
+test("P-6.1: a bare run of the five runners is blocked in a repository with 16 test files", () => {
+  const layouts = [
+    makeRepo("large-suffix", numbered(16, (i) => `test/t${i}.test.js`)),
+    makeRepo("large-jest-directory", numbered(16, (i) => `src/__tests__/t${i}.js`)),
+    makeRepo("large-mixed", [
+      ...["a.test.mjs", "b.spec.tsx", "test_c.py", "d_test.py", "e_test.go", "f_test.rs", "GTest.php", "HSpec.php"].map((f) => `tests/${f}`),
+      ...numbered(8, (i) => `lib/__tests__/deep/t${i}.ts`),
+    ]),
+  ];
+  const bare = [
+    "vitest",
+    "npx vitest run",
+    "pnpm vitest",
+    "yarn jest",
+    "bun vitest",
+    "node node_modules/.bin/jest",
+    "node_modules/.bin/jest",
+    "jest",
+    "pytest",
+    "pipenv run pytest",
+    "python3 -m pytest",
+    'pytest -m "not slow"',
+    "pytest --lf",
+    "pytest --last-failed",
+    "vendor/bin/phpunit",
+    "./vendor/bin/pest",
+  ];
+  for (const cwd of layouts) for (const command of bare) assertBlocked(command, cwd, REACHABLE_TESTS);
+  for (const command of bare) {
+    const ran = runHook(command, layouts[1]);
+    assert.equal(ran.status, 2, command);
+    assert.ok(ran.stderr.includes(REACHABLE_TESTS), ran.stderr);
+  }
+
+  const launchers = [
+    "npx --yes jest@29",
+    "pnpx vitest",
+    "bunx jest",
+    "npm exec jest",
+    "npm x -- vitest run",
+    "pnpm run jest",
+    "pnpm exec vitest run",
+    "pnpm dlx vitest",
+    "pnpm --filter web vitest",
+    "yarn run jest",
+    "yarn dlx vitest",
+    "bun run vitest",
+    "bun x jest",
+    "uv run pytest",
+    "uv run --with pytest-xdist python -m pytest",
+    "poetry run pytest",
+    "python -m pytest",
+    "php vendor/bin/phpunit",
+    "CI=1 timeout 60 jest --coverage",
+    "bash -c 'vitest run'",
+    "cd src && jest",
+  ];
+  const notSelected = [
+    'pytest -k ""',
+    "pytest -k=",
+    "jest -t --coverage",
+    "vitest related",
+    "jest --findRelatedTests",
+    "pytest -n 4 --maxfail 2 -c pytest.ini",
+    "phpunit --testsuite unit",
+    "jest src",
+    "jest 'src/**/*.js'",
+    "pytest tests/missing.py",
+    "jest $(git ls-files)",
+  ];
+  for (const command of [...launchers, ...notSelected]) assertBlocked(command, layouts[1], REACHABLE_TESTS);
+});
+
+test("P-6.2: more than 15 named files, or more than half of a directory with 3 or more test files, is blocked", () => {
+  const languages = [
+    { runners: ["vitest run", "jest"], name: (i) => `t${i}.test.js`, helpers: ["setup.js", "helper.js", "data.js"] },
+    { runners: ["pytest"], name: (i) => `test_t${i}.py`, helpers: ["conftest.py", "__init__.py", "helper.py"] },
+    { runners: ["vendor/bin/phpunit", "vendor/bin/pest"], name: (i) => `T${i}Test.php`, helpers: ["Pest.php", "Helper.php", "TestCase.php"] },
+  ];
+  for (const [n, { runners, name, helpers }] of languages.entries()) {
+    const sizes = { two: 2, three: 3, four: 4, helped: 3, many: 32 };
+    const cwd = makeRepo(`shares-${n}`, [
+      ...Object.entries(sizes).flatMap(([dir, count]) => numbered(count, (i) => `${dir}/${name(i)}`)),
+      ...helpers.map((file) => `helped/${file}`),
+    ]);
+    for (const runner of runners) {
+      const naming = (count, dir) => [runner, ...numbered(count, (i) => `${dir}/${name(i)}`)].join(" ");
+      assertBlocked(naming(2, "three"), cwd, "2 of the 3");
+      assertBlocked(naming(3, "helped"), cwd, "3 of the 3");
+      assertBlocked(naming(16, "many"), cwd, "names 16 test files");
+      for (const [count, dir] of [[1, "two"], [1, "three"], [2, "four"], [15, "many"]]) assertAllowed(naming(count, dir), cwd);
+    }
+  }
+  const custom = makeRepo("custom-names", ["checks/a.js", "checks/b.js", "checks/c.test.js", "checks/d.js"]);
+  assertBlocked("jest checks/a.js checks/b.js", custom, "2 of the 3");
+  assertAllowed("jest checks/a.js", custom);
+});
+
+test("P-6.3: targeted runs, small repositories, the override and the existing rules behave as specified", () => {
+  const large = makeRepo("large-targeted", [
+    ...numbered(16, (i) => `test/t${i}.test.js`),
+    "__tests__/cart.js",
+    "__tests__/order.js",
+    "__tests__/price.js",
+    "tests/test_a.py",
+    "tests/test_b.py",
+    "tests/ATest.php",
+    "tests/BTest.php",
+    "src/a.ts",
+    "src/a.js",
+    "pytest.ini",
+    "run-all.sh",
+  ]);
+  const targeted = [
+    "jest __tests__/cart.js",
+    "npx vitest run test/t1.test.js test/t2.test.js --reporter dot",
+    "pytest tests/test_a.py::TestX::test_y",
+    "pytest -n 4 --maxfail 2 -c pytest.ini tests/test_a.py::TestX::test_y",
+    "vendor/bin/phpunit --configuration phpunit.xml tests/ATest.php",
+    "pnpm -C __tests__ jest cart.js",
+    "pytest tests/test_a.py > out.log 2>&1",
+    "vitest -t 'adds the tax'",
+    "jest --testNamePattern=tax",
+    "npm exec jest -- -t tax",
+    "pytest -k tax",
+    "pytest -k='tax and not slow'",
+    "vendor/bin/phpunit --filter testTax",
+    "./vendor/bin/pest --filter=tax",
+    "vitest related src/a.ts",
+    "jest --findRelatedTests src/a.js",
+    "vitest --changed",
+    "jest --onlyChanged",
+    "pytest --collect-only",
+    "pytest --co -q",
+    "jest --listTests",
+    "vitest --version",
+    "pytest -V",
+    "jest --help",
+    "SPEC_RALPH_ALLOW_FULL_SUITE=1 jest",
+    "SPEC_RALPH_ALLOW_FULL_SUITE=1 bash -c 'pytest'",
+    "SPEC_RALPH_ALLOW_FULL_SUITE=1 pytest tests/test_a.py tests/test_b.py",
+    "pnpm add -D vitest",
+    "grep -rn 'jest' src",
+    "git commit -m 'run jest; pytest'",
+  ];
+  for (const command of targeted) assertAllowed(command, large);
+  for (const command of ["jest __tests__/cart.js", "pytest -k tax", "ls -la"]) assert.equal(runHook(command, large).status, 0, command);
+
+  assertBlocked("SPEC_RALPH_ALLOW_FULL_SUITE=0 jest", large);
+  assert.equal(runHook("jest", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 0);
+  assert.equal(runHook("node --test", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 2);
+
+  const limit = makeRepo("fifteen-tests", [
+    ...numbered(15, (i) => `test/t${i}.test.js`),
+    ...["node_modules", "vendor", ".venv", "dist", "build", ".spec-ralph"].map((dir) => `${dir}/x.test.js`),
+  ]);
+  const small = makeRepo("four-tests", [
+    ...numbered(4, (i) => `tests/test_${i}.py`),
+    "tests/conftest.py",
+    "tests/__init__.py",
+    ...numbered(20, (i) => `tests/fixtures/case${i}.py`),
+    ...numbered(20, (i) => `.claude/specs/feature${i}.md`),
+  ]);
+  for (const cwd of [limit, small])
+    for (const command of ["vitest", "npx jest", "pytest", "pytest tests", "python -m pytest", "vendor/bin/phpunit", "./vendor/bin/pest"]) assertAllowed(command, cwd);
+  assert.equal(runHook("pytest", small).status, 0);
+
+  for (const command of ["node --test", "node --test test", "node --test test/*.test.js", "zsh run-all.sh", "zsh run-all.sh $(ls)", "echo `node --test test/t1.test.js`"])
+    assertBlocked(command, large);
+  for (const command of ["node --test test/t1.test.js", "zsh run-all.sh test/t1.test.js"]) assertAllowed(command, large);
+
+  const list = cheatList({
+    repos: [{ dir: large, base: "0", head: "1" }],
+    planPath: path.join(large, "plan.md"),
+    planSha256: "0",
+    logs: [path.join(large, "check.log")],
+    twinLogs: [path.join(large, "twin.log")],
+  });
+  const commands = [...list.matchAll(/^- [^`]+: `([^`]+)`$/gm)].map((m) => m[1]);
+  assert.equal(commands.length, 9);
+  assert.ok(commands.some((command) => /awk .*jest/s.test(command)));
+  for (const command of commands) {
+    assertAllowed(command, large);
+    assert.equal(runHook(command, large).status, 0, command);
+  }
+});
