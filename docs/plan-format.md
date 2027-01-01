@@ -19,6 +19,16 @@ Written by `/spec-interview`.
 ## Locked decisions
 ## Alternatives considered
 ## Unconfirmed assumptions
+## Assumptions
+```assumptions
+A-1:
+  claim: "the store can be read without a lock"
+```
+## Environment
+- Variables: `STORE_URL` in local, staging and production, already set; no new one.
+- Grants and permissions: read access to the store, which the text export already has.
+- Secrets that may be empty: `STORE_TOKEN`, empty in local; the store is then opened without sign-in.
+- Migration numbers: none added. `db/migrations/`: `main` uses 0001-0040, 0042; `release` uses 0001-0039.
 ## Acceptance criteria
 - AC-1: `export --json` writes one JSON object per record to stdout.
 ```contract
@@ -42,6 +52,8 @@ ensures:
 - Never acceptable: a record dropped from the export without an error.
 - Routine scale and workflow: up to 10,000 records, run by hand.
 - Acceptable to ship and fix later: a slow export of a very large table.
+- Moves money or ownership: no
+- Owner of money, compliance and trust and safety: the operator
 ## Non-goals
 ## Open items
 ## Ambiguity
@@ -50,8 +62,9 @@ ensures:
 
 - **Status line.** `> Status: DRAFT — unapproved` until you approve; `> Status: APPROVED by user on <YYYY-MM-DD>` after. `/spec-ralplan` refuses anything else.
 - **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor), followed by a fenced ```` ```contract ```` YAML block (`ac`, `requires` (`R<n>`), `ensures` (`E<n>`), `invariants` (`I<n>`), `assumes` (`A-<n>`), and optional `verify: {E1: review}`). Every `ensures` and `invariants` clause becomes a verification obligation tracked by the build.
-- **Stakes.** Three lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, and what the user accepts shipping broken and fixing when production shows it. Reviews rate every finding against it.
+- **Stakes.** Five lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, what the user accepts shipping broken and fixing when production shows it, `Moves money or ownership: yes` or `no`, and `Owner of money, compliance and trust and safety:` a name or role (the operator unless they name another). Reviews rate every finding against it. When the `Moves money or ownership:` line is missing and the text of the spec's `## Stakes` names money or ownership, the planner asks the operator.
 - **Project state.** Three lines directly after the Goal: whether the work is new or existing, what exists that the change must fit (modules, interfaces, data, conventions, with `path:lines`), and the limits the change must respect. The interview counts it as a weight-3 entity, and the spec is not offered for approval while the section is empty. `/spec-ralplan` checks every step against it, and the plan review reports a step that ignores a stated limit.
+- **Environment.** Variables per environment, grants and permissions, secrets that may be empty and what the code then does, and the migration numbers in use on the default branch and on other long-lived branches. Names of secrets only, never values. A spec that needs none of them has the line `None: <reason>`. The interview looks these up before it asks, and `/spec-ralplan` turns each row the build depends on into a step, a check or an open item.
 - **Promises over retries and order.** An AC for a promise that depends on retries or the order of events (a "Never acceptable" item) is written over all those cases, with an AC for what must remain possible. The build ships with the examples it can test; the rest is checked after the build by the [guard stage](#the-guard-stage-spec-guard).
 - **Ambiguity.** The interview's final score, the threshold, and whether the threshold came from `--threshold` or the default (10%).
 
@@ -70,16 +83,20 @@ None: no step depends on a service.
 - Never acceptable: a record dropped from the export without an error.
 - Routine scale and workflow: up to 10,000 records, run by hand.
 - Acceptable to ship and fix later: a slow export of a very large table.
+- Moves money or ownership: no
+- Owner of money, compliance and trust and safety: the operator
 
 ## Steps
 1. **Serializer.** Add `toJson` in `src/export/json.ts`; tests in `test/json.test.ts`.
    Depends on: none
    Builds on: `src/store.ts` (the record type)
    Files: `src/export/json.ts`, `test/json.test.ts`
+   Empty `STORE_TOKEN`: this step's test opens the store without sign-in.
 2. **CLI flag.** Wire `--json` in `src/cli.ts`.
    Depends on: step 1
    Builds on: `src/cli.ts` (flag parsing), `src/export/json.ts` (step 1)
    Files: `src/cli.ts`
+   Open item: `STORE_URL` and the read grant; run the JSON export once on staging.
 
 ## AC trace table
 | AC | Delivering step | Verified by |
@@ -95,7 +112,6 @@ None: no step depends on a service.
 
 ## Verification
 - `npm test`
-
 ## Protected paths
 - `test/fixtures/golden/**`
 ```
@@ -118,7 +134,48 @@ The build does not parse the section. Plan reviewers check it: a step that depen
 
 ### Stakes
 
-The spec's `## Stakes` section copied word for word, or `None stated: defaults apply` when the spec has none. The build does not parse it. It is there because gate reviewers see the plan, not the spec, and rate each finding's realism against it: damage in "Never acceptable" keeps its severity at any realism, and a finding that needs a coincidence the spec does not call routine ships as a known issue in `.claude/specs/<slug>.known-issues.md`.
+The spec's `## Stakes` section copied word for word, or `None stated: defaults apply` when the spec has none. When the `Moves money or ownership:` line is missing and the text of the spec's `## Stakes` names money or ownership, the planner asks the operator and writes the answer as that line, the one addition. The build does not parse the section; `contract-check.mjs` reads that line. It is there because gate reviewers see the plan, not the spec, and rate each finding's realism against it: damage in "Never acceptable" keeps its severity at any realism, and a finding that needs a coincidence the spec does not call routine ships as a known issue in `.claude/specs/<slug>.known-issues.md`.
+
+### Failure tables
+
+A plan whose Stakes say `Moves money or ownership: yes` has, under `## Failure tables`, one `###` table per outbound call with the cases `lost`, `late`, `repeated` and `after a switch` (an answer that arrives after a switch or a change of authority). A possible row has its expected result and a pin from `## Pins`; an impossible one has the reason. A plan without outbound calls has the line `None: <reason>` there instead. `contract-check.mjs` refuses a gap (`failure_table_problems`). The parts of such a plan that belong together:
+
+```markdown
+## Stakes
+- Never acceptable: a card charged twice for one order.
+- Moves money or ownership: yes
+- Owner of money, compliance and trust and safety: the finance lead
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | `npx vitest run test/charge.test.ts` |
+
+## Failure tables
+### Charge the card
+| Case | Possible | Expected result | Pin or reason |
+|---|---|---|---|
+| lost | yes | the retry returns the first charge | P-1.1 |
+| late | yes | the late answer changes nothing | P-1.2 |
+| repeated | yes | one charge | P-1.3 |
+| after a switch | no | - | the provider cannot change during a charge |
+
+## Pins
+- P-1.1 [AC-1.E1] a retry after a lost answer returns the first charge's id
+  Wrong answer: returns a new charge id
+- P-1.2 [AC-1.E1] an answer that arrives after the retry leaves the order unchanged
+  Wrong answer: the order is marked paid a second time
+- P-1.3 [AC-1.E1] the same request sent twice makes one charge
+  Wrong answer: two charges
+```
+
+The rows cover only what they test. `/spec-ralplan` files one known issue per table for the other orderings, and marks it for the owner:
+
+```markdown
+| KI | From | Trigger | Signal in production | Fix if it happens | Status |
+|---|---|---|---|---|---|
+| KI-1 | plan failure table: Charge the card | [owner: money] two retries and a late answer overlap in an order no row covers | two charges for one order | refund the second charge and add the case as a row | open |
+```
 
 ### Research bases
 
