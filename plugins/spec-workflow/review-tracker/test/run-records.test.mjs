@@ -117,7 +117,12 @@ test("P-13.3 a copy that fails adds one event, lets creation, merge and close an
   const earlier = await createBuild("earlier-copy");
   assert.equal(failures(earlier), 0);
   fs.mkdirSync(copyOf(earlier, "report.md"));
-  assert.equal((await answered(abort(earlier))).status, "closed");
+  const beforeClose = bytes(copyOf(earlier));
+  const closedEarlier = await answered(abort(earlier));
+  assert.equal(closedEarlier.status, "closed");
+  assert.equal(stateOf(earlier).status, "closed");
+  assert.match(fs.readFileSync(closedEarlier.report, "utf8"), new RegExp(`^- run: ${earlier.run_id}\\b[\\s\\S]*aborted`, "m"));
+  assert.deepEqual(bytes(copyOf(earlier)), beforeClose, "a report copy that fails leaves the earlier tracker copy");
   assert.equal(failures(earlier), 1);
   assert.equal(read(copyOf(earlier)).run_id, earlier.run_id);
 

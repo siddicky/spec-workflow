@@ -11,9 +11,10 @@ after(() => T.cleanup());
 T = setupTestEnv("rt-ship-record-");
 putRealGitFirstOnPath();
 
-installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(claimsOf({ steps: 2 })) });
+installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(claimsOf({ steps: 2, verification: ["test -f README.md"] })) });
 
 const { tools } = await import("../server/review-tracker.mjs");
+const { notConverged, replaceSection } = await import("../server/ship-record.mjs");
 const D = drivers(tools);
 
 const refused = (call) => call.then(() => assert.fail("the call was not refused"), (err) => err.message);
@@ -304,4 +305,109 @@ test("P-6.7 the close lists every open marked issue and each hold-policy issue t
   const result = await abort(run);
   assert.deepEqual(result.owner_questions, ["KI-1", "KI-3", "PH-1"]);
   assert.match(await refused(decide(run, { decision: "open_pull_request", answers: [answer("KI-1"), answer("KI-3")] })), /PH-1/);
+});
+
+test("P-5.1 P-6.4 P-6.6 the open items and a decision hold on the inputs a reviewer showed", async (t) => {
+  const cmd = "test -f README.md";
+  const repo = makeRepo(T.root, "ship-twice", { stateDir: T.stateDir });
+  const twice = await createNewRulesBuild(tools, T.root, { name: "ship-twice", repo, plan_opts: { steps: 2, verification: [cmd, cmd] } });
+  await D.call("route_wave", { run_id: twice.run_id, candidates: ["T-1", "T-2"] });
+  const executor = path.join(T.root, "executor-twice.sh");
+  write(executor, "#!/bin/sh\nmkdir -p src && printf done > src/f1.txt && printf done > src/f2.txt\n");
+  fs.chmodSync(executor, 0o755);
+  for (const task of ["T-1", "T-2"]) {
+    const { lane } = await D.iterate(twice, task, executor);
+    await D.attest(twice, lane.lane_id, task);
+  }
+  const { result_path } = await D.assignMerge(twice);
+  const lanes = stateOf(twice).lanes;
+  const baselined = (...sigs) => ({ cmd, exit: 1, sigs, setup_succeeded: true, failure_evidence: { complete: true } });
+  fs.rmSync(path.join(path.dirname(result_path), "baseline-1.log"), { force: true });
+  write(result_path, {
+    ...read(result_path),
+    merged: [],
+    already: [],
+    errors: lanes.map(({ id, branch }) => ({ lane: id, branch, error: "branch was unavailable" })),
+    local_checks: lanes.map(({ task_id }) => ({ task_id, ac: "AC-1", cmd, exit: 1 })),
+    baseline: [baselined("old failure")],
+    verification: [baselined("old failure"), baselined("old failure", "new failure")],
+  });
+  const merged = await D.call("record_wave_merge", { run_id: twice.run_id });
+  const open = (await close(twice, "aborted")).not_converged.filter(({ text }) => text.includes(cmd));
+
+  const archived = await closedBuild();
+  await closedBuild({ repo: archived.repo });
+  const trackerCopy = copyOf(archived, "tracker.json");
+  const reportCopy = copyOf(archived, "report.md");
+  const pair = () => [bytes(trackerCopy), fs.statSync(reportCopy, { throwIfNoEntry: false })?.isFile() ? bytes(reportCopy) : null];
+  const folder = path.dirname(archived.state_file);
+  const archive = path.join(folder, fs.readdirSync(folder).find((name) => name.startsWith(`tracker-${archived.run_id}`)));
+  const failures = () => read(archive).events.filter(({ what }) => what.startsWith("record copy failed: ")).length;
+  async function decisionWithFailedCopy(reason) {
+    const [count, before] = [failures(), pair()];
+    assert.equal((await decide(archived, { reason })).reason, reason);
+    assert.equal(read(archive).ship_decisions.at(-1).reason, reason);
+    assert.equal(failures(), count + 1);
+    assert.deepEqual(pair(), before);
+  }
+
+  const lines = ["## Pull request", "", "Decision: no_pull_request"];
+  const replaced = lines.join("\n");
+  const rows = [
+    ["P-6.4 a fenced heading before the section stays", () => {
+      const fenced = "```md\n## Pull request\nan example\n```\n\n";
+      assert.equal(replaceSection(`${fenced}## Pull request\n\nOld.\n`, "Pull request", lines), `${fenced}${replaced}\n`);
+    }],
+    ["P-6.4 the section starts and ends at headings as CommonMark reads them", () => {
+      const next = "Guard notes\n-----------\n\nKeep.\n";
+      assert.equal(replaceSection(`- run: i-demo\n\n  ## Pull request ##\n\nOld.\n\n${next}`, "Pull request", lines), `- run: i-demo\n\n${replaced}\n\n${next}`);
+      assert.equal(replaceSection("## Pull request\n\nOld.\n\n```\n## Example\n", "Pull request", lines), `${replaced}\n`);
+    }],
+    ["P-5.2 a pending retry keeps the verdict of the recorded merge", () => {
+      const merge = { all_checks_passed: false, merge_checks: [{ ac: "AC-1", cmd, exit: 1 }] };
+      const wave = { n: 1, verification_attempts: [{ merge, gate: { unresolved: ["F-003 open"] } }], merge_assigned: {} };
+      assert.deepEqual(notConverged({ waves: [wave] }).map(({ id }) => id), ["AC-1", "F-003"]);
+    }],
+    ["P-5.1 one command gives every check that failed or waits on it", () => {
+      const merge = { all_checks_passed: false, merge_checks: [{ ac: null, cmd, exit: 1 }], verification: [{ cmd, exit: 1 }], deferred_verification: [{ claim: "verification", cmd }] };
+      assert.deepEqual(notConverged({ waves: [{ n: 1, merge, gate: { unresolved: [] } }] }).map(({ kind }) => kind), ["check", "check", "deferred"]);
+    }],
+    ["P-5.1 a failure the base had does not excuse a second row of the command", () => {
+      assert.equal(merged.failing.filter((failed) => failed.cmd === cmd).length, 1);
+      assert.equal(open.filter(({ kind }) => kind === "check").length, 1);
+    }],
+    ["P-5.1 two checks of one command that are deferred late are both listed", () => {
+      assert.equal(open.filter(({ kind }) => kind === "deferred").length, 2);
+    }],
+    ["P-6.6 an archived run without a copy of its report records a failed copy", async () => {
+      const kept = bytes(reportCopy);
+      fs.rmSync(reportCopy);
+      await decisionWithFailedCopy("no report copy");
+      fs.writeFileSync(reportCopy, kept);
+    }],
+    ["P-6.6 an archived run whose report copy belongs to another run records a failed copy", async () => {
+      const kept = bytes(reportCopy);
+      write(reportCopy, "- run: i-of-another-build\n");
+      await decisionWithFailedCopy("report of another run");
+      fs.writeFileSync(reportCopy, kept);
+    }],
+    ["P-6.6 a failed tracker copy puts the earlier report copy back", async (st) => {
+      const rename = fs.renameSync;
+      const fault = st.mock.method(fs, "renameSync", (from, to) => {
+        if (to === trackerCopy) throw new Error("rename refused");
+        return rename(from, to);
+      });
+      try {
+        await decisionWithFailedCopy("rename refused");
+      } finally {
+        fault.mock.restore();
+      }
+    }],
+    ["P-6.6 an archived run whose report copy cannot be read still gets the decision", async () => {
+      fs.rmSync(reportCopy);
+      fs.mkdirSync(reportCopy);
+      await decisionWithFailedCopy("unreadable report copy");
+    }],
+  ];
+  for (const [name, row] of rows) await t.test(name, row);
 });

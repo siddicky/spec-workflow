@@ -204,45 +204,14 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-claim-markdown-reason.test.mjs` | Markdown marks alone are no reason |
 | `mutation-claim-missing-evidence.test.mjs` | An `EQUIVALENT` without an explanation confirms nothing |
 | `run-records.test.mjs` | Plugin version on new runs, the private copies of build records, `record_path` in `list_runs` |
-| `run-records-preserve.test.mjs` | A failed report copy keeps the last good pair |
 | `ship-record.test.mjs` | What did not converge, owner questions, `record_ship_decision`, builds of an earlier version |
-| `ship-archive-copy-consistency.test.mjs` | A failed update of an archived run's copy keeps the prior copy |
-| `ship-archive-copy-failure.test.mjs` | A decision on an archived run survives report copy errors |
-| `ship-merge-check-identity.test.mjs` | Merge checks with identical commands stay distinct |
-| `ship-recorded-check-rows.test.mjs` | A close keeps the separate results of identical commands |
-| `ship-report-bytes.test.mjs` | A decision leaves the rest of the report as it was, fenced Markdown included |
-| `ship-report-heading-boundaries.test.mjs` | Headings and fences around the replaced report section |
-| `ship-retry-gate-verdict.test.mjs` | A pending retry keeps the verdict of the latest recorded merge |
 | `failure-tables.test.mjs` | A money plan with a gap is refused with call and row; other plans as before |
-| `failure-table-actual-pin.test.mjs` | A possible row names an actual pin by its whole id |
-| `failure-table-call-structure.test.mjs` | One complete table per call, in its own section |
-| `failure-table-canonical-structure.test.mjs` | Required fields are unambiguous |
 | `failure-table-declaration-boundary.test.mjs` | A declaration names the whole pin id |
-| `failure-table-explanatory-reasons.test.mjs` | A bare number is no reason |
-| `failure-table-inline-stakes.test.mjs` | Inline code declares no Stakes answer |
-| `failure-table-named-calls.test.mjs` | Each table belongs to a named outbound call |
-| `failure-table-none-declaration.test.mjs` | `None:` is an alternative to tables |
-| `failure-table-none-scope.test.mjs` | `None:` stands on its own and agrees with the section |
-| `failure-table-none-source-line.test.mjs` | The `None:` reason stands on its line |
-| `failure-table-paragraph-declarations.test.mjs` | Paragraph examples declare no Stakes or pins |
-| `failure-table-pin-identifiers.test.mjs` | A possible row names a declared pin |
-| `failure-table-pins-boundary.test.mjs` | A pin outside `## Pins` does not count |
-| `failure-table-row-fields.test.mjs` | Each row has its own result or reason |
-| `failure-table-stakes-example-labels.test.mjs` | Only the plan's own Stakes line decides |
-| `failure-table-stakes-scope.test.mjs` | Examples and neighbouring sections give no Stakes answer |
-| `failure-table-visible-fields.test.mjs` | Result, pin and reason must be visible text |
-| `failure-table-visible-section-headings.test.mjs` | Stakes and Failure tables headings as they are shown |
 | `defect-lenses.test.mjs` | Which new runs get the fix question, the plan lenses and the rating line, and that older runs do not |
 | `planning-examples.test.mjs` | The spec template, the docs examples and the Stakes lines are read by the checks |
 | `planning-environment-verification.test.mjs` | Environment annotations are not scheduled as commands |
 | `delivery-examples.test.mjs` | The fix round and known-issue examples; skills name only existing arguments and options |
 | `migration-check.test.mjs` | A clash on any named branch is found, an unreadable input is never a pass |
-| `migration-check-branch-repro.test.mjs` | Branch options mean branches, also when a tag has the name |
-| `migration-check-fetch-repro.test.mjs` | `--fetch` updates `origin/<branch>` and keeps `FETCH_HEAD` |
-| `migration-check-input-resolution-repro.test.mjs` | The supplied repo, branches and folders are the ones used |
-| `migration-check-maintenance-repro.test.mjs` | The fetch keeps the `HEAD` reflog when maintenance is due |
-| `migration-check-repo-root-repro.test.mjs` | A subdirectory does not stand for its enclosing repo |
-| `migration-check-root-repro.test.mjs` | Migrations in the repo root |
 | `mutation-claim-rendered-reason.test.mjs` | A reason that the rendered answer does not show confirms nothing |
 | `mutation-claim-resumed-family.test.mjs` | An attester of the executor's family that was assigned before the update confirms nothing after a resume |
 | `mutation-report.test.mjs` | `## Small wrong changes` in the report, `all caught`, `mutation: off`, builds without the setting, the capability |
