@@ -10712,6 +10712,7 @@ export function registerImplTools(tools, H) {
           title: `Resolve merge conflict from ${orig?.id ?? c.lane}: ${orig?.title ?? c.branch}`,
           plan_step: orig?.plan_step ?? null,
           step_text: `${conflictIntro}${orig?.step_text ?? ""}`,
+          declared_effects: orig?.declared_effects ?? null,
           ac_refs: orig?.ac_refs ?? [],
           local_checks: orig?.local_checks ?? [],
           attest_only: orig?.attest_only ?? true,

@@ -420,19 +420,32 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
 
   const rated = (...flagLines) => autoPlanReading(lines(...flagLines, "PLAN: DEVIATES FAILS-CLOSED — another name", fixed("T-1")), null).planRated?.[1];
   assert.equal(rated("FLAG J-1: OK", "FLAG E-1: OK — needed"), "FAILS-CLOSED");
+
+  const { repairEffects } = await mergedBuild();
+  assert.deepEqual(repairEffects, [[], ["fs"], null, null], "a merge-conflict task keeps its step's declaration, and has none where the step has none");
 });
 
 const mergedBuild = once(async () => {
   const reviewed = await reviewedBuild();
-  const merged = await D.merge(reviewed.run);
-  assert.equal(merged.all_checks_passed, true, JSON.stringify(merged));
   const { run } = reviewed;
+  const { result_path: resultFile } = await D.assignMerge(run);
+  const unmerged = savedState(run);
+  const result = read(resultFile);
+  const branches = [...JSON.parse(unmerged).lanes.map(({ branch }) => branch), "of-no-lane"];
+  write(resultFile, { ...result, merged: [], conflicts: branches.map((branch) => ({ branch, files: ["src/f1.mjs"] })) });
+  changeState(run, unmerged, (state) => { delete taskIn(state, "T-3").declared_effects; });
+  await D.call("record_wave_merge", { run_id: run.run_id });
+  const repairEffects = stateOf(run).tasks.filter(({ source }) => source === "merge-conflict").map((task) => task.declared_effects);
+  write(resultFile, result);
+  changeState(run, unmerged);
+  const merged = await D.call("record_wave_merge", { run_id: run.run_id });
+  assert.equal(merged.all_checks_passed, true, JSON.stringify(merged));
   const ungated = savedState(run);
   const { base } = await openBuild();
   changeState(run, ungated, ({ waves: [wave] }) => { wave.merge.head_sha = base; });
   const emptyGates = [await D.call("open_wave_gate", { run_id: run.run_id }), await D.call("open_wave_gate", { run_id: run.run_id })];
   changeState(run, ungated);
-  return { ...reviewed, emptyGates, gate: await D.call("open_wave_gate", { run_id: run.run_id }) };
+  return { ...reviewed, repairEffects, emptyGates, gate: await D.call("open_wave_gate", { run_id: run.run_id }) };
 });
 
 const FS_AND_NET_AT = (file) => `- \`${file}\`: fs (lines 1, 2: \`node:fs/promises\`, \`readFile(\`); net (line 2: \`fetch(\`)`;
