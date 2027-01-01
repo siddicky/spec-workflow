@@ -174,6 +174,24 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     "cd ../small-sibling/export && jest",
   ])
     assertBlocked(command, large, large);
+
+  const workspace = makeRepo("workspace", []);
+  const web = makeRepo("workspace/web", []);
+  const largeCheckout = makeRepo("workspace/large", numbered(16, (i) => `pkg/t${i}.test.js`));
+  makeRepo("workspace/docs", ["pkg/only.test.js"]);
+  makeRepo("workspace/api", ["pkg/test_smoke.py", "pkg/src/app.py", ...numbered(16, (i) => `test/t${i}.test.js`)]);
+  fs.symlinkSync("large/pkg", path.join(workspace, "large-link"));
+  fs.symlinkSync("docs/pkg", path.join(workspace, "docs-link"));
+  fs.symlinkSync("pkg/src", path.join(workspace, "api/shortcut"));
+  for (const command of ["pnpm -C ../large-link vitest", "cd ../large-link && vitest", "pnpm -C ../large-link exec -c vitest"])
+    assertBlocked(command, web, `--repo '${largeCheckout}'`);
+  for (const command of [
+    "pnpm -C ../docs-link vitest",
+    "cd ../docs-link && vitest",
+    "uv --directory ../api/shortcut/.. run pytest test_smoke.py",
+    "cd ../large-link && vitest t1.test.js",
+  ])
+    assertAllowed(command, web);
 });
 
 test("P-6.2: more than 15 named files, or more than half of a directory with 3 or more test files, is blocked", () => {

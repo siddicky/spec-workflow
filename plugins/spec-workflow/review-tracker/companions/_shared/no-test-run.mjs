@@ -368,41 +368,45 @@ function shellArguments(segment) {
 
 const splitFlag = (word) => /^([^=]+)(?:=([^]*))?$/.exec(word).slice(1);
 
-function afterLauncherOptions(words, spec, dir) {
+function afterLauncherOptions(words, spec, start) {
   for (let i = 0; ; i++) {
     const x = words[i] ?? "";
-    if (x === "--") return { command: words.slice(i + 1), dir, separated: true };
-    if (!x.startsWith("-")) return { command: words.slice(i), dir };
+    if (x === "--") return { command: words.slice(i + 1), start, separated: true };
+    if (!x.startsWith("-")) return { command: words.slice(i), start };
     const module = spec.module?.exec(x);
-    if (module) return { command: [...(module[1] ? [module[1]] : []), ...words.slice(i + 1)], dir, isModule: true };
+    if (module) return { command: [...(module[1] ? [module[1]] : []), ...words.slice(i + 1)], start, isModule: true };
     const [flag, attached] = splitFlag(x);
-    if (spec.inlineSource?.has(flag)) return { command: [], dir };
+    if (spec.inlineSource?.has(flag)) return { command: [], start };
     const value = attached ?? (spec.values.has(flag) ? words[++i] : undefined);
-    if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), dir };
-    if (value && spec.cwd?.has(flag)) dir = beneath(dir, value);
+    if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), start };
+    if (value && spec.cwd?.has(flag)) {
+      const folder = beneath(start.dir, value);
+      const entered = value.includes("$") ? { ...start, dir: folder } : enterFolder(start, folder);
+      start = { ...entered, shellDir: entered.dir };
+    }
   }
 }
 
 // what a simple command executes: a runner with its arguments, a shell script (`bash -c`, `npx --call`), or null
-function runnerInvocation(words, dir, fromPackage = false) {
+function runnerInvocation(words, start, fromPackage = false) {
   const script = shellString(words);
-  if (script !== null) return { script, dir };
+  if (script !== null) return { script, start };
   const [executable = "", ...args] = words.slice(launcher(words));
   const name = path.basename(fromPackage ? executable.replace(/^([^/@]+)@[^/]*$/, "$1") : executable);
-  if (RUNNERS.has(name)) return { runner: name, args, dir };
+  if (RUNNERS.has(name)) return { runner: name, args, start };
   const spec = LAUNCHERS.get(name.replace(/^python[\d.]+$/, "python").replace(/^nodejs$/, "node"));
   if (!spec) return null;
-  let at = afterLauncherOptions(args, spec, dir);
-  if (spec.commands?.has(at.command?.[0])) at = afterLauncherOptions(at.command.slice(1), spec, at.dir);
+  let at = afterLauncherOptions(args, spec, start);
+  if (spec.commands?.has(at.command?.[0])) at = afterLauncherOptions(at.command.slice(1), spec, at.start);
   else if (at.command && spec.commandRequired) return null;
   if (!at.command) return at;
   if (spec.moduleRequired && !at.isModule) return null;
   const { command } = at;
   // npm takes the first `--` for itself: `npm exec jest -- -t name` runs `jest -t name`
   if (name === "npm" && !at.separated && command.includes("--")) command.splice(command.indexOf("--"), 1);
-  if (!spec.runsScript && !at.isModule) return runnerInvocation(command, at.dir, spec.packages);
+  if (!spec.runsScript && !at.isModule) return runnerInvocation(command, at.start, spec.packages);
   const runner = path.basename(command[0] ?? "");
-  return RUNNERS.has(runner) ? { runner, args: command.slice(1), dir: at.dir } : null;
+  return RUNNERS.has(runner) ? { runner, args: command.slice(1), start: at.start } : null;
 }
 
 const JS_CODE = /\.[mc]?[jt]sx?$/;
@@ -449,8 +453,9 @@ const isWithin = (root, target) => path.relative(root, target).split(path.sep)[0
 // joins without collapsing `..`: after a symlink it names the parent of the link's target
 const beneath = (base, target) => (path.isAbsolute(target) ? target : `${base}${path.sep}${target}`);
 
-// `target` with its symlinks resolved in the order of the file system, or null when it leaves `root`; nothing outside `root` is read
-function insideWorktree(root, target) {
+// `target` with its symlinks resolved in the order of the file system, or null when it leaves `root`; nothing outside `root` is read.
+// `repositoryOf` names the repository of the folder that holds a link; it is the `root` of every step behind that link
+function insideWorktree(root, target, repositoryOf = () => root) {
   const pending = target.split(path.sep);
   let current = path.sep;
   let links = 0;
@@ -461,31 +466,23 @@ function insideWorktree(root, target) {
     let link;
     try { link = fs.readlinkSync(current); } catch { continue; }
     if (++links > MAX_LINKS) return null;
+    const holder = path.dirname(current);
+    root = repositoryOf(holder) ?? root;
     pending.unshift(...link.split(path.sep));
-    current = path.isAbsolute(link) ? path.sep : path.dirname(current);
+    current = path.isAbsolute(link) ? path.sep : holder;
   }
   return isWithin(root, current) ? current : null;
 }
 
-// whether a symlink on the path `target` leads out of the repository that holds the link; nothing behind such a link is read
-function leavesRepositoryByLink(target) {
-  const pending = target.split(path.sep);
-  let current = path.sep;
-  let links = 0;
-  while (pending.length) {
-    const next = path.join(current, pending.shift());
-    let link;
-    try { link = fs.readlinkSync(next); } catch { current = next; continue; }
-    const holder = enclosingRepository(current);
-    if (++links > MAX_LINKS || (holder && !insideWorktree(holder, next))) return true;
-    pending.unshift(...link.split(path.sep));
-    if (path.isAbsolute(link)) current = path.sep;
-  }
-  return false;
+// Where a command starts: `shellDir` is the folder as the shell names it, `dir` the folder it reaches, `root` the repository that
+// holds `dir`, and `caller` the repository of the whole command. `root` stays when `folder` is missing or a link on the way leads
+// out of the repository that holds the link.
+function enterFolder(start, folder) {
+  const repositoryOf = (holder) => enclosingRepository(holder) ?? (isWithin(start.caller, holder) ? start.caller : null);
+  const dir = insideWorktree(path.sep, folder, repositoryOf);
+  const isFolder = dir !== null && fs.existsSync(`${folder}${path.sep}`);
+  return { ...start, shellDir: folder, ...(isFolder ? { dir, root: repositoryRoot(dir) } : { dir: folder }) };
 }
-
-// the repository that holds `dir`, or `root` when a symlink on the way leads out of the repository that holds the link
-const repositoryOf = (dir, root) => ([dir, path.resolve(dir)].some(leavesRepositoryByLink) ? root : repositoryRoot(dir));
 
 function codeFileInside(root, file, bases) {
   for (const base of bases) {
@@ -532,7 +529,7 @@ function runnerOperands(runner, args) {
   return related && named.length ? null : { named, roots };
 }
 
-function wholeSuiteReason({ runner, args, dir }, root) {
+function wholeSuiteReason({ runner, args, start: { dir, root } }) {
   const operands = runnerOperands(runner, args);
   if (!operands) return null;
   const advice = `list the test files your change reaches with \`node ${shq(REACHABLE_TESTS)} --repo ${shq(root)}\``;
@@ -561,31 +558,24 @@ function wholeSuiteReason({ runner, args, dir }, root) {
   return null;
 }
 
-function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
-  let dir = cwd;
-  let root = worktree;
+function runnerSuiteBlockedReason(command, callerStart, overridden) {
+  let start = callerStart;
   const joinedLines = command.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
   for (const { segment, sep } of splitCommands(joinedLines)) {
     const words = shellArguments(sep === "$(" ? `${segment}$SUBSTITUTION` : segment);
-    const start = launcher(words);
-    if (words[start] === "cd") {
-      const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? os.homedir();
-      if (target === "-" || target.includes("$")) continue;
-      dir = path.resolve(dir, target);
-      root = repositoryOf(dir, root);
+    const at = launcher(words);
+    if (words[at] === "cd") {
+      const target = words.slice(at + 1).find((x) => !/^-./.test(x)) ?? os.homedir();
+      if (target !== "-" && !target.includes("$")) start = enterFolder(start, path.resolve(start.shellDir, target));
       continue;
     }
-    const invocation = runnerInvocation(words, dir);
+    const invocation = runnerInvocation(words, start);
     if (!invocation) continue;
-    const assignment = words.slice(0, start).findLast((x) => x.startsWith(`${ALLOW_FULL_SUITE}=`));
+    const assignment = words.slice(0, at).findLast((x) => x.startsWith(`${ALLOW_FULL_SUITE}=`));
     const allowed = assignment ? assignment === `${ALLOW_FULL_SUITE}=1` : overridden;
-    const launcherFolder = invocation.dir.startsWith(dir) ? invocation.dir.slice(dir.length) : invocation.dir;
-    const namedRoot = launcherFolder && !launcherFolder.includes("$") ? repositoryOf(invocation.dir, root) : root;
-    const startRoot = namedRoot !== root && fs.existsSync(invocation.dir) ? namedRoot : root;
-    const startDir = startRoot === root ? invocation.dir : path.resolve(invocation.dir);
     let why = null;
-    if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, startDir, startRoot, allowed);
-    else if (!allowed) why = wholeSuiteReason({ ...invocation, dir: startDir }, startRoot);
+    if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, invocation.start, allowed);
+    else if (!allowed) why = wholeSuiteReason(invocation);
     if (why) return why;
   }
   return null;
@@ -595,7 +585,8 @@ function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
 export function blockedReason(command, cwd = process.cwd()) {
   const why = nodeTestBlockedReason(command, cwd);
   if (why || process.env[ALLOW_FULL_SUITE] === "1") return why;
-  return runnerSuiteBlockedReason(command, cwd, repositoryRoot(cwd), false);
+  const root = repositoryRoot(cwd);
+  return runnerSuiteBlockedReason(command, { shellDir: cwd, dir: cwd, root, caller: root }, false);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
