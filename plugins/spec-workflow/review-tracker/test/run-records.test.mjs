@@ -16,7 +16,7 @@ const PLAN = { steps: 1 };
 installFakeDocker(T.root, { model: { services: { web: { build: { context: "." } } } }, exec: execRules(claimsOf(PLAN)) });
 
 const { tools } = await import("../server/review-tracker.mjs");
-const { pluginVersion } = await import("../server/run-records.mjs");
+const { keepRecord, pluginVersion } = await import("../server/run-records.mjs");
 const D = drivers(tools);
 
 const VERSION = read(path.join(PLUGIN_ROOT, ".claude-plugin", "plugin.json")).version;
@@ -125,6 +125,11 @@ test("P-13.3 a copy that fails adds one event, lets creation, merge and close an
   assert.deepEqual(bytes(copyOf(earlier)), beforeClose, "a report copy that fails leaves the earlier tracker copy");
   assert.equal(failures(earlier), 1);
   assert.equal(read(copyOf(earlier)).run_id, earlier.run_id);
+
+  const own = [earlier.state_file, closedEarlier.report];
+  const ownBytes = own.map(bytes);
+  assert.match(keepRecord({ stateDir: T.stateDir, run: stateOf(earlier), report: closedEarlier.report }), /report\.md/);
+  assert.deepEqual(own.map(bytes), ownBytes, "a copy that fails leaves the run's own files");
 
   const kept = bytes(copyOf(earlier));
   const aside = `${records}-aside`;

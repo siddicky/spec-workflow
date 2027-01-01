@@ -272,6 +272,7 @@ test("P-9.1 P-9.3 P-9.5 the repo, branches and folders that were named are the o
         assert.match(before, /0002_b\.sql/);
         assert.ok(fs.readdirSync(path.join(work, ".git/objects/pack")).filter((file) => file.endsWith(".pack")).length > 1);
         const result = check(work, ...named, "--fetch");
+        assert.equal(git(work, "rev-parse", "refs/remotes/origin/main"), git(origin, "rev-parse", "main"));
         assert.equal(reflog(), before);
         return result;
       } finally {
