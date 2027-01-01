@@ -262,7 +262,7 @@ test("P-2.2 an undeclared dependency change stops the iteration on git's facts, 
 });
 
 test("P-2.4 a step without an Effects line is only observed, and a scan that cannot run stops a declared step alone", async () => {
-  const { run, routed } = await openBuild();
+  const { run, base, routed } = await openBuild();
   const asSaved = () => {};
   const withoutDeclaredEffects = (state) => { for (const task of state.tasks) delete task.declared_effects; };
   const prompts = [];
@@ -283,6 +283,19 @@ test("P-2.4 a step without an Effects line is only observed, and a scan that can
   assert.doesNotMatch(prompts[0], /^## .* flags|FLAG line\(s\)/m);
   assert.deepEqual(prompts.slice(1), [prompts[0], prompts[0], prompts[0]]);
 
+  const acceptAtBase = async (task) => {
+    await D.call("reset_lane", { run_id: run.run_id, lane_id: "L-1" });
+    changeState(run, savedState(run), (state) => {
+      const [lane] = state.lanes;
+      Object.assign(lane, { branch: "main", last_head_sha: base });
+      lane.history[0].head_sha = base;
+      taskIn(state, task).last_branch = "main";
+    });
+    const before = savedState(run);
+    const accepting = (async () => D.call("resolve_task", { run_id: run.run_id, task_id: task, resolution: "accepted", reason: "the operator read the diff" }))();
+    return { before, accepting };
+  };
+
   const unreadable = "1".repeat(40);
   const recordUnreadable = async (task) => {
     changeState(run, routed);
@@ -302,10 +315,16 @@ test("P-2.4 a step without an Effects line is only observed, and a scan that can
     changeState(run, unmeasured, (state) => { taskIn(state, "T-3").declared_effects = declared; });
     assert.ok((await assignReview(run, "L-1")).prompt.includes(`${EFFECTS_HEADING}\nnot measured: ${notMeasured.not_measured}\n`));
   }
+  changeState(run, unmeasured, ({ lanes: [lane] }) => { delete lane.history[0].failing; });
+  assert.equal((await (await acceptAtBase("T-3")).accepting).status, "done", "the operator may accept a change that was only observed");
 
   const stopped = await recordUnreadable("T-2");
   assert.deepEqual(answers(stopped), ["checking", [["effects-not-measured", undefined]]]);
   assert.match(stopped.failing[0].reason, new RegExp(unreadable));
+  const { before, accepting } = await acceptAtBase("T-2");
+  assert.equal(await refused(accepting), `lane L-1: the effects of this change could not be measured: ${notMeasured.not_measured}; run the lane again`);
+  assert.equal(savedState(run), before, "a refused acceptance writes nothing");
+  await recordUnreadable("T-2");
   assert.ok(fs.readFileSync((await assign(run, "T-2")).prompt_file, "utf8").includes(`\n- ${stopped.failing[0].reason}.\n`));
 });
 
@@ -432,9 +451,46 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   assert.equal(rated("FLAG J-1: OK", "FLAG E-1: OK — needed"), "FAILS-CLOSED");
   assert.equal(rated("FLAG E-1: OK", "FLAG E-1: OK — needed"), undefined, "two answers to one flag are no clean answer");
 
-  const { repairEffects } = await mergedBuild();
+  const { repairEffects, proposalEffects, bundleEffects } = await mergedBuild();
   assert.deepEqual(repairEffects, [[], ["fs"], null, null], "a merge-conflict task keeps its step's declaration, and has none where the step has none");
+  assert.deepEqual(proposalEffects, { "step 1": [], "step 2": ["fs"], "step 3": null, "step 9": null, "no step": null });
+  assert.deepEqual(bundleEffects, { "step 1": [], "step 2": ["fs"], "step 3": null, "no step": null });
 });
+
+const effectsByTitle = (run, source) => Object.fromEntries(stateOf(run).tasks.filter((task) => task.source === source)
+  .map((task) => [/(step \d|no step)$/.exec(task.title)[0], task.declared_effects]));
+
+/** Proposes a task for each step, for a step that the plan does not have and for none; step 3 was saved without the field. */
+async function proposeTasks(run, unrouted) {
+  changeState(run, unrouted, (state) => { delete taskIn(state, "T-3").declared_effects; });
+  const proposal = (title, step) => ({ new: { title, ...step, ac_refs: [], rationale: "the step needs more work" } });
+  const steps = ["1", "2", "3", "9"].map((step) => proposal(`step ${step}`, { plan_step: step }));
+  await D.call("route_wave", { run_id: run.run_id, candidates: [...steps, proposal("no step")] });
+  return effectsByTitle(run, "proposed");
+}
+
+/** Adopts four findings in the open gate and bundles each; the task of step 3 is none of the plan's. */
+async function bundleFindings(run, { gate_run_id: gateRun, gate_lanes: lanes, cycle, snapshot }) {
+  for (const { lane, role, prompt_skeleton: skeleton } of lanes) {
+    const prompt = path.join(env.root, `gate-${cycle}-${lane}.md`);
+    write(prompt, skeleton.replace(/\{\{[A-Z_]+\}\}/g, "fixture"));
+    const { output_file: output } = await D.call("assign_task", { run_id: gateRun, lane, prompt_file: prompt });
+    write(output, lines(`SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: snapshot, findings: [] })}`, role === "attack" ? "" : "VERDICT: SHIP"));
+    await D.call("record_result", { run_id: gateRun, lane, exit_code: 0 });
+  }
+  const bundles = [["step 1", { plan_step: 1 }], ["step 2", { plan_step: "2" }], ["step 3", { plan_step: "3" }], ["no step", {}]]
+    .map(([title, step], i) => ({ title, ...step, finding_ids: [`F-00${i + 1}`] }));
+  for (const { title, finding_ids: [id] } of bundles) {
+    await D.call("ledger_add", {
+      run_id: gateRun, lane: lanes[0].lane, severity: "MAJOR", scope_kind: "requirement", scope_ref: "AC-1",
+      trigger: "routine input", consequence: "wrong output", evidence: "src/f1.mjs:1", description: `defect of ${title}`, ref: "src/f1.mjs:1",
+    });
+    await D.call("adjudicate", { run_id: gateRun, finding_id: id, disposition: "ADOPTED", evidence: "read src/f1.mjs" });
+  }
+  changeState(run, savedState(run), (state) => { Object.assign(taskIn(state, "T-3"), { source: "proposed", declared_effects: ["deps"] }); });
+  await D.call("record_wave_gate", { run_id: run.run_id, bundles });
+  return effectsByTitle(run, "gate-finding");
+}
 
 const mergedBuild = once(async () => {
   const reviewed = await reviewedBuild();
@@ -452,11 +508,18 @@ const mergedBuild = once(async () => {
   const merged = await D.call("record_wave_merge", { run_id: run.run_id });
   assert.equal(merged.all_checks_passed, true, JSON.stringify(merged));
   const ungated = savedState(run);
-  const { base } = await openBuild();
+  const { base, unrouted } = await openBuild();
   changeState(run, ungated, ({ waves: [wave] }) => { wave.merge.head_sha = base; });
   const emptyGates = [await D.call("open_wave_gate", { run_id: run.run_id }), await D.call("open_wave_gate", { run_id: run.run_id })];
+  const proposalEffects = await proposeTasks(run, unrouted);
   changeState(run, ungated);
-  return { ...reviewed, repairEffects, emptyGates, gate: await D.call("open_wave_gate", { run_id: run.run_id }) };
+  const gate = await D.call("open_wave_gate", { run_id: run.run_id });
+  const gateFile = path.join(path.dirname(run.state_file), run.run_id.slice(2, 10), "gate", "review-run", "tracker.json");
+  const [opened, openedGate] = [savedState(run), fs.readFileSync(gateFile, "utf8")];
+  const bundleEffects = await bundleFindings(run, gate);
+  fs.writeFileSync(gateFile, openedGate);
+  changeState(run, opened);
+  return { ...reviewed, repairEffects, proposalEffects, bundleEffects, emptyGates, gate };
 });
 
 const FS_AND_NET_AT = (file) => `- \`${file}\`: fs (lines 1, 2: \`node:fs/promises\`, \`readFile(\`); net (line 2: \`fetch(\`)`;
