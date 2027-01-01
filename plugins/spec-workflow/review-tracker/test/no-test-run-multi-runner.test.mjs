@@ -95,6 +95,11 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     "php vendor/bin/phpunit",
     "CI=1 timeout 60 jest --coverage",
     "bash -c 'vitest run'",
+    "npx -c 'jest --ci'",
+    "pnpm exec -c 'jest --ci'",
+    "npx node@22 node_modules/.bin/jest",
+    "python3.12 -um pytest",
+    "uv run -m pytest",
     "cd src && jest",
   ];
   const notSelected = [
@@ -106,6 +111,13 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     "vitest related",
     "jest --findRelatedTests",
     "pytest -n 4 --maxfail 2 -c pytest.ini",
+    "jest -t tax -t ''",
+    "vitest --changed=false",
+    "jest --onlyChanged=main",
+    "jest --listTests false",
+    "jest -- src",
+    "jest 2> 'out file'",
+    "SPEC_RALPH_ALLOW_FULL_SUITE=1 bash -c 'SPEC_RALPH_ALLOW_FULL_SUITE=0 jest'",
     "phpunit --testsuite unit",
     "jest src",
     "jest --coverage src",
@@ -157,6 +169,8 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "pytest.ini",
     "run-all.sh",
   ]);
+  fs.symlinkSync("__tests__", path.join(large, "linked"));
+  fs.symlinkSync("loop", path.join(large, "loop"));
   const targeted = [
     "jest __tests__/cart.js",
     "npx vitest run test/t1.test.js test/t2.test.js --reporter dot",
@@ -165,8 +179,14 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "vendor/bin/phpunit --configuration phpunit.xml tests/ATest.php",
     "pnpm -C __tests__ jest cart.js",
     "pytest tests/test_a.py > out.log 2>&1",
+    "jest linked/cart.js",
+    "jest --root=__tests__ cart.js",
+    "jest -- __tests__/cart.js",
+    "jest __tests__/cart.js > /tmp/out-$(date +%s).log",
     "vitest -t 'adds the tax'",
     "jest --testNamePattern=tax",
+    "jest -t '' -t tax",
+    'vitest -t "\\" > "',
     "npm exec jest -- -t tax",
     "pytest -k tax",
     "pytest -k='tax and not slow'",
@@ -176,6 +196,9 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "jest --findRelatedTests src/a.js",
     "vitest --changed",
     "jest --onlyChanged",
+    "vitest --changed=main",
+    "vitest --changed HEAD~1",
+    "jest --listTests true",
     "pytest --collect-only",
     "pytest --co -q",
     "jest --listTests",
@@ -183,6 +206,7 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "pytest -V",
     "jest --help",
     "SPEC_RALPH_ALLOW_FULL_SUITE=1 jest",
+    "SPEC_RALPH_ALLOW_FULL_SUITE=0 SPEC_RALPH_ALLOW_FULL_SUITE=1 jest",
     "SPEC_RALPH_ALLOW_FULL_SUITE=1 bash -c 'pytest'",
     "SPEC_RALPH_ALLOW_FULL_SUITE=1 pytest tests/test_a.py tests/test_b.py",
     "pnpm add -D vitest",
@@ -195,6 +219,7 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
 
   assertBlocked("SPEC_RALPH_ALLOW_FULL_SUITE=0 jest", large);
   assertBlocked("pytest pytest.ini", large, REACHABLE_TESTS);
+  assertBlocked("jest loop/cart.js", large, REACHABLE_TESTS);
   assert.equal(runHook("jest", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 0);
   assert.equal(runHook("node --test", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 2);
 
@@ -207,11 +232,13 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "tests/conftest.py",
     "tests/__init__.py",
     ...numbered(20, (i) => `tests/fixtures/case${i}.py`),
+    ...numbered(20, (i) => `tests/__fixtures__/test_case${i}.py`),
     ...numbered(20, (i) => `.claude/specs/feature${i}.md`),
   ]);
   for (const cwd of [limit, small])
     for (const command of ["vitest", "npx jest", "pytest", "pytest tests", "python -m pytest", "vendor/bin/phpunit", "./vendor/bin/pest"]) assertAllowed(command, cwd);
   assert.equal(runHook("pytest", small).status, 0);
+  assertAllowed("cd ../four-tests && pytest", large);
 
   for (const command of ["node --test", "node --test test", "node --test test/*.test.js", "zsh run-all.sh", "zsh run-all.sh $(ls)", "echo `node --test test/t1.test.js`"])
     assertBlocked(command, large);

@@ -113,7 +113,7 @@ function testFilesIn(d) {
 }
 
 // shell-like words: a quoted span stays one word (so a quoted --test-name-pattern value is not read as test files)
-function words(segment, keepEmpty = false) {
+function words(segment) {
   const out = [];
   // an unquoted redirection that touches the word before it starts a word of its own (`"x">out`, `--test>"$log"`); a
   // digit or `&` before it is the redirection's own (`2>&1`, `&>log`)
@@ -133,19 +133,7 @@ function words(segment, keepEmpty = false) {
     const split = /^(.*?[^\d<>&])((?:\d*|&)[<>].*)$/.exec(bare);
     out.push(...(split ? [split[1], split[2]] : [bare]));
   }
-  return keepEmpty ? out : out.filter((w) => w !== "");
-}
-
-function withoutRedirections(all) {
-  const w = [];
-  for (let i = 0; i < all.length; i++) {
-    const x = all[i];
-    if (x.startsWith("#")) break; // a shell comment runs to the end of the line
-    if (/^\d*(?:>>?|<)$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
-    if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
-    w.push(x);
-  }
-  return w;
+  return out.filter((w) => w !== "");
 }
 
 // The commands of a command line: split at unquoted, unescaped `||`, `&&`, `;`, a newline, `|`, `$(`, a backtick and a lone
@@ -243,6 +231,83 @@ function checkNamedTestFiles(runner, files, dir, extraDirs = [], emptyMsg = null
   return null;
 }
 
+function mentionsRunner(command) {
+  const t = command.replace(/["'`\\]/g, "");
+  return /\bnode(?:js)?\b.*--test\b/.test(t) || /run-all\.sh/.test(t);
+}
+
+function nodeTestBlockedReason(command, cwd) {
+  let dir = cwd;
+  // a backslash before a newline continues the line: the two lines are one command
+  command = command.replaceAll("\\\n", " ");
+  const parts = splitCommands(command);
+  if ((UNCLEAR.test(command) || parts.unbalanced) && mentionsRunner(command))
+    return "a command the hook cannot read cleanly (a heredoc, a command substitution or unusual quoting) mentions a test runner";
+  for (const part of parts) {
+    const segment = part.segment.trim();
+    // only `$(`, and not as a redirection's target (`> "$(mktemp)"`): backticks are everywhere in the prose of commit
+    // messages and heredocs, which the hook also reads
+    // (the redirection's target may start before the substitution: `> /tmp/test-$(date +%s).log`)
+    const substitutes = part.sep === "$(" && !/[<>]\s*[^\s<>]*$/.test(part.segment);
+    const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
+    if (cd) {
+      // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)
+      if (cd[1] !== "-") dir = path.resolve(dir, cd[1].replaceAll(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, os.homedir()));
+      continue;
+    }
+    const w = [];
+    const all = words(segment);
+    for (let i = 0; i < all.length; i++) {
+      const x = all[i];
+      if (x.startsWith("#")) break; // a shell comment runs to the end of the line
+      if (/^\d*(?:>>?|<)$/.test(x) || /^&>>?$/.test(x)) { i++; continue; } // `>`, `2>`, `<`: the target is the next word
+      if (/^(?:\d*(?:>>?|<)|&>>?)/.test(x)) continue; // `2>&1`, `>out`, `2>/dev/null`, `&>log`
+      w.push(x);
+    }
+    const prog = program(w) ?? "";
+    // `bash -lc '<command>'`: the command string is checked by the same rules
+    // `npx -c '<command>'`, `npm exec --call '<command>'`: the command string is checked like a shell's
+    const k = launcher(w);
+    const pm = /^(?:npx|pnpx|bunx|npm|pnpm)$/.test(path.basename(w[k] ?? "")) ? w.findIndex((x, i) => i > k && /^(?:-c|--call)$/.test(x)) : -1;
+    const inner = pm >= 0 && w[pm + 1] !== undefined ? w[pm + 1] : shellString(w);
+    if (inner !== null) {
+      const why = nodeTestBlockedReason(inner, dir);
+      if (why) return why;
+    }
+    if (/(^|\/)run-all\.sh$/.test(prog)) {
+      if (substitutes) return "run-all.sh takes its file list from a command substitution";
+      const runIdx = w.findIndex((x, i) => i >= k && /(^|\/)run-all\.sh$/.test(x));
+      const args = runIdx >= 0 ? w.slice(runIdx + 1).filter((x) => x !== "--").map((f) => f.replace(/\)+$/, "")) : [];
+      const progDir = path.dirname(path.resolve(dir, prog));
+      const why = checkNamedTestFiles("run-all.sh", args, dir, [progDir]);
+      if (why) return why;
+      continue;
+    }
+    const at = w.indexOf("--test");
+    if (at < 0) continue;
+    // `npx node@22 --test` runs a chosen Node version: the same runner
+    // Node in executable position, or the word pair `node --test` behind any launcher the hook does not know
+    // (`xargs node --test`, `nvm exec 22 node --test`): a pair is a run, never a search pattern (those are one quoted word)
+    let nodeIdx = nodeAt(w);
+    // behind any launcher the hook does not know (`xargs node --test`, `nvm exec 22 node --test-reporter spec --test`),
+    // a standalone node word anywhere before the test flag is a run
+    if (nodeIdx < 0) nodeIdx = w.slice(0, at).findIndex((x) => NODE.test(x));
+    if (nodeIdx < 0 || nodeIdx >= at) continue;
+    // a command substitution among the runner's arguments can supply any list of files: it is never a named file
+    if (substitutes) return "node --test takes its file list from a command substitution";
+    const files = [];
+    for (let i = at + 1; i < w.length; i++) {
+      const x = w[i];
+      if (x === "--") { files.push(...w.slice(i + 1).map((f) => f.replace(/\)+$/, ""))); break; }
+      if (NODE_VALUE_FLAGS.has(x)) { i++; continue; }
+      if (!x.startsWith("-")) files.push(x.replace(/\)+$/, ""));
+    }
+    const why = checkNamedTestFiles("node --test", files, dir, [], "node --test with no test file runs every test it discovers");
+    if (why) return why;
+  }
+  return null;
+}
+
 const REACHABLE_TESTS = path.resolve(path.dirname(SELF), "../../bin/reachable-tests.mjs");
 const ALLOW_FULL_SUITE = "SPEC_RALPH_ALLOW_FULL_SUITE";
 const JS_RUNNER = {
@@ -263,69 +328,90 @@ const RUNNERS = new Map([
   ["phpunit", PHP_RUNNER],
   ["pest", PHP_RUNNER],
 ]);
-const INFO_FLAGS = new Set(["--version", "-V", "--help", "-h", "--listTests", "--collect-only", "--co"]);
-const CHANGED_FLAGS = new Set(["--changed", "--onlyChanged"]);
+const INFO_FLAGS = ["--version", "-V", "--help", "-h", "--listTests", "--collect-only", "--co"];
+const CHANGED_FLAGS = ["--changed", "--onlyChanged"];
+const RELATED_FLAG = "--findRelatedTests";
+const SWITCHES = new Set([...INFO_FLAGS, ...CHANGED_FLAGS, RELATED_FLAG]);
 const JS_ROOT_FLAGS = new Set(["--root", "--rootDir", "--dir"]);
 const VITEST_RUN_COMMANDS = new Set(["run", "watch", "dev", "bench"]);
 
-const PACKAGE_RUNNER = { values: new Set(["-p", "--package", "-c", "--call", "-w", "--workspace"]) };
+const CALL = new Set(["-c", "--call"]);
+const PACKAGE_RUNNER = { packages: true, values: new Set(["-p", "--package", ...CALL, "-w", "--workspace"]), call: CALL };
 const LAUNCHERS = new Map([
-  ["node", { values: NODE_VALUE_FLAGS }],
-  ["php", { values: new Set(["-d", "-c"]) }],
-  ["python", { values: new Set(["-W", "-X"]), module: new Set(["-m"]), moduleOnly: true }],
+  ["node", { runsScript: true, values: NODE_VALUE_FLAGS, inlineSource: new Set(["-e", "--eval", "-p", "--print", "-pe"]) }],
+  ["php", { runsScript: true, values: new Set(["-d", "-c"]), inlineSource: new Set(["-r", "--run"]) }],
+  ["python", { values: new Set(["-W", "-X"]), module: /^-[bBdEiIOPqsSuvx]*m(.*)$/, moduleRequired: true }],
   ["npx", PACKAGE_RUNNER],
   ["pnpx", PACKAGE_RUNNER],
   ["bunx", PACKAGE_RUNNER],
-  ["npm", { values: new Set([...PACKAGE_RUNNER.values, "-C", "--prefix"]), commands: new Set(["exec", "x"]), commandRequired: true }],
-  ["pnpm", { values: new Set(["-F", "--filter", "-C", "--dir", "--package", "-c", "--workspace-concurrency"]), cwd: new Set(["-C", "--dir"]), commands: new Set(["run", "exec", "dlx"]) }],
-  ["yarn", { values: new Set(["--cwd", "-p", "--package"]), cwd: new Set(["--cwd"]), commands: new Set(["run", "dlx"]) }],
-  ["bun", { values: new Set(["--cwd", "-F", "--filter", "--env-file", "-r", "--preload"]), cwd: new Set(["--cwd"]), commands: new Set(["run", "x"]) }],
-  ["uv", { values: new Set(["--with", "--with-editable", "--with-requirements", "-w", "--extra", "--group", "--only-group", "--no-group", "--package", "-p", "--python", "--env-file", "--directory", "--project", "--index"]), cwd: new Set(["--directory"]), module: new Set(["-m", "--module"]), commands: new Set(["run"]), commandRequired: true }],
+  ["npm", { ...PACKAGE_RUNNER, values: new Set([...PACKAGE_RUNNER.values, "-C", "--prefix"]), commands: new Set(["exec", "x"]), commandRequired: true }],
+  ["pnpm", { packages: true, values: new Set(["-F", "--filter", "-C", "--dir", "--package", ...CALL, "--workspace-concurrency"]), call: CALL, cwd: new Set(["-C", "--dir"]), commands: new Set(["run", "exec", "dlx"]) }],
+  ["yarn", { packages: true, values: new Set(["--cwd", "-p", "--package"]), cwd: new Set(["--cwd"]), commands: new Set(["run", "dlx"]) }],
+  ["bun", { packages: true, values: new Set(["--cwd", "-F", "--filter", "--env-file", "-r", "--preload"]), cwd: new Set(["--cwd"]), commands: new Set(["run", "x"]) }],
+  ["uv", { values: new Set(["--with", "--with-editable", "--with-requirements", "-w", "--extra", "--group", "--only-group", "--no-group", "--package", "-p", "--python", "--env-file", "--directory", "--project", "--index"]), cwd: new Set(["--directory"]), module: /^(?:-m|--module=?)(.*)$/, commands: new Set(["run"]), commandRequired: true }],
   ["poetry", { values: new Set(["-C", "--directory", "-P", "--project"]), cwd: new Set(["-C", "--directory"]), commands: new Set(["run"]), commandRequired: true }],
   ["pipenv", { values: new Set(["--python"]), commands: new Set(["run"]), commandRequired: true }],
 ]);
 
-function executableName(word) {
-  const name = path.basename(word.replace(/^\(+/, "")).replace(/@.*$/, "");
-  if (name === "nodejs") return "node";
-  return /^python\d[\d.]*$/.test(name) ? "python" : name;
-}
-
-function skipLauncherOptions(w, start, { values, cwd, module }, dir) {
-  let i = start;
-  for (; i < w.length && w[i].startsWith("-"); i++) {
-    if (w[i] === "--") return { next: i + 1, dir, separated: true };
-    if (module?.has(w[i])) return { next: i + 1, dir, isModule: true };
-    const eq = w[i].indexOf("=");
-    const flag = eq < 0 ? w[i] : w[i].slice(0, eq);
-    const value = eq >= 0 ? w[i].slice(eq + 1) : values.has(flag) ? w[++i] : undefined;
-    if (value && cwd?.has(flag)) dir = path.resolve(dir, value);
+// the arguments the shell passes for a segment of splitCommands: quoted text is literal, redirections are left out
+function shellArguments(segment) {
+  const out = [];
+  let isRedirectionTarget = false;
+  for (const [, word] of segment.matchAll(/(?:\d+|&)?[<>]+[&|]?|((?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^]|[^\s()<>&"'\\])+)/g)) {
+    if (word !== undefined && !isRedirectionTarget)
+      out.push(word.replace(/"((?:\\[^]|[^"\\])*)"|'([^']*)'|\\([^])/g, (_, double, single, escaped) => double?.replace(/\\(["\\$`])/g, "$1") ?? single ?? escaped));
+    isRedirectionTarget = word === undefined;
   }
-  return { next: i, dir };
+  return out;
 }
 
-function runnerInvocation(w, dir) {
-  const rest = w.slice(launcher(w));
-  if (!rest.length) return null;
-  const name = executableName(rest[0]);
-  if (RUNNERS.has(name)) return { runner: name, args: rest.slice(1), dir };
-  const spec = LAUNCHERS.get(name);
+const splitFlag = (word) => /^([^=]+)(?:=([^]*))?$/.exec(word).slice(1);
+
+function afterLauncherOptions(words, spec, dir) {
+  for (let i = 0; ; i++) {
+    const x = words[i] ?? "";
+    if (x === "--") return { command: words.slice(i + 1), dir, separated: true };
+    if (!x.startsWith("-")) return { command: words.slice(i), dir };
+    const module = spec.module?.exec(x);
+    if (module) return { command: [...(module[1] ? [module[1]] : []), ...words.slice(i + 1)], dir, isModule: true };
+    const [flag, attached] = splitFlag(x);
+    if (spec.inlineSource?.has(flag)) return { command: [], dir };
+    const value = attached ?? (spec.values.has(flag) ? words[++i] : undefined);
+    if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), dir };
+    if (value && spec.cwd?.has(flag)) dir = path.resolve(dir, value);
+  }
+}
+
+// what a simple command executes: a runner with its arguments, a shell script (`bash -c`, `npx --call`), or null
+function runnerInvocation(words, dir, fromPackage = false) {
+  const script = shellString(words);
+  if (script !== null) return { script, dir };
+  const [executable = "", ...args] = words.slice(launcher(words));
+  const name = path.basename(fromPackage ? executable.replace(/^([^/@]+)@[^/]*$/, "$1") : executable);
+  if (RUNNERS.has(name)) return { runner: name, args, dir };
+  const spec = LAUNCHERS.get(name.replace(/^python[\d.]+$/, "python").replace(/^nodejs$/, "node"));
   if (!spec) return null;
-  let at = skipLauncherOptions(rest, 1, spec, dir);
-  if (spec.commands?.has(rest[at.next])) at = skipLauncherOptions(rest, at.next + 1, spec, at.dir);
-  else if (spec.commandRequired) return null;
-  if (spec.moduleOnly && !at.isModule) return null;
-  const command = rest.slice(at.next);
+  let at = afterLauncherOptions(args, spec, dir);
+  if (spec.commands?.has(at.command?.[0])) at = afterLauncherOptions(at.command.slice(1), spec, at.dir);
+  else if (at.command && spec.commandRequired) return null;
+  if (!at.command) return at;
+  if (spec.moduleRequired && !at.isModule) return null;
+  const { command } = at;
   // npm takes the first `--` for itself: `npm exec jest -- -t name` runs `jest -t name`
   if (name === "npm" && !at.separated && command.includes("--")) command.splice(command.indexOf("--"), 1);
-  return runnerInvocation(command, at.dir);
+  if (!spec.runsScript && !at.isModule) return runnerInvocation(command, at.dir, spec.packages);
+  const runner = path.basename(command[0] ?? "");
+  return RUNNERS.has(runner) ? { runner, args: command.slice(1), dir: at.dir } : null;
 }
 
 const JS_CODE = /\.[mc]?[jt]sx?$/;
 const CODE_FILE = /\.(?:[mc]?[jt]sx?|py|go|rs|php)$/;
+const FIXTURE_DIR = /^(?:fixtures?|__fixtures__)$/;
 function isRunnerTestFile(relativePath) {
   const name = path.basename(relativePath);
-  if (JS_CODE.test(name)) return /\.(?:test|spec)\./.test(name) || path.dirname(relativePath).split(path.sep).includes("__tests__");
+  const dirs = path.dirname(relativePath).split(path.sep);
+  if (dirs.some((dir) => FIXTURE_DIR.test(dir))) return false;
+  if (JS_CODE.test(name)) return /\.(?:test|spec)\./.test(name) || dirs.includes("__tests__");
   return /^test_.*\.py$|_test\.(?:py|go|rs)$|(?:Test|Spec)\.php$/.test(name);
 }
 
@@ -356,29 +442,59 @@ function hasLargeSuite(root) {
   return false;
 }
 
+const MAX_LINKS = 40;
+// `target` with its symlinks resolved, or null when it leaves `root`; nothing outside `root` is read
+function insideWorktree(root, target, links = 0) {
+  const parts = path.relative(root, target).split(path.sep);
+  if (parts[0] === ".." || links > MAX_LINKS) return null;
+  let current = root;
+  for (const [i, part] of parts.entries()) {
+    current = path.join(current, part);
+    let link;
+    try { link = fs.readlinkSync(current); } catch { continue; }
+    return insideWorktree(root, path.resolve(path.dirname(current), link, ...parts.slice(i + 1)), links + 1);
+  }
+  return current;
+}
+
+function codeFileInside(root, file, bases) {
+  for (const base of bases) {
+    const found = insideWorktree(root, path.resolve(base, file));
+    if (found && CODE_FILE.test(found) && fs.statSync(found, { throwIfNoEntry: false })?.isFile()) return found;
+  }
+  return null;
+}
+
 // the files and directories a runner's arguments name, or null when they select tests by name or relation, or run none
 function runnerOperands(runner, args) {
   const spec = RUNNERS.get(runner);
   const isJs = spec === JS_RUNNER;
   const operands = [];
   const roots = [];
-  let related = false;
+  const enabled = new Map();
+  let selector = "";
   for (let i = 0; i < args.length; i++) {
     const x = args[i];
     if (x === "--") { operands.push(...args.slice(i + 1)); break; }
     if (!x.startsWith("-")) { operands.push(x); continue; }
-    if (INFO_FLAGS.has(x)) return null;
-    const eq = x.indexOf("=");
-    const flag = eq < 0 ? x : x.slice(0, eq);
-    let value = eq < 0 ? "" : x.slice(eq + 1);
-    const takesNext = eq < 0 && (spec.selectors.has(flag) || spec.values.has(flag));
-    if (takesNext && i + 1 < args.length && !args[i + 1].startsWith("-")) value = args[++i];
-    if (spec.selectors.has(flag) && value.trim()) return null;
-    if (isJs && CHANGED_FLAGS.has(flag)) return null;
+    const [flag, attached] = splitFlag(x);
+    const option = flag.replace(/^--no-/, "--");
+    if (SWITCHES.has(option)) {
+      const value = attached ?? (/^(?:true|false)$/.test(args[i + 1]) ? args[++i] : "true");
+      const namesRevision = option === "--changed" && !/^(?:false)?$/.test(value);
+      enabled.set(option, option === flag && (value === "true" || namesRevision));
+      continue;
+    }
+    const isSelector = spec.selectors.has(flag);
+    const takesNext = attached === undefined && (isSelector || spec.values.has(flag)) && args[i + 1]?.startsWith("-") === false;
+    const value = takesNext ? args[++i] : attached ?? "";
+    if (isSelector) selector = value;
     if (isJs && JS_ROOT_FLAGS.has(flag) && value) roots.push(value);
-    if (runner === "jest" && flag === "--findRelatedTests") related = true;
   }
+  const isEnabled = (option) => enabled.get(option);
+  if (selector.trim() || INFO_FLAGS.some(isEnabled) || (isJs && CHANGED_FLAGS.some(isEnabled))) return null;
   const named = operands.filter((x) => x.trim());
+  let related = runner === "jest" && isEnabled(RELATED_FLAG);
   if (runner === "vitest" && named[0] === "related") {
     related = true;
     named.shift();
@@ -386,25 +502,20 @@ function runnerOperands(runner, args) {
   return related && named.length ? null : { named, roots };
 }
 
-function runnerBlockedReason(w, cwd, substitutes) {
-  const invocation = runnerInvocation(w, cwd);
-  if (!invocation) return null;
-  const { runner, args, dir } = invocation;
-  if (w.slice(0, w.length - args.length).includes(`${ALLOW_FULL_SUITE}=1`)) return null;
-  const operands = runnerOperands(runner, substitutes ? [...args, "$(...)"] : args);
+function wholeSuiteReason({ runner, args, dir }, root) {
+  const operands = runnerOperands(runner, args);
   if (!operands) return null;
-  const root = repositoryRoot(dir);
   const advice = `list the test files your change reaches with \`node ${REACHABLE_TESTS}\``;
   if (!operands.named.length)
     return hasLargeSuite(root) ? `${runner} with no test file and no test-name selector runs the whole suite, more than ${MAX_FILES} test files; ${advice}` : null;
 
-  const roots = operands.roots.map((r) => path.resolve(dir, r));
+  const bases = [dir, ...operands.roots.map((r) => path.resolve(dir, r))];
   const files = new Set();
   let broad = null;
   for (const operand of operands.named) {
     const file = runner === "pytest" ? operand.replace(/::.*$/s, "") : operand;
-    const found = resolveExistingFile(file, dir, roots);
-    if (found && CODE_FILE.test(found)) files.add(found);
+    const found = codeFileInside(root, file, bases);
+    if (found) files.add(found);
     else broad ??= operand;
   }
   if (files.size > MAX_FILES) return `${runner} names ${files.size} test files, more than ${MAX_FILES}`;
@@ -416,81 +527,41 @@ function runnerBlockedReason(w, cwd, substitutes) {
     }).length;
     if (totalInDir >= MIN_SHARE_FILES && named.length * 2 > totalInDir) return `${runner} names ${named.length} of the ${totalInDir} test files in ${d}, more than half`;
   }
-  if (broad !== null && hasLargeSuite(root)) return `${runner} names a directory, a glob or a missing path (${broad}); ${advice}`;
+  if (broad !== null && hasLargeSuite(root)) return `${runner} names a directory, a glob, or a path that is missing or outside the worktree (${broad}); ${advice}`;
   return null;
 }
 
-function mentionsRunner(command) {
-  const t = command.replace(/["'`\\]/g, "");
-  return /\bnode(?:js)?\b.*--test\b/.test(t) || /run-all\.sh/.test(t);
-}
-
-// why `command` is refused, or null
-export function blockedReason(command, cwd = process.cwd(), allowFullSuite = process.env[ALLOW_FULL_SUITE] === "1") {
+function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
   let dir = cwd;
-  // a backslash before a newline continues the line: the two lines are one command
-  command = command.replaceAll("\\\n", " ");
-  const parts = splitCommands(command);
-  if ((UNCLEAR.test(command) || parts.unbalanced) && mentionsRunner(command))
-    return "a command the hook cannot read cleanly (a heredoc, a command substitution or unusual quoting) mentions a test runner";
-  for (const part of parts) {
-    const segment = part.segment.trim();
-    // only `$(`, and not as a redirection's target (`> "$(mktemp)"`): backticks are everywhere in the prose of commit
-    // messages and heredocs, which the hook also reads
-    // (the redirection's target may start before the substitution: `> /tmp/test-$(date +%s).log`)
-    const substitutes = part.sep === "$(" && !/[<>]\s*[^\s<>]*$/.test(part.segment);
-    const cd = /^(?:\(\s*)?cd\s+(\S+)\s*\)?$/.exec(segment);
-    if (cd) {
-      // `cd ~/x` and `cd ~` are the home directory, as the shell reads them (a session's commands use them, a lane's rarely)
-      if (cd[1] !== "-") dir = path.resolve(dir, cd[1].replaceAll(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, os.homedir()));
+  let root = worktree;
+  const joinedLines = command.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
+  for (const { segment, sep } of splitCommands(joinedLines)) {
+    const words = shellArguments(sep === "$(" ? `${segment}$SUBSTITUTION` : segment);
+    const start = launcher(words);
+    if (words[start] === "cd") {
+      const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? "~";
+      if (target === "-" || target.includes("$")) continue;
+      dir = path.resolve(dir, target.replace(/^~(?=\/|$)/, () => os.homedir()));
+      root = repositoryRoot(dir);
       continue;
     }
-    const w = withoutRedirections(words(segment));
-    const prog = program(w) ?? "";
-    // `bash -lc '<command>'`: the command string is checked by the same rules
-    // `npx -c '<command>'`, `npm exec --call '<command>'`: the command string is checked like a shell's
-    const k = launcher(w);
-    const pm = /^(?:npx|pnpx|bunx|npm|pnpm)$/.test(path.basename(w[k] ?? "")) ? w.findIndex((x, i) => i > k && /^(?:-c|--call)$/.test(x)) : -1;
-    const inner = pm >= 0 && w[pm + 1] !== undefined ? w[pm + 1] : shellString(w);
-    if (inner !== null) {
-      const why = blockedReason(inner, dir, allowFullSuite || w.slice(0, k).includes(`${ALLOW_FULL_SUITE}=1`));
-      if (why) return why;
-    }
-    if (/(^|\/)run-all\.sh$/.test(prog)) {
-      if (substitutes) return "run-all.sh takes its file list from a command substitution";
-      const runIdx = w.findIndex((x, i) => i >= k && /(^|\/)run-all\.sh$/.test(x));
-      const args = runIdx >= 0 ? w.slice(runIdx + 1).filter((x) => x !== "--").map((f) => f.replace(/\)+$/, "")) : [];
-      const progDir = path.dirname(path.resolve(dir, prog));
-      const why = checkNamedTestFiles("run-all.sh", args, dir, [progDir]);
-      if (why) return why;
-      continue;
-    }
-    const at = w.indexOf("--test");
-    // `npx node@22 --test` runs a chosen Node version: the same runner
-    // Node in executable position, or the word pair `node --test` behind any launcher the hook does not know
-    // (`xargs node --test`, `nvm exec 22 node --test`): a pair is a run, never a search pattern (those are one quoted word)
-    let nodeIdx = at < 0 ? -1 : nodeAt(w);
-    // behind any launcher the hook does not know (`xargs node --test`, `nvm exec 22 node --test-reporter spec --test`),
-    // a standalone node word anywhere before the test flag is a run
-    if (at >= 0 && nodeIdx < 0) nodeIdx = w.slice(0, at).findIndex((x) => NODE.test(x));
-    if (nodeIdx < 0 || nodeIdx >= at) {
-      const why = allowFullSuite ? null : runnerBlockedReason(withoutRedirections(words(segment, true)), dir, substitutes);
-      if (why) return why;
-      continue;
-    }
-    // a command substitution among the runner's arguments can supply any list of files: it is never a named file
-    if (substitutes) return "node --test takes its file list from a command substitution";
-    const files = [];
-    for (let i = at + 1; i < w.length; i++) {
-      const x = w[i];
-      if (x === "--") { files.push(...w.slice(i + 1).map((f) => f.replace(/\)+$/, ""))); break; }
-      if (NODE_VALUE_FLAGS.has(x)) { i++; continue; }
-      if (!x.startsWith("-")) files.push(x.replace(/\)+$/, ""));
-    }
-    const why = checkNamedTestFiles("node --test", files, dir, [], "node --test with no test file runs every test it discovers");
+    const invocation = runnerInvocation(words, dir);
+    if (!invocation) continue;
+    const assignment = words.slice(0, start).findLast((x) => x.startsWith(`${ALLOW_FULL_SUITE}=`));
+    const allowed = assignment ? assignment === `${ALLOW_FULL_SUITE}=1` : overridden;
+    let why = null;
+    if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, invocation.dir, root, allowed);
+    else if (!allowed) why = wholeSuiteReason(invocation, root);
     if (why) return why;
   }
   return null;
+}
+
+// why `command` is refused, or null
+export function blockedReason(command, cwd = process.cwd()) {
+  const why = nodeTestBlockedReason(command, cwd);
+  if (why || process.env[ALLOW_FULL_SUITE] === "1") return why;
+  return runnerSuiteBlockedReason(command, cwd, repositoryRoot(cwd), false);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
