@@ -99,6 +99,8 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
   ];
   const notSelected = [
     'pytest -k ""',
+    'pytest -k "" src',
+    "pytest -k",
     "pytest -k=",
     "jest -t --coverage",
     "vitest related",
@@ -106,11 +108,13 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     "pytest -n 4 --maxfail 2 -c pytest.ini",
     "phpunit --testsuite unit",
     "jest src",
+    "jest --coverage src",
     "jest 'src/**/*.js'",
     "pytest tests/missing.py",
     "jest $(git ls-files)",
   ];
   for (const command of [...launchers, ...notSelected]) assertBlocked(command, layouts[1], REACHABLE_TESTS);
+  assertBlocked("cd lib && jest", layouts[2], REACHABLE_TESTS);
 });
 
 test("P-6.2: more than 15 named files, or more than half of a directory with 3 or more test files, is blocked", () => {
@@ -182,6 +186,7 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "SPEC_RALPH_ALLOW_FULL_SUITE=1 bash -c 'pytest'",
     "SPEC_RALPH_ALLOW_FULL_SUITE=1 pytest tests/test_a.py tests/test_b.py",
     "pnpm add -D vitest",
+    "npx --version",
     "grep -rn 'jest' src",
     "git commit -m 'run jest; pytest'",
   ];
@@ -189,6 +194,7 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
   for (const command of ["jest __tests__/cart.js", "pytest -k tax", "ls -la"]) assert.equal(runHook(command, large).status, 0, command);
 
   assertBlocked("SPEC_RALPH_ALLOW_FULL_SUITE=0 jest", large);
+  assertBlocked("pytest pytest.ini", large, REACHABLE_TESTS);
   assert.equal(runHook("jest", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 0);
   assert.equal(runHook("node --test", large, { SPEC_RALPH_ALLOW_FULL_SUITE: "1" }).status, 2);
 
