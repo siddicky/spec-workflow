@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { COMPANION_ROOT, cleanChildEnv, setupTestEnv } from "./helpers/env.mjs";
 import { blockedReason } from "../companions/_shared/no-test-run.mjs";
@@ -145,6 +146,52 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
   ];
   for (const command of [...launchers, ...notSelected]) assertBlocked(command, layouts[1], REACHABLE_TESTS);
   assertBlocked("cd lib && jest", layouts[2], REACHABLE_TESTS);
+
+  const large = layouts[1];
+  const small = makeRepo("small-sibling", ["test/only.test.js"]);
+  makeRepo("small-outside", ["test/only.test.js"]);
+  makeRepo("$API", ["test/only.test.js"]);
+  fs.symlinkSync("../small-outside", path.join(small, "export"));
+  for (const command of [
+    "pnpm -C ../large-jest-directory vitest",
+    "pnpm --dir=../large-jest-directory vitest",
+    "pnpm -C ../large-jest-directory exec -c 'vitest run'",
+    "yarn --cwd ../large-jest-directory jest",
+    "bun --cwd ../large-jest-directory vitest",
+    "uv --directory ../large-jest-directory run pytest",
+    "poetry -C ../large-jest-directory run pytest",
+    `pnpm -C ~/${path.relative(os.homedir(), large)} vitest`,
+  ])
+    assertBlocked(command, small, large);
+  assertAllowed("pnpm -C ../large-jest-directory vitest src/__tests__/t1.js; vitest", small);
+  assertAllowed("pnpm -C ../small-sibling vitest", large);
+  assertAllowed(`pnpm -C '~/${path.relative(os.homedir(), large)}' vitest`, small);
+  for (const command of [
+    "pnpm -C ../small-sibling vitest; vitest",
+    "pnpm -C ../missing vitest",
+    'pnpm -C "$API" vitest',
+    'pnpm -C "../$API" vitest',
+    "cd ../small-sibling/export && jest",
+  ])
+    assertBlocked(command, large, large);
+
+  const workspace = makeRepo("workspace", []);
+  const web = makeRepo("workspace/web", []);
+  const largeCheckout = makeRepo("workspace/large", numbered(16, (i) => `pkg/t${i}.test.js`));
+  makeRepo("workspace/docs", ["pkg/only.test.js"]);
+  makeRepo("workspace/api", ["pkg/test_smoke.py", "pkg/src/app.py", ...numbered(16, (i) => `test/t${i}.test.js`)]);
+  fs.symlinkSync("large/pkg", path.join(workspace, "large-link"));
+  fs.symlinkSync("docs/pkg", path.join(workspace, "docs-link"));
+  fs.symlinkSync("pkg/src", path.join(workspace, "api/shortcut"));
+  for (const command of ["pnpm -C ../large-link vitest", "cd ../large-link && vitest", "pnpm -C ../large-link exec -c vitest"])
+    assertBlocked(command, web, `--repo '${largeCheckout}'`);
+  for (const command of [
+    "pnpm -C ../docs-link vitest",
+    "cd ../docs-link && vitest",
+    "uv --directory ../api/shortcut/.. run pytest test_smoke.py",
+    "cd ../large-link && vitest t1.test.js",
+  ])
+    assertAllowed(command, web);
 });
 
 test("P-6.2: more than 15 named files, or more than half of a directory with 3 or more test files, is blocked", () => {
