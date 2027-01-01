@@ -128,6 +128,13 @@ async function answerReview(run, lane, { output_file: file }, ...text) {
 
 const EFFECTS_HEADING = "## Effect surface (measured by harness)";
 const sectionFrom = (text, heading) => `${heading}${text.split(heading)[1]?.split(/\n## /)[0] ?? " is missing"}`.trimEnd();
+const boundaryIn = ({ prompt_file: file }) => sectionFrom(fs.readFileSync(file, "utf8"), "## Declared effect boundary");
+const boundary = (allowed, ...below) => [
+  "## Declared effect boundary",
+  `Allowed effects: ${allowed}. The harness measures which effects (fs, net, clock, env, process, db, deps) the production code you change reaches, and the reviewer has to rule on every one outside this list.`,
+  ...below,
+].join("\n");
+const DEPS_STOP = "A change to a package manifest's dependencies or to a lockfile fails the iteration unless the operator approved it for that file.";
 const fixed = (task) => `ATTEST ${task}: FIXED — read the diff`;
 
 const STEPS = [
@@ -195,10 +202,11 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
     "Effects: _dep_s_": null,
     "**Effects: n**one**": null,
   };
-  const titled = planText([{ file: "src/t1.mjs" }, { file: "src/t2.mjs", effects: "Effects: net" }]).replace(/^(### Step \d\.) .*$/gm, "$1 Effects: fs");
+  const titled = planText([{ file: "src/t1.mjs" }, { file: "src/t2.mjs" }])
+    .replace(/^(### Step \d\.) .*$/gm, "$1 Effects: fs").replace(/^### Step 2\..*$/m, "$&\nEffects: net");
   for (const layout of [titled, titled.replace(/^### Step /gm, "")]) {
     const { tasks, problems } = parsePlan(layout, process.env.PATH, repo);
-    assert.deepEqual([tasks.map((task) => task.declared_effects), problems], [[null, ["net"]], []], "a step's title declares nothing");
+    assert.deepEqual([tasks.map((task) => task.declared_effects), problems], [[null, ["net"]], []], "a step's title declares nothing, and the line right below it does");
   }
   const forms = parsePlan(planText(Object.keys(WRITTEN).map((effects, i) => ({ file: `src/w${i}.mjs`, effects }))), process.env.PATH, repo);
   const isUnknown = (step) => forms.problems.some((problem) => problem.startsWith(`step ${step}: Effects: unknown effect`));
@@ -289,7 +297,11 @@ test("P-2.4 a step without an Effects line is only observed, and a scan that can
   const notMeasured = { not_measured: `${unreadable} is no commit of the repository` };
   const { facts, history } = laneOf(run, "T-3");
   assert.deepEqual([facts.effect_surface, history[0].effect_surface], [notMeasured, notMeasured]);
-  assert.ok((await assignReview(run, "L-1")).prompt.includes(`${EFFECTS_HEADING}\nnot measured: ${notMeasured.not_measured}\n`));
+  const unmeasured = savedState(run);
+  for (const declared of [null, []]) {
+    changeState(run, unmeasured, (state) => { taskIn(state, "T-3").declared_effects = declared; });
+    assert.ok((await assignReview(run, "L-1")).prompt.includes(`${EFFECTS_HEADING}\nnot measured: ${notMeasured.not_measured}\n`));
+  }
 
   const stopped = await recordUnreadable("T-2");
   assert.deepEqual(answers(stopped), ["checking", [["effects-not-measured", undefined]]]);
@@ -395,9 +407,7 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   assert.match(sectionFrom(asked.prompt, "## Undeclared-effect flags"), /`FLAG E-n: OK — <.+>` or `FLAG E-n: PROBLEM — <.+>`/);
   assert.doesNotMatch(sectionFrom(asked.prompt, "## Test-integrity flags"), /E-1/);
   assert.match(asked.prompt, /the 3 FLAG line\(s\)/);
-  const boundary = ({ lane }) => sectionFrom(fs.readFileSync(lane.prompt_file, "utf8"), "## Declared effect boundary");
-  assert.match(boundary(first), /^Allowed effects: none\./m);
-  assert.match(boundary(second), /^Allowed effects: fs\./m);
+  assert.deepEqual([first, second].map(({ lane }) => boundaryIn(lane)), [boundary("none", DEPS_STOP), boundary("fs", DEPS_STOP)]);
 
   const reattest = (id) => [true, [id]];
   const outcome = ({ needs_reattest: again, unanswered_flags: unanswered }) => [again, unanswered];
@@ -420,6 +430,7 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
 
   const rated = (...flagLines) => autoPlanReading(lines(...flagLines, "PLAN: DEVIATES FAILS-CLOSED — another name", fixed("T-1")), null).planRated?.[1];
   assert.equal(rated("FLAG J-1: OK", "FLAG E-1: OK — needed"), "FAILS-CLOSED");
+  assert.equal(rated("FLAG E-1: OK", "FLAG E-1: OK — needed"), undefined, "two answers to one flag are no clean answer");
 
   const { repairEffects } = await mergedBuild();
   assert.deepEqual(repairEffects, [[], ["fs"], null, null], "a merge-conflict task keeps its step's declaration, and has none where the step has none");
@@ -462,6 +473,7 @@ test("P-3.1 the attester and the gate reviewers read the exact files, effects an
     EFFECTS_HEADING, LISTED, "- `src/clean.mjs`: none", ...["src/f1.mjs", "src/f2.mjs", "src/f3.mjs"].map(FS_AND_NET_AT), "Dependency changes (new_deps):", LODASH_ROW,
   ].join("\n"));
   assert.deepEqual(gate.effect_surface.files, ["src/clean.mjs", "src/f1.mjs", "src/f2.mjs", "src/f3.mjs"]);
+  assert.deepEqual(gate.effect_surface.undeclared, [], "a wave declares no effects, so none is undeclared");
   assert.deepEqual(gate.effect_surface.new_deps.map(({ name, after: version }) => [name, version]), [["lodash", "^4.17.21"]]);
 
   const { base } = await openBuild();
@@ -531,6 +543,7 @@ test("P-3.2 a build of two repos that changed the same path reports each repo's 
   };
   for (const [task, files] of Object.entries(CHANGES)) {
     const { lane, rec } = await runByHand(run, task, files);
+    assert.equal(boundaryIn(lane), boundary("deps"));
     assert.deepEqual(answers(rec), ["attesting", []]);
     await answerReview(run, lane.lane_id, await assignReview(run, lane.lane_id), `FLAG E-1: OK — ${task} needs it`, fixed(task));
   }
