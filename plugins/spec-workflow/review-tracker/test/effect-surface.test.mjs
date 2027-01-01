@@ -7,6 +7,7 @@ import { cleanChildEnv, initGitRepo, setupTestEnv, TRACKER_ROOT } from "./helper
 import {
   EFFECT_KINDS, formatEffectPromptSection, formatEffectReportSection, isManifestOrLockfile, parseEffectsLine, scanEffectSurface,
 } from "../server/effect-surface.mjs";
+import { maskCommentsAndTypes, maskNonCode } from "../server/mutation-rules.mjs";
 
 let env;
 after(() => env?.cleanup());
@@ -105,9 +106,17 @@ const SOURCES = {
   ],
 };
 
+test("both masks keep the byte offset of everything they leave", () => {
+  const text = '// café 🚀\nconst s = "é"; fetch(s);\n';
+  const comment = " ".repeat(Buffer.byteLength("// café 🚀"));
+  assert.equal(maskNonCode(text, "javascript"), `${comment}\nconst s = ${" ".repeat(Buffer.byteLength('"é"'))}; fetch(s);\n`);
+  assert.equal(maskCommentsAndTypes(text, "javascript"), `${comment}\nconst s = "é"; fetch(s);\n`);
+});
+
 test("P-1.1: each language's imports and calls are reported with their kind on exactly the changed lines", () => {
+  const mode = (name) => ["export { page, text };", "const mode = process", `  .env.${name};`];
   const repo = repoWith("languages", {
-    "src/touched.mjs": lines("const page = await fetch(url);", "const text = load(path);", "const at = Date.now();", "export { page, text };"),
+    "src/touched.mjs": lines("const page = await fetch(url);", "const text = load(path);", "const at = Date.now();", ...mode("OLD")),
   });
   const added = repo.commit(Object.fromEntries(Object.entries(SOURCES).map(([file, rows]) => [file, lines(...rows.map(([text]) => text))])));
   const expected = Object.entries(SOURCES).flatMap(([file, rows]) => rows.flatMap(([, ...found], index) =>
@@ -116,11 +125,20 @@ test("P-1.1: each language's imports and calls are reported with their kind on e
   assert.deepEqual(placed(surface.effects), expected);
   assert.deepEqual(surface.files, Object.keys(SOURCES));
 
-  const edited = repo.commit({ "src/touched.mjs": lines("const page = await fetch(url);", "const text = readFileSync(path);", "export { page, text };") });
+  const edited = repo.commit({ "src/touched.mjs": lines("const page = await fetch(url);", "const text = readFileSync(path);", ...mode("OLD")) });
   const only = [{ kind: "fs", file: "src/touched.mjs", line: 2, match: "readFileSync(" }];
   assert.deepEqual(scanEffectSurface({ repo: repo.dir, base: added, head: edited }).effects, only);
   const cli = runCli("--repo", repo.dir, "--base", added, "--head", edited, "--json");
   assert.deepEqual(JSON.parse(cli.stdout).effects, only);
+
+  const name = 'src/the "été".mjs';
+  const renamed = repo.commit({
+    "src/touched.mjs": null,
+    [name]: lines("const page = await fetch(url);", "fetch(page)", "{", "  later(page)", "}", "const text = readFileSync(path);", ...mode("NEW")),
+  });
+  for (const key of ["diff.noprefix", "diff.interHunkContext"]) repo.git("config", key, "1");
+  assert.deepEqual(placed(scanEffectSurface({ repo: repo.dir, base: edited, head: renamed }).effects),
+    [[name, 2, "net", "fetch("], [name, 9, "env", "process .env"]]);
 });
 
 const MANIFESTS = {
@@ -160,7 +178,7 @@ const MANIFESTS = {
     ],
   },
   "go.mod": {
-    before: lines("module example.org/a", "go 1.22", "require (", "\texample.org/gone v1.0.0", "\texample.org/moved v1.0.0 // indirect", ")"),
+    before: lines("module example.org/a", "go 1.22", "require(", "\texample.org/gone v1.0.0", "\texample.org/moved v1.0.0 // indirect", ")"),
     after: lines("module example.org/a", "go 1.23", "require example.org/moved v1.1.0", "replace example.org/moved => ../moved"),
     changes: [
       ["example.org/moved", "added", null, "../moved", "replace"], ["example.org/gone", "removed", "v1.0.0", null, "require"],
@@ -169,8 +187,9 @@ const MANIFESTS = {
   },
   "composer.json": {
     before: JSON.stringify({ description: "a", require: { "acme/gone": "1.0", "acme/moved": "^1.0" } }),
-    after: JSON.stringify({ description: "b", require: { "acme/moved": "^2.0" }, "require-dev": { "acme/fresh": "3.0" } }),
+    after: JSON.stringify({ description: "b", require: { "acme/moved": "^2.0" }, "require-dev": { "acme/fresh": "3.0" }, conflict: { "acme/rival": "<2" } }),
     changes: [
+      ["acme/rival", "added", null, "<2", "conflict"],
       ["acme/gone", "removed", "1.0", null, "require"], ["acme/moved", "changed", "^1.0", "^2.0", "require"],
       ["acme/fresh", "added", null, "3.0", "require-dev"],
     ],
@@ -184,10 +203,12 @@ test("P-1.2: every changed dependency, lockfile and deleted manifest is in new_d
   const repo = repoWith("manifests", {
     ...side("before"), ...locks("version: 1\n"),
     "quiet/package.json": JSON.stringify({ description: "a", scripts: { test: "a" }, dependencies: { kept: "1" } }),
+    "quiet/yarn.lock": "version: 1\n",
     "gone/package.json": JSON.stringify({ dependencies: { left: "1.0.0" } }),
     "gone/pnpm-lock.yaml": "version: 1\n",
     "notes.txt": "flask==1.0\n",
   });
+  fs.chmodSync(path.join(repo.dir, "quiet/yarn.lock"), 0o755);
   const head = repo.commit({
     ...side("after"), ...locks("version: 2\n"),
     "quiet/package.json": JSON.stringify({ dependencies: { kept: "1" }, description: "b", scripts: { test: "b" } }),
@@ -223,7 +244,8 @@ test("P-1.3: comments, strings, type bodies, test files and prose give no capabi
   const code = ['import { readFile } from "node:fs";', "export const at = Date.now();"];
   const repo = repoWith("quiet", { "src/start.mjs": "export const one = 1;\n" });
   const head = repo.commit({
-    "src/a.mjs": lines(...script, 'const e = new Date("2026-01-01");', "export default { fetch(request) { return [request, a, b, c, d, e]; } };"),
+    "src/a.mjs": lines(...script, 'const e = new Date("2026-01-01");', "export default { fetch(request) { return [request, a, b, c, d, e]; } };",
+      "export class Client {", "  send() { return {}; }", "  fetch(request)", "  {", "    return request;", "  }", "}"),
     "src/b.ts": lines(
       ...script, 'import type { Stats } from "node:fs";', "interface Edge {", "  fetch(url: string): Promise<typeof process.env>;", "  now: typeof Date.now;", "}",
       "type Child = {", '  spawn: typeof import("child_process").spawn;', "  setTimeout(): void;", "};", "export type { Child, Edge, Stats };",

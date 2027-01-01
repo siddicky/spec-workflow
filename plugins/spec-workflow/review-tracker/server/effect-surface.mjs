@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { maskCommentsAndTypes, maskLanguageOf, maskNonCode } from "./mutation-rules.mjs";
 import { testPathMatcher } from "./test-paths.mjs";
@@ -48,12 +49,14 @@ function readPackageJson(text, add) {
     addTable(add, section, doc[section]);
   }
   addTable(add, "pnpm.overrides", doc.pnpm?.overrides);
-  for (const name of listOf(doc.bundleDependencies ?? doc.bundledDependencies)) add("bundleDependencies", name, "bundled");
+  const bundled = doc.bundleDependencies ?? doc.bundledDependencies;
+  const bundledNames = bundled === true ? Object.keys(doc.dependencies ?? {}) : listOf(bundled);
+  for (const name of bundledNames) add("bundleDependencies", name, "bundled");
 }
 
 function readComposerJson(text, add) {
   const doc = JSON.parse(text);
-  for (const section of ["require", "require-dev"]) addTable(add, section, doc[section]);
+  for (const section of ["require", "require-dev", "replace", "conflict", "provide"]) addTable(add, section, doc[section]);
 }
 
 const TOML_ESCAPES = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", e: "\x1b" };
@@ -157,12 +160,13 @@ function parseToml(text) {
   return root;
 }
 
+const PYTHON_QUOTED_OR_GAP = /("[^"]*"|'[^']*')|\s*([<>=!~,;@()[\]])\s*|\s+/g;
 const PYTHON_REQUIREMENT = /^([A-Za-z0-9](?:[\w.-]*[A-Za-z0-9])?)\s*(?=$|[[<>=!~@;(]|--)(.*)$/s;
 
 function pythonRequirement(text) {
   const found = PYTHON_REQUIREMENT.exec(text.trim());
   if (!found) return null;
-  const version = found[2].replace(/\s+/g, " ").replace(/ ?([<>=!~,;@()[\]]) ?/g, "$1").trim();
+  const version = found[2].replace(PYTHON_QUOTED_OR_GAP, (_, quoted, mark) => quoted ?? mark ?? " ").trim();
   return { name: found[1].toLowerCase().replace(/[-_.]+/g, "-"), version: version || "*" };
 }
 
@@ -229,10 +233,12 @@ function readCargo(text, add) {
   addCrates("replace", doc.replace);
 }
 
+const GO_MOD_WORD = /\/\/.*|"(?:\\.|[^"\\])*"|`[^`]*`|[()]|(?:(?!\/\/)[^\s"`()])+/g;
+
 function readGoMod(text, add) {
   let block = null;
   for (const line of text.split(/\r?\n/)) {
-    const words = line.replace(/\/\/.*$/, "").trim().split(/\s+/).filter(Boolean).map((word) => word.replace(/^["`](.*)["`]$/, "$1"));
+    const words = [...line.matchAll(GO_MOD_WORD)].filter(([word]) => !word.startsWith("//")).map(([word]) => word.replace(/^(["`])(.*)\1$/, "$2"));
     if (words.length === 0) continue;
     if (words[0] === ")") {
       block = null;
@@ -274,18 +280,23 @@ function dependenciesIn(text, format) {
   return found;
 }
 
+const blobId = (bytes) => bytes && createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex").slice(0, 12);
+
 function dependencyChanges(before, after, format) {
   const manifest = (after ?? before).path;
+  const oldBytes = before?.read() ?? null;
+  const newBytes = after?.read() ?? null;
+  if (before?.path === after?.path && oldBytes.equals(newBytes)) return [];
   const wholeFile = (change, section) => [
-    { manifest, name: path.posix.basename(manifest), change, before: before?.id ?? null, after: after?.id ?? null, section },
+    { manifest, name: path.posix.basename(manifest), change, before: blobId(oldBytes), after: blobId(newBytes), section },
   ];
   if (LOCKFILES.has(format)) return wholeFile("lockfile", "lockfile");
 
   let old;
   let current;
   try {
-    old = dependenciesIn(before?.text(), format);
-    current = dependenciesIn(after?.text(), format);
+    old = dependenciesIn(oldBytes?.toString(), format);
+    current = dependenciesIn(newBytes?.toString(), format);
   } catch {
     return wholeFile("changed", "unreadable");
   }
@@ -299,22 +310,30 @@ function dependencyChanges(before, after, format) {
   });
 }
 
-const SCRIPT_MODULE_STATEMENT = /(?<![\w$.#])(?:import\b(?!\s*[.(])|export\b(?=\s*(?:type\s*)?[*{]))([^;"'`()=]*?)(?:\bfrom\s*|(?<=\bimport\s*))(["'])([^"'\n]*)\2/dg;
-const SCRIPT_MODULE_CALL = /(?<![\w$.#]|\btypeof\s+)(?:require|import|process\.getBuiltinModule)\s*\(\s*(["'`])([^"'`\n$]*)\1(?!\s*\)\s*\.\s*[A-Z])/dg;
+/** The matches of `pattern` in `withStrings` at the places where `code` has one of the words that start it. */
+const matchesAtWords = (words, code, pattern, withStrings) => [...code.matchAll(words)].flatMap(({ index }) => {
+  pattern.lastIndex = index;
+  const found = pattern.exec(withStrings);
+  return found ? [found] : [];
+});
+
+const SCRIPT_MODULE_WORD = /(?<![\w$.#])(?:import|export)\b/g;
+const SCRIPT_MODULE_STATEMENT = /(?:import\b(?!\s*[.(])|export\b(?=\s*(?:type\s*)?[*{]))([^;"'`()=]*?)(?:\bfrom\s*|(?<=\bimport\s*))(["'])([^"'\n]*)\2/dy;
+const SCRIPT_LOADER = /(?<![\w$.#]|\btypeof\s+)(?:require|import|process\.getBuiltinModule)\s*\(/g;
+const SCRIPT_MODULE_CALL = /([\w.]+)\s*\(\s*(["'`])([^"'`\n$]*)\2\s*[,)](\s*\.\s*[A-Z])?/dy;
 const TYPE_ONLY_CLAUSE = /^\s*(?:type(?:\s+[\w$]|\s*[{*])|\{\s*(?:type\s[^,{}]*(?:,\s*|(?=\})))+\}\s*$)/;
 
 function scriptImports(code, withStrings) {
-  const isCode = ({ index }) => code[index] !== " ";
   const nameOf = (specifier) => specifier.replace(/^(?:node|bun):/, "");
-  const statements = [...withStrings.matchAll(SCRIPT_MODULE_STATEMENT)]
-    .filter((found) => isCode(found) && !TYPE_ONLY_CLAUSE.test(found[1]))
+  const statements = matchesAtWords(SCRIPT_MODULE_WORD, code, SCRIPT_MODULE_STATEMENT, withStrings)
+    .filter((found) => !TYPE_ONLY_CLAUSE.test(found[1]))
     .map((found) => ({
       name: nameOf(found[3]), at: found.indices[3][0], shown: found[3],
       members: /\benv\b/.test(found[1]) ? [{ name: `${nameOf(found[3])}.env`, at: found.indices[3][0], shown: found[3] }] : [],
     }));
-  const calls = [...withStrings.matchAll(SCRIPT_MODULE_CALL)]
-    .filter(isCode)
-    .map((found) => ({ name: nameOf(found[2]), at: found.indices[2][0], shown: found[2] }));
+  const calls = matchesAtWords(SCRIPT_LOADER, code, SCRIPT_MODULE_CALL, withStrings)
+    .filter(({ 1: loader, 4: exportedType }) => loader !== "import" || !exportedType)
+    .map((found) => ({ name: nameOf(found[3]), at: found.indices[3][0], shown: found[3] }));
   return [...statements, ...calls];
 }
 
@@ -332,11 +351,12 @@ function pythonImports(code) {
   ];
 }
 
-const GO_IMPORT = /^[^\S\n]*import\s*(?:\([^)]*\)|[^\n]*)/gm;
+const GO_IMPORT_WORD = /(?<!\w)import\b/g;
+const GO_IMPORT = /import\s*(?:\([^)]*\)|(?:[\w.]+\s*)?(?:"[^"\n]*"|`[^`]*`))/y;
 const GO_IMPORT_PATH = /(["`])([^"`\n]+)\1/g;
 
-const goImports = (code, withStrings) => [...code.matchAll(GO_IMPORT)].flatMap(({ 0: statement, index }) =>
-  [...withStrings.slice(index, index + statement.length).matchAll(GO_IMPORT_PATH)].map((found) => ({ name: found[2], at: index + found.index + 1 })));
+const goImports = (code, withStrings) => matchesAtWords(GO_IMPORT_WORD, code, GO_IMPORT, withStrings).flatMap(({ 0: statement, index }) =>
+  [...statement.matchAll(GO_IMPORT_PATH)].map((found) => ({ name: found[2], at: index + found.index + 1 })));
 
 const USE_TOKEN = /::|\\|[{},]|\bas\s+\w+|\*|\w+/g;
 
@@ -608,6 +628,20 @@ const RUST = {
 
 const LANGUAGE_EFFECTS = { javascript: SCRIPT, typescript: SCRIPT, python: PYTHON, go: GO, php: PHP, rust: RUST };
 
+const SCRIPT_MEMBERS_BEFORE = /(?<![\w$.])class(?:\s+[\w$]|\s*$)|(?:[=(,:[?&|]|\b(?:return|default))\s*$/;
+
+/** Whether the innermost `{` around the place `at` opens a class or an object and not a block. */
+function isAmongMembers(code, at) {
+  let depth = 1;
+  let open = at;
+  while (open > 0 && depth > 0) {
+    open--;
+    if (code[open] === "}") depth++;
+    else if (code[open] === "{") depth--;
+  }
+  return depth === 0 && SCRIPT_MEMBERS_BEFORE.test(/[^;{}]*$/.exec(code.slice(0, open))[0]);
+}
+
 const SCRIPT_MEMBER_START = /(?:^|[{};,]|\b(?:abstract|async|declare|get|override|private|protected|public|set|static))\s*\*?\s*$/;
 
 function isScriptMethod(code, { 0: text, index }) {
@@ -618,31 +652,38 @@ function isScriptMethod(code, { 0: text, index }) {
     if (code[at] === "(") depth++;
     else if (code[at] === ")") depth--;
   }
-  const next = /\S/.exec(code.slice(at))?.[0];
-  return next === "{" || (next === ":" && SCRIPT_MEMBER_START.test(code.slice(0, index)));
+  const [, gap, next] = /^(\s*)(\S?)/.exec(code.slice(at));
+  if (next === "{") return !gap.includes("\n") || isAmongMembers(code, index);
+  return next === ":" && SCRIPT_MEMBER_START.test(code.slice(0, index));
 }
+
+/** `text` with one ASCII character for each of its UTF-8 bytes, so that an index into the result is a byte offset. */
+const byteIndexed = (text) => text.replace(/\P{ASCII}/gu, (char) => (/\s/.test(char) ? " " : "_").repeat(Buffer.byteLength(char)));
 
 function capabilitiesIn(text, language) {
   const { imports, modules, calls: callPatterns, expressions = (code) => code, isDefinition = () => false } = LANGUAGE_EFFECTS[language];
-  const code = maskNonCode(text, language);
-  const withStrings = maskCommentsAndTypes(text, language);
+  const code = byteIndexed(maskNonCode(text, language));
+  const withStrings = byteIndexed(maskCommentsAndTypes(text, language));
   const kindOf = (name) => CODE_KINDS.find((kind) => modules[kind].test(name));
 
   const imported = imports(code, withStrings).flatMap(({ members = [], ...whole }) => (kindOf(whole.name) ? [whole] : members)).flatMap(({ name, at, shown = name }) => {
     const kind = kindOf(name);
-    return kind ? [{ kind, start: at, end: at + 1, match: shown }] : [];
+    return kind ? [{ kind, start: at, lineOffsets: [0], match: shown }] : [];
   });
   const scanned = expressions(code);
   const called = CODE_KINDS.flatMap((kind) => [...scanned.matchAll(callPatterns[kind])]
     .map((found) => ({ found, start: found.index, end: found.index + found[0].length }))
     .filter(({ found, start, end }) => withStrings.slice(start, end) === found[0] && !isDefinition(code, found))
-    .map(({ found, start, end }) => ({ kind, start, end, match: found[0].replace(/\s+/g, " ") })));
+    .map(({ found, start }) => ({
+      kind, start, match: found[0].replace(/\s+/g, " "),
+      lineOffsets: found[0].split("\n").flatMap((part, offset) => (part.trim() ? [offset] : [])),
+    })));
   return [...imported, ...called].sort((left, right) => left.start - right.start);
 }
 
-function effectsOnLines(file, text, language, isChanged) {
-  const starts = [0];
-  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) starts.push(at + 1);
+function effectsOnLines(file, text, language, changedRanges) {
+  const isChanged = (line) => changedRanges.some(({ first, count }) => line >= first && line < first + count);
+  const starts = [0, ...[...byteIndexed(text).matchAll(/\n/g)].map(({ index }) => index + 1)];
   const lineAt = (offset) => {
     let low = 0;
     let high = starts.length;
@@ -654,58 +695,81 @@ function effectsOnLines(file, text, language, isChanged) {
     return low + 1;
   };
   const found = new Map();
-  for (const { kind, start, end, match } of capabilitiesIn(text, language)) {
-    let line = lineAt(start);
-    const last = lineAt(end - 1);
-    while (line < last && !isChanged(line)) line++;
+  for (const { kind, start, lineOffsets, match } of capabilitiesIn(text, language)) {
+    const firstLine = lineAt(start);
+    const line = lineOffsets.map((offset) => firstLine + offset).find(isChanged);
     const key = `${line} ${kind}`;
-    if (isChanged(line) && !found.has(key)) found.set(key, { kind, file, line, match });
+    if (line !== undefined && !found.has(key)) found.set(key, { kind, file, line, match });
   }
   return [...found.values()].sort((left, right) => left.line - right.line || CODE_KINDS.indexOf(left.kind) - CODE_KINDS.indexOf(right.kind));
 }
 
+/** Runs git in `repo` alone: a `GIT_` variable of the caller could name another repository or other diff settings. */
 function gitIn(repo, args) {
-  const ran = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 1024 ** 3 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  const ran = spawnSync("git", ["-C", repo, ...args], { env, maxBuffer: 1024 ** 3 });
   if (ran.error) throw new Error(`git ${args[0]}: ${ran.error.message}`);
-  if (ran.status !== 0) throw new Error(`git ${args.join(" ")} exited ${ran.status ?? ran.signal}: ${ran.stderr.trim()}`);
+  if (ran.status !== 0) throw new Error(`git ${args.join(" ")} exited ${ran.status ?? ran.signal}: ${ran.stderr.toString().trim()}`);
   return ran.stdout;
 }
 
-// A user's git configuration must not change what the scan sees.
-const DIFF = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--diff-algorithm=myers", "--indent-heuristic", "--unified=0", "--inter-hunk-context=0"];
-const REGULAR_FILE = /^100/;
+const DIFF = ["diff", "--no-color", "--no-ext-diff", "--unified=0"];
+// Without these, a git configuration or attribute can change the format that `changedFiles` reads.
+const DIFF_FORMAT = [
+  "--inter-hunk-context=0", "--no-textconv", "--text", "--submodule=short", "--src-prefix=a/", "--dst-prefix=b/",
+  "--no-relative", "--find-renames", "-O/dev/null",
+];
 
+const QUOTED_PART = /\\(?:([0-7]{3})|(.))|[^\\]+/gs;
+const QUOTED_ESCAPES = { a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r" };
+
+/** The path that git shows as `shown`: in quotes, with C escapes, when it holds a special or a non-ASCII character. */
+function pathOf(shown) {
+  if (!shown.startsWith('"')) return shown;
+  const parts = [...shown.slice(1, -1).matchAll(QUOTED_PART)].map(([plain, octal, escaped]) =>
+    octal ? Buffer.of(Number.parseInt(octal, 8)) : Buffer.from(escaped ? QUOTED_ESCAPES[escaped] ?? escaped : plain));
+  return Buffer.concat(parts).toString();
+}
+
+const FILE_START = "diff --git ";
+const DIFF_FIELD = /^(rename from|rename to|deleted file mode|new file mode|new mode|index|@@) (.*)$/s;
+const READ_DIFF_FIELD = {
+  "rename from": (file, shown) => { file.oldPath = pathOf(shown); },
+  "rename to": (file, shown) => { file.newPath = pathOf(shown); },
+  "deleted file mode": (file) => { file.newPath = null; },
+  "new file mode": (file, mode) => { Object.assign(file, { oldPath: null, mode }); },
+  "new mode": (file, mode) => { file.mode = mode; },
+  index: (file, idsAndMode) => { file.mode = idsAndMode.split(" ")[1] ?? file.mode; },
+  "@@": (file, hunk) => {
+    const [, first, count = "1"] = /\+(\d+)(?:,(\d+))?/.exec(hunk);
+    file.changedRanges.push({ first: Number(first), count: Number(count) });
+  },
+};
+
+/** The files of the range diff. The line that starts one names it twice, as `a/<path> b/<path>`, unless it was renamed. */
 function changedFiles(repo, base, head) {
-  const parts = gitIn(repo, [...DIFF, "--raw", "--no-abbrev", "-z", "--find-renames", "--no-relative", `${base}..${head}`]).split("\0");
   const files = [];
-  for (let i = 0; parts[i]; ) {
-    const [oldMode, newMode, oldId, newId, status] = parts[i++].slice(1).split(" ");
-    const oldPath = parts[i++];
-    const newPath = status[0] === "R" ? parts[i++] : oldPath;
-    const side = (commit, file, mode, id) => ({ path: file, id: id.slice(0, 12), isRegular: REGULAR_FILE.test(mode), text: () => gitIn(repo, ["show", `${commit}:${file}`]) });
-    files.push({
-      before: status[0] === "A" ? null : side(base, oldPath, oldMode, oldId),
-      after: status[0] === "D" ? null : side(head, newPath, newMode, newId),
-    });
+  for (const line of gitIn(repo, [...DIFF, ...DIFF_FORMAT, `${base}..${head}`]).toString().split("\n")) {
+    if (line.startsWith(FILE_START)) {
+      const names = line.slice(FILE_START.length);
+      const name = pathOf(names.slice(0, names.length / 2)).slice("a/".length);
+      files.push({ oldPath: name, newPath: name, mode: "100644", changedRanges: [] });
+    } else {
+      const field = DIFF_FIELD.exec(line);
+      if (field) READ_DIFF_FIELD[field[1]](files.at(-1), field[2]);
+    }
   }
-  return files;
+  const side = (commit, file) => (file === null ? null : { path: file, read: () => gitIn(repo, ["show", `${commit}:${file}`]) });
+  return files.map(({ oldPath, newPath, mode, changedRanges }) => ({
+    before: side(base, oldPath), after: side(head, newPath), isRegular: mode.startsWith("100"), changedRanges,
+  }));
 }
 
 function dependencyChangesOf({ before, after }) {
   const was = dependencyFormat(before?.path);
   const is = dependencyFormat(after?.path);
-  if (was && was === is) return before.path === after.path && before.id === after.id ? [] : dependencyChanges(before, after, is);
+  if (was && was === is) return dependencyChanges(before, after, is);
   return [...(was ? dependencyChanges(before, null, was) : []), ...(is ? dependencyChanges(null, after, is) : [])];
-}
-
-function changedLineTest({ repo, base, head, before, after }) {
-  if (!before?.isRegular) return () => true;
-  const patch = gitIn(repo, [...DIFF, "--text", `${base}:${before.path}`, `${head}:${after.path}`]);
-  const ranges = patch.split("\n").flatMap((line) => {
-    const hunk = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/.exec(line);
-    return hunk ? [{ first: Number(hunk[1]), count: Number(hunk[2] ?? 1) }] : [];
-  });
-  return (line) => ranges.some(({ first, count }) => line >= first && line < first + count);
 }
 
 const NO_PRODUCTION_CODE = /\.(?:mdx?|rst|txt|adoc|d\.[cm]?ts)$/i;
@@ -724,12 +788,12 @@ const NO_PRODUCTION_CODE = /\.(?:mdx?|rst|txt|adoc|d\.[cm]?ts)$/i;
  *   `files` are the changed production files that were scanned and `unscanned_files` those in a language that is not read.
  *   An entry of `effects` is `{kind, file, line, match}`, one per line and kind; `undeclared` holds the first of each file and kind.
  *   An entry of `new_deps` is `{manifest, name, change, before, after, section}`; for a lockfile, or a manifest that cannot be
- *   read (section `unreadable`), it stands for the whole file and holds git blob ids.
+ *   read (section `unreadable`), it stands for the whole file and holds the git blob ids of its contents.
  */
 export function scanEffectSurface({ repo, base, head, mergeBase = false, testGlobs = [], declaredEffects = null }) {
-  const commit = (ref) => gitIn(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).trim();
+  const commit = (ref) => gitIn(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).toString().trim();
   const headId = commit(head);
-  const baseId = mergeBase ? gitIn(repo, ["merge-base", commit(base), headId]).trim() : commit(base);
+  const baseId = mergeBase ? gitIn(repo, ["merge-base", commit(base), headId]).toString().trim() : commit(base);
   const isTest = testPathMatcher(testGlobs);
 
   const files = [];
@@ -737,16 +801,16 @@ export function scanEffectSurface({ repo, base, head, mergeBase = false, testGlo
   const effects = [];
   const newDeps = [];
   const changed = changedFiles(repo, baseId, headId).sort((left, right) => byText((left.after ?? left.before).path, (right.after ?? right.before).path));
-  for (const { before, after } of changed) {
+  for (const { before, after, isRegular, changedRanges } of changed) {
     newDeps.push(...dependencyChangesOf({ before, after }));
-    if (!after?.isRegular || isManifestOrLockfile(after.path) || NO_PRODUCTION_CODE.test(after.path) || isTest(after.path)) continue;
+    if (!after || !isRegular || isManifestOrLockfile(after.path) || NO_PRODUCTION_CODE.test(after.path) || isTest(after.path)) continue;
     const language = maskLanguageOf(after.path);
     if (!Object.hasOwn(LANGUAGE_EFFECTS, language ?? "")) {
       unscanned.push(after.path);
       continue;
     }
     files.push(after.path);
-    effects.push(...effectsOnLines(after.path, after.text(), language, changedLineTest({ repo, base: baseId, head: headId, before, after })));
+    effects.push(...effectsOnLines(after.path, after.read().toString(), language, changedRanges));
   }
 
   const surface = { base: baseId, head: headId, files, unscanned_files: unscanned, effects, new_deps: newDeps, undeclared: [], undeclared_deps: [] };

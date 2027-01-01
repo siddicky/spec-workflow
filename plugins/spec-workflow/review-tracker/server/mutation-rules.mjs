@@ -22,6 +22,7 @@ const SCRIPT_LANGUAGES = new Set(["javascript", "typescript"]);
 const COMMENT = 1;
 const STRING = 2;
 const ERASED = 3;
+const ERASED_HEAD = 4;
 
 const SPACE = /\s/;
 const SCRIPT_LINE_BREAK = /[\n\r\u2028\u2029]/;
@@ -212,7 +213,7 @@ const TYPE_PARAMETER = /\s+extends\s+[^\s=>/]/y;
 /**
  * Reads JavaScript or TypeScript once from the start and keeps on a stack what is open, so that at every place it knows
  * what may stand there. `spans` holds the parts that are no code,
- * and the bodies of `type` and `interface` declarations, which are erased before the code runs.
+ * and the heads and bodies of `type` and `interface` declarations, which are erased before the code runs.
  */
 class ScriptReader {
   spans = [];
@@ -524,12 +525,13 @@ class ScriptReader {
     } else if (this.#is(TYPE_ALIAS, at)) {
       frame.isAlias = true;
       frame.isErasedAlias = this.#hasTypes && this.#is(ONE_LINE_TYPE_ALIAS, at);
+      frame.aliasAt = at;
       frame.inType = true;
       this.#state = OPERAND;
     } else if (this.#is(BODY_DECLARATION, at)) {
       const start = word === "interface" || word === "enum" ? MEMBER : STATEMENT;
       const isType = word === "interface";
-      frame.bodies.push({ start, after: frame.start, isType, isErased: this.#isErased || (isType && this.#hasTypes) });
+      frame.bodies.push({ start, after: frame.start, isType, isErased: this.#isErased || (isType && this.#hasTypes), declaredAt: at });
       this.#state = OPERAND;
     } else if (this.#is(GLOBAL_DECLARATION, at)) {
       frame.bodies.push({ start: STATEMENT, after: frame.start });
@@ -613,6 +615,7 @@ class ScriptReader {
       if (token === "=") {
         frame.inType = frame.isType || frame.isAlias === true;
         frame.isBare = false;
+        if (frame.isErasedAlias) this.#hide(frame.aliasAt, at, ERASED_HEAD);
         frame.isErasedAliasBody = frame.isErasedAlias;
       }
       this.#state = OPERAND;
@@ -639,7 +642,9 @@ class ScriptReader {
       this.#open(block);
     } else if (this.#state === VALUE && frame.bodies.length > 0) {
       frame.inType = frame.isType;
-      this.#open({ open: "{", ...frame.bodies.pop() });
+      const body = frame.bodies.pop();
+      if (body.isErased) this.#hide(body.declaredAt, this.#last.end, ERASED_HEAD);
+      this.#open({ open: "{", ...body });
     } else if (this.#state === STATEMENT && !isDefaultExport) this.#open(block);
     else if (this.#state === NAMED) this.#open({ ...block, scope: {} });
     else this.#open({ open: "{", start: MEMBER, isType: this.#isInType });
@@ -801,7 +806,7 @@ function hideInGo(text, hide) {
 
 const RUST_RAW_STRING_OPEN = /(?<!\w)[bc]?r(#*)"/y;
 const RUST_CHAR = /'(?:\\(?:u\{[^}']*\}|x[\da-fA-F]{2}|.)|[^\\'\n\r])'/uy;
-const RUST_TEST_MODULE_OPEN = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\](?:\s|\/\/.*|#\[[^\]]*\])*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/y;
+const RUST_TEST_MODULE_OPEN = /#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\](?:\s|#\[[^\]]*\])*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/y;
 
 function rustHiddenAt(text, at) {
   const char = text[at];
@@ -843,31 +848,45 @@ const READERS = {
   javascript: hideInScript, typescript: hideInScript, python: hideInPython, php: hideInPhp, tla: hideInTla, go: hideInGo, rust: hideInRust,
 };
 
-/** For each character of `text`: 0 for code, or COMMENT, STRING or ERASED (a regular expression, a type body, a test module). */
-function hiddenParts(text, language) {
+/**
+ * For each character of `text`: 0 for code, or COMMENT, STRING or ERASED (a regular expression, a type body, a test module).
+ * With `hidesHeads` also ERASED_HEAD, for what stands before the body of a `type` or `interface` declaration.
+ */
+function hiddenParts(text, language, { hidesHeads = false } = {}) {
   const hidden = new Uint8Array(text.length);
   READERS[language](text, (start, end, part) => {
-    hidden.fill(part, start, end);
+    if (part !== ERASED_HEAD || hidesHeads) hidden.fill(part, start, end);
     return end;
   }, language);
   return hidden;
 }
 
+/** The languages whose declarations are found by a pattern that allows only white space between the words. */
+const DECLARED_BY_PATTERN = new Set(["typescript", "rust"]);
+
+function maskedParts(text, language) {
+  const hidden = hiddenParts(text, language, { hidesHeads: true });
+  if (!DECLARED_BY_PATTERN.has(language)) return hidden;
+  const withoutComments = text.replace(/[^\n\r\u2028\u2029]/g, (char, at) => (hidden[at] === COMMENT ? " " : char));
+  return hiddenParts(withoutComments, language, { hidesHeads: true }).map((part, at) => (hidden[at] === COMMENT ? COMMENT : part));
+}
+
 function blank(text, language, isBlank) {
-  const hidden = hiddenParts(text, language);
-  return text.replace(/[^\n\r\u2028\u2029]/g, (char, at) => (isBlank(hidden[at]) ? " " : char));
+  const hidden = maskedParts(text, language);
+  return text.replace(/[^\n\r\u2028\u2029]/gu, (char, at) => (isBlank(hidden[at]) ? " ".repeat(Buffer.byteLength(char)) : char));
 }
 
 /**
- * `text` with a space for every character of its comments, strings, regular expressions, TypeScript `type` and `interface`
- * bodies and Rust `#[cfg(test)]` modules. Line breaks stay, so every index into the result is an index into `text`.
+ * `text` with spaces for its comments, strings, regular expressions, TypeScript `type` and `interface` declarations and
+ * Rust `#[cfg(test)]` modules: one for each UTF-8 byte of a character. Line breaks stay, so every byte offset into the
+ * result is a byte offset into `text`.
  * @param {string} text
  * @param {string} language one that `maskLanguageOf` gives
  */
 export const maskNonCode = (text, language) => blank(text, language, (part) => part !== 0);
 
 /** As `maskNonCode`, but the strings stay, so that the module names in import statements can be read. */
-export const maskCommentsAndTypes = (text, language) => blank(text, language, (part) => part === COMMENT || part === ERASED);
+export const maskCommentsAndTypes = (text, language) => blank(text, language, (part) => part !== 0 && part !== STRING);
 
 const spacedAngle = (text, index, original) =>
   (original !== "<" && original !== ">") || isSpace(text[index - 1]) || isSpace(text[index + 1]);
