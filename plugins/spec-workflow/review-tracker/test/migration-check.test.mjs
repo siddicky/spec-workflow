@@ -199,3 +199,83 @@ test("P-9.7 --head names the commit that is checked, not the checkout", () => {
   git(work, "fetch", "-q", "origin");
   assertClash(check(work, "--dir", "db", "--base", "main", "--head", head), "0042_b.sql", "0042_a.sql", "main");
 });
+
+test("P-9.1 P-9.3 P-9.5 the repo, branches and folders that were named are the ones read", async (t) => {
+  const named = ["--dir", "db", "--base", "main"];
+  const repoWithFeature = () => {
+    const repos = makeRepo();
+    branchFrom(repos.work, "main", "feature", ["db/0042_b.sql"]);
+    return repos;
+  };
+  const rows = [
+    ["P-9.3 a tag is not a branch", 2, /branch release cannot be read/, () => {
+      const { work } = repoWithFeature();
+      git(work, "tag", "release", "main");
+      return check(work, ...named, "--branch", "release");
+    }],
+    ["P-9.1 a branch that only the local repo has is compared", 1, /0042_a\.sql on release/, () => {
+      const { work } = repoWithFeature();
+      branchFrom(work, "main", "release", ["db/0042_a.sql"]);
+      return check(work, ...named, "--branch", "release", "--head", "feature");
+    }],
+    ["P-9.3 HEAD is not a branch name", 2, /--base "HEAD" is not a branch name/, () => check(repoWithFeature().work, "--dir", "db", "--base", "HEAD")],
+    ["P-9.3 an empty folder is refused", 2, /--dir "" is empty/, () => check(repoWithFeature().work, ...named, "--dir", "")],
+    ["P-9.3 a folder inside the checkout is not the repo", 2, /is not the root of a checkout/, () => check(path.join(repoWithFeature().work, "db"), ...named)],
+    ["P-9.3 an inherited GIT_DIR does not choose the repo", 1, /0042_b\.sql \(new\) and 0042_a\.sql/, () => {
+      const { origin, work } = repoWithFeature();
+      commit(origin, ["db/0042_a.sql"]);
+      git(work, "fetch", "-q", "origin");
+      gitEnv.GIT_DIR = path.join(origin, ".git");
+      try {
+        return check(work, ...named);
+      } finally {
+        delete gitEnv.GIT_DIR;
+      }
+    }],
+    ["P-9.1 migrations in the repo root are compared", 1, /7_b\.sql \(new\) and 7_a\.sql/, () => {
+      const { origin, work } = makeRepo();
+      branchFrom(work, "main", "feature", ["7_b.sql"]);
+      commit(origin, ["7_a.sql"]);
+      git(work, "fetch", "-q", "origin");
+      return check(work, "--dir", ".", "--base", "main");
+    }],
+    ["P-9.5 a fetch leaves FETCH_HEAD", 0, /no clash/, () => {
+      const { origin, work } = repoWithFeature();
+      git(work, "fetch", "-q", "origin", "main");
+      const fetchHead = () => fs.readFileSync(path.join(work, ".git/FETCH_HEAD"), "utf8");
+      const before = fetchHead();
+      commit(origin, ["db/0002_main.sql"]);
+      const result = check(work, ...named, "--fetch");
+      assert.equal(fetchHead(), before);
+      return result;
+    }],
+    ["P-9.5 a fetch leaves the HEAD reflog when maintenance is due", 0, /no clash/, () => {
+      gitEnv.GIT_AUTHOR_DATE = gitEnv.GIT_COMMITTER_DATE = "2000-01-01T00:00:00Z";
+      try {
+        const { origin, work } = makeRepo();
+        git(work, "repack", "-adq");
+        branchFrom(work, "main", "feature", ["db/0002_b.sql"]);
+        git(work, "repack", "-dq");
+        commit(origin, ["db/0003_main.sql"]);
+        for (const setting of ["maintenance.strategy=gc", "maintenance.autoDetach=false", "gc.autoDetach=false", "gc.autoPackLimit=1", "gc.reflogExpire=2001-01-01T00:00:00Z"]) {
+          git(work, "config", ...setting.split("="));
+        }
+        const reflog = () => git(work, "reflog", "show", "--format=%H %gs", "HEAD");
+        const before = reflog();
+        const result = check(work, ...named, "--fetch");
+        assert.equal(reflog(), before);
+        return result;
+      } finally {
+        delete gitEnv.GIT_AUTHOR_DATE;
+        delete gitEnv.GIT_COMMITTER_DATE;
+      }
+    }],
+  ];
+  for (const [name, status, said, run] of rows) {
+    await t.test(name, () => {
+      const result = run();
+      assert.equal(result.status, status, result.out);
+      assert.match(result.out, said);
+    });
+  }
+});
