@@ -142,13 +142,13 @@ test("P-2.1 the switch gives the executor one rule for existing tests, and no sw
 
   const digests = [];
   for (const lane of [offTry.lane, await assign(off, "T-2"), await assign(off, "T-3")]) {
-    const prompt = promptOf(lane).replaceAll(T.root, "<root>").replace(/\.spec-ralph\/[0-9a-f]{8}\//g, ".spec-ralph/<run>/").replace(/port \d+/, "port <n>");
+    const prompt = promptOf(lane).replaceAll(path.join(import.meta.dirname, ".."), "<plugin>").replaceAll(lane.start_from, "<start>").replaceAll(T.root, "<root>").replace(/\.spec-ralph\/[0-9a-f]{8}\//g, ".spec-ralph/<run>/").replace(/port \d+/, "port <n>");
     digests.push(createHash("sha256").update(prompt).digest("hex"));
   }
   assert.deepEqual(digests, [
-    "92296a88b2152ac2c9f6e14845f5244a3f656bb1e1706d0e69e524fe1ffd94b3",
-    "cdbc8b63f1c04795be01f2bf0e1fc660381c146b5a31e6e248b04738d70ac49e",
-    "2d7480bd5bc621a7d40a0ea0d3607f8e1fbd63b2dc1170e1c43b7aa7d21cbffb",
+    "54937f3b37f11ac3f10b8856520227202b11e4430146de7290a4be3db3f9ff88",
+    "16df428072336fe4322415648a9f330e799dcc4fcf19eab9a1d4857c64605c35",
+    "5bc4b0b993f89008085899e3b41bdb4ac6ecb6e6a8d0328a280f9cb38f174651",
   ], "what 0.51.0 writes for the same run state");
   assert.ok(baselineOf(offTry).includes(`${PASSES}, so they cannot prove your change. Add or extend a test that fails without your change and passes with it:\n- AC-1: `));
 });
