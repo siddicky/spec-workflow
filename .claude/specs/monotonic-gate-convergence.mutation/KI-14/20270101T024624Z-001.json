@@ -1,0 +1,1438 @@
+{
+  "date": "2027-01-01T02:46:24.390Z",
+  "repo": "/Users/siddicky/Projects/spec-workflow-review-lessons-build",
+  "commit": "2a406013be11a0f3260e362c9ca6f311ff51839d",
+  "digests": {
+    "model": "3ce08e7b9f3a68b294402d4c2be0d2df19532a70f7b549018f34d8ed2a366444",
+    "driver": "77bc9683d4eca16b15f30a4b39bd3ccf0b8ed9185088580b2793c8df135206d7",
+    "view": "5383623f3ad1cd33c6e8028e39ad6922398546ee91bfc4745139e3db9a735dff",
+    "edit": "52803d9dbe3d481e02d21fb764c58dd09199806a42c7671db5d13d728757ffe4",
+    "code": {
+      "plugins/spec-workflow/review-tracker/server/impl.mjs": "ab4a6d9e78f9934264d86685002db60440fd4b08377a3caa9502098bb937a93b",
+      "plugins/spec-workflow/review-tracker/server/orchestration.mjs": "52508c068a748c0034fea3af37e4a1cfe4a709c53a0d1258ea7d968d5e36319d"
+    }
+  },
+  "refused": {
+    "Iterate": 248,
+    "TakeOver": 5,
+    "Record": 238,
+    "Done": 0
+  },
+  "number_of_changes": 141,
+  "changes": [
+    {
+      "file": "Converge.tla",
+      "id": "comparison@33:17",
+      "line": 33,
+      "before": "Init == /\\ iter = 0",
+      "after": "Init == /\\ iter # 0",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier iter is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "number@33:19",
+      "line": 33,
+      "before": "Init == /\\ iter = 0",
+      "after": "Init == /\\ iter = 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@34:1",
+      "line": 34,
+      "before": "        /\\ laneStatus = \"checking\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@34:9",
+      "line": 34,
+      "before": "        /\\ laneStatus = \"checking\"",
+      "after": "        \\/ laneStatus = \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 34, col 9 to line 34, col 10 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@34:23",
+      "line": 34,
+      "before": "        /\\ laneStatus = \"checking\"",
+      "after": "        /\\ laneStatus # \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier laneStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@35:1",
+      "line": 35,
+      "before": "        /\\ taskStatus = \"open\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@35:9",
+      "line": 35,
+      "before": "        /\\ taskStatus = \"open\"",
+      "after": "        \\/ taskStatus = \"open\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 35, col 9 to line 35, col 10 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@35:23",
+      "line": 35,
+      "before": "        /\\ taskStatus = \"open\"",
+      "after": "        /\\ taskStatus # \"open\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier taskStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@36:1",
+      "line": 36,
+      "before": "        /\\ verified = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@36:9",
+      "line": 36,
+      "before": "        /\\ verified = FALSE",
+      "after": "        \\/ verified = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 36, col 9 to line 36, col 10 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@36:21",
+      "line": 36,
+      "before": "        /\\ verified = FALSE",
+      "after": "        /\\ verified # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier verified is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "boolean@36:23",
+      "line": 36,
+      "before": "        /\\ verified = FALSE",
+      "after": "        /\\ verified = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@37:1",
+      "line": 37,
+      "before": "        /\\ unsettled = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@37:9",
+      "line": 37,
+      "before": "        /\\ unsettled = FALSE",
+      "after": "        \\/ unsettled = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 37, col 9 to line 37, col 10 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@37:22",
+      "line": 37,
+      "before": "        /\\ unsettled = FALSE",
+      "after": "        /\\ unsettled # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier unsettled is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "boolean@37:24",
+      "line": 37,
+      "before": "        /\\ unsettled = FALSE",
+      "after": "        /\\ unsettled = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@38:1",
+      "line": 38,
+      "before": "        /\\ credit = \"none\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@38:9",
+      "line": 38,
+      "before": "        /\\ credit = \"none\"",
+      "after": "        \\/ credit = \"none\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 38, col 9 to line 38, col 10 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@38:19",
+      "line": 38,
+      "before": "        /\\ credit = \"none\"",
+      "after": "        /\\ credit # \"none\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier credit is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@39:1",
+      "line": 39,
+      "before": "        /\\ earlierFinding = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@39:9",
+      "line": 39,
+      "before": "        /\\ earlierFinding = FALSE",
+      "after": "        \\/ earlierFinding = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 39, col 9 to line 39, col 10 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@39:27",
+      "line": 39,
+      "before": "        /\\ earlierFinding = FALSE",
+      "after": "        /\\ earlierFinding # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier earlierFinding is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "boolean@39:29",
+      "line": 39,
+      "before": "        /\\ earlierFinding = FALSE",
+      "after": "        /\\ earlierFinding = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@40:1",
+      "line": 40,
+      "before": "        /\\ notesHeld = FALSE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@40:9",
+      "line": 40,
+      "before": "        /\\ notesHeld = FALSE",
+      "after": "        \\/ notesHeld = FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "current state is not a legal state"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@40:22",
+      "line": 40,
+      "before": "        /\\ notesHeld = FALSE",
+      "after": "        /\\ notesHeld # FALSE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier notesHeld is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "boolean@40:24",
+      "line": 40,
+      "before": "        /\\ notesHeld = FALSE",
+      "after": "        /\\ notesHeld = TRUE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 1"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@45:26",
+      "line": 45,
+      "before": "Iterate == /\\ laneStatus = \"checking\"",
+      "after": "Iterate == /\\ laneStatus # \"checking\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@46:1",
+      "line": 46,
+      "before": "           /\\ iter < MaxIter",
+      "after": "",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@46:12",
+      "line": 46,
+      "before": "           /\\ iter < MaxIter",
+      "after": "           \\/ iter < MaxIter",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 46, col 12 to line 46, col 13 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@46:20",
+      "line": 46,
+      "before": "           /\\ iter < MaxIter",
+      "after": "           /\\ iter <= MaxIter",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@47:1",
+      "line": 47,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier iter is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@47:12",
+      "line": 47,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           \\/ iter' = iter + 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 47, col 12 to line 47, col 13 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@47:21",
+      "line": 47,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' # iter + 1",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier iter is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "arithmetic@47:28",
+      "line": 47,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' = iter - 1",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "number@47:30.1",
+      "line": 47,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' = iter + 2",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "number@47:30.2",
+      "line": 47,
+      "before": "           /\\ iter' = iter + 1",
+      "after": "           /\\ iter' = iter + 0",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@48:1",
+      "line": 48,
+      "before": "           /\\ credit' \\in (IF verified THEN {\"pass\", \"fail\", \"none\"} ELSE {\"none\"})",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variable is not assigned: credit."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@48:12",
+      "line": 48,
+      "before": "           /\\ credit' \\in (IF verified THEN {\"pass\", \"fail\", \"none\"} ELSE {\"none\"})",
+      "after": "           \\/ credit' \\in (IF verified THEN {\"pass\", \"fail\", \"none\"} ELSE {\"none\"})",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 48, col 12 to line 48, col 13 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@49:12",
+      "line": 49,
+      "before": "           /\\ laneStatus' \\in ((IF ~verified \\/ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "after": "           \\/ laneStatus' \\in ((IF ~verified \\/ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 49, col 12 to line 49, col 13 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@49:36",
+      "line": 49,
+      "before": "           /\\ laneStatus' \\in ((IF ~verified \\/ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "after": "           /\\ laneStatus' \\in ((IF verified \\/ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@49:46",
+      "line": 49,
+      "before": "           /\\ laneStatus' \\in ((IF ~verified \\/ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "after": "           /\\ laneStatus' \\in ((IF ~verified /\\ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 2"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@49:57",
+      "line": 49,
+      "before": "           /\\ laneStatus' \\in ((IF ~verified \\/ credit' = \"pass\" THEN {\"attesting\"} ELSE {})",
+      "after": "           /\\ laneStatus' \\in ((IF ~verified \\/ credit' # \"pass\" THEN {\"attesting\"} ELSE {})",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 31, line 6"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@50:47",
+      "line": 50,
+      "before": "                               \\cup {IF iter' >= MaxIter THEN \"returned\" ELSE \"checking\"})",
+      "after": "                               \\cup {IF iter' > MaxIter THEN \"returned\" ELSE \"checking\"})",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 29, line 8"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@51:1",
+      "line": 51,
+      "before": "           /\\ UNCHANGED <<taskStatus, verified, unsettled, earlierFinding, notesHeld>>",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variables are not assigned: earlierFinding, notesHeld, taskStatus, unsettled, verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@51:12",
+      "line": 51,
+      "before": "           /\\ UNCHANGED <<taskStatus, verified, unsettled, earlierFinding, notesHeld>>",
+      "after": "           \\/ UNCHANGED <<taskStatus, verified, unsettled, earlierFinding, notesHeld>>",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Iterate of the next-state relation. The following variables are not assigned: earlierFinding, notesHeld, taskStatus, unsettled, verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@61:27",
+      "line": 61,
+      "before": "TakeOver == /\\ taskStatus = \"open\"",
+      "after": "TakeOver == /\\ taskStatus # \"open\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@62:1",
+      "line": 62,
+      "before": "            /\\ verified' = TRUE",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action TakeOver of the next-state relation. The following variable is not assigned: verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@62:13",
+      "line": 62,
+      "before": "            /\\ verified' = TRUE",
+      "after": "            \\/ verified' = TRUE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 62, col 13 to line 62, col 14 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@62:26",
+      "line": 62,
+      "before": "            /\\ verified' = TRUE",
+      "after": "            /\\ verified' # TRUE",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier verified is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "boolean@62:28",
+      "line": 62,
+      "before": "            /\\ verified' = TRUE",
+      "after": "            /\\ verified' = FALSE",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 4"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@63:1",
+      "line": 63,
+      "before": "            /\\ credit' = \"none\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action TakeOver of the next-state relation. The following variable is not assigned: credit."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@63:13",
+      "line": 63,
+      "before": "            /\\ credit' = \"none\"",
+      "after": "            \\/ credit' = \"none\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 63, col 13 to line 63, col 14 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@63:24",
+      "line": 63,
+      "before": "            /\\ credit' = \"none\"",
+      "after": "            /\\ credit' # \"none\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier credit is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@64:1",
+      "line": 64,
+      "before": "            /\\ UNCHANGED <<iter, laneStatus, taskStatus, unsettled, earlierFinding, notesHeld>>",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action TakeOver of the next-state relation. The following variables are not assigned: earlierFinding, iter, laneStatus, notesHeld, taskStatus, unsettled."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@64:13",
+      "line": 64,
+      "before": "            /\\ UNCHANGED <<iter, laneStatus, taskStatus, unsettled, earlierFinding, notesHeld>>",
+      "after": "            \\/ UNCHANGED <<iter, laneStatus, taskStatus, unsettled, earlierFinding, notesHeld>>",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action TakeOver of the next-state relation. The following variables are not assigned: earlierFinding, iter, laneStatus, notesHeld, taskStatus, unsettled."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@75:18",
+      "line": 75,
+      "before": "  LET allPass == ~verified \\/ credit = \"pass\"",
+      "after": "  LET allPass == verified \\/ credit = \"pass\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@75:28",
+      "line": 75,
+      "before": "  LET allPass == ~verified \\/ credit = \"pass\"",
+      "after": "  LET allPass == ~verified /\\ credit = \"pass\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 16, line 4"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@75:38",
+      "line": 75,
+      "before": "  LET allPass == ~verified \\/ credit = \"pass\"",
+      "after": "  LET allPass == ~verified \\/ credit # \"pass\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@76:26",
+      "line": 76,
+      "before": "      contradiction == v = \"FIXED\" /\\ ~allPass",
+      "after": "      contradiction == v # \"FIXED\" /\\ ~allPass",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@76:36",
+      "line": 76,
+      "before": "      contradiction == v = \"FIXED\" /\\ ~allPass",
+      "after": "      contradiction == v = \"FIXED\" \\/ ~allPass",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@76:39",
+      "line": 76,
+      "before": "      contradiction == v = \"FIXED\" /\\ ~allPass",
+      "after": "      contradiction == v = \"FIXED\" /\\ allPass",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@78:27",
+      "line": 78,
+      "before": "      blocks == IF stance = \"FIXED\" THEN \"none\" ELSE b",
+      "after": "      blocks == IF stance # \"FIXED\" THEN \"none\" ELSE b",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@79:27",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance # \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 20, line 4"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@79:39",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" \\/ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 79, col 39 to line 79, col 40 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@79:42",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 20, line 4"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@79:57",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction \\/ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 79, col 39 to line 79, col 40 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@79:67",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks # \"filed\" /\\ others /\\ ~unsettled /\\",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@79:77",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" \\/ others /\\ ~unsettled /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 79, col 57 to line 79, col 58 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@79:87",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others \\/ ~unsettled /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 79, col 77 to line 79, col 78 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@79:90",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ unsettled /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 20, line 4"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@79:101",
+      "line": 79,
+      "before": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\",
+      "after": "      notesOnly == stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled \\/",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 79, col 87 to line 79, col 88 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@80:21",
+      "line": 80,
+      "before": "                   (~NotesCredit \\/ allPass)",
+      "after": "                   (NotesCredit \\/ allPass)",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@80:34",
+      "line": 80,
+      "before": "                   (~NotesCredit \\/ allPass)",
+      "after": "                   (~NotesCredit /\\ allPass)",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 20, line 4"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@81:22",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 37, line 8"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@81:33",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly \\/ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 81, col 33 to line 81, col 34 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@81:43",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly /\\ stance # \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 37, line 8"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@81:55",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" \\/ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 81, col 33 to line 81, col 34 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@81:58",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ contradiction /\\ earlierFinding /\\ others /\\",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 37, line 8"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@81:73",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction \\/ earlierFinding /\\ others /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 81, col 55 to line 81, col 56 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@81:91",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding \\/ others /\\",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 81, col 73 to line 81, col 74 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@81:101",
+      "line": 81,
+      "before": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others /\\",
+      "after": "      unconfirmed == ~notesOnly /\\ stance = \"PARTIAL\" /\\ ~contradiction /\\ earlierFinding /\\ others \\/",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 81, col 91 to line 81, col 92 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@82:22",
+      "line": 82,
+      "before": "                     ~unsettled /\\ allPass /\\ blocks \\in {\"none\", \"stored_unconfirmed\"}",
+      "after": "                     unsettled /\\ allPass /\\ blocks \\in {\"none\", \"stored_unconfirmed\"}",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 37, line 8"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@82:33",
+      "line": 82,
+      "before": "                     ~unsettled /\\ allPass /\\ blocks \\in {\"none\", \"stored_unconfirmed\"}",
+      "after": "                     ~unsettled \\/ allPass /\\ blocks \\in {\"none\", \"stored_unconfirmed\"}",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 81, col 101 to line 81, col 102 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@82:44",
+      "line": 82,
+      "before": "                     ~unsettled /\\ allPass /\\ blocks \\in {\"none\", \"stored_unconfirmed\"}",
+      "after": "                     ~unsettled /\\ allPass \\/ blocks \\in {\"none\", \"stored_unconfirmed\"}",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 82, col 33 to line 82, col 34 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@83:24",
+      "line": 83,
+      "before": "      closes == stance = \"FIXED\" \\/ notesOnly \\/ unconfirmed",
+      "after": "      closes == stance # \"FIXED\" \\/ notesOnly \\/ unconfirmed",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@83:34",
+      "line": 83,
+      "before": "      closes == stance = \"FIXED\" \\/ notesOnly \\/ unconfirmed",
+      "after": "      closes == stance = \"FIXED\" /\\ notesOnly \\/ unconfirmed",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 83, col 34 to line 83, col 35 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@83:47",
+      "line": 83,
+      "before": "      closes == stance = \"FIXED\" \\/ notesOnly \\/ unconfirmed",
+      "after": "      closes == stance = \"FIXED\" \\/ notesOnly /\\ unconfirmed",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 83, col 34 to line 83, col 35 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@84:20",
+      "line": 84,
+      "before": "  IN /\\ laneStatus = \"attesting\"",
+      "after": "  IN /\\ laneStatus # \"attesting\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@85:1",
+      "line": 85,
+      "before": "     /\\ v \\in Verdicts",
+      "after": "",
+      "outcome": "equivalent",
+      "by": "comparison",
+      "detail": "both models allow the same steps under every configuration"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@85:6",
+      "line": 85,
+      "before": "     /\\ v \\in Verdicts",
+      "after": "     \\/ v \\in Verdicts",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 85, col 6 to line 85, col 7 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@86:1",
+      "line": 86,
+      "before": "     /\\ verified' = (verified \\/ blocks = \"stored_confirmed\")",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@86:6",
+      "line": 86,
+      "before": "     /\\ verified' = (verified \\/ blocks = \"stored_confirmed\")",
+      "after": "     \\/ verified' = (verified \\/ blocks = \"stored_confirmed\")",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 86, col 6 to line 86, col 7 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@86:19",
+      "line": 86,
+      "before": "     /\\ verified' = (verified \\/ blocks = \"stored_confirmed\")",
+      "after": "     /\\ verified' # (verified \\/ blocks = \"stored_confirmed\")",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier verified is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@86:31",
+      "line": 86,
+      "before": "     /\\ verified' = (verified \\/ blocks = \"stored_confirmed\")",
+      "after": "     /\\ verified' = (verified /\\ blocks = \"stored_confirmed\")",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@86:41",
+      "line": 86,
+      "before": "     /\\ verified' = (verified \\/ blocks = \"stored_confirmed\")",
+      "after": "     /\\ verified' = (verified \\/ blocks # \"stored_confirmed\")",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@87:1",
+      "line": 87,
+      "before": "     /\\ unsettled' = (unsettled \\/ blocks = \"stored_unsettled\")",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: unsettled."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@87:6",
+      "line": 87,
+      "before": "     /\\ unsettled' = (unsettled \\/ blocks = \"stored_unsettled\")",
+      "after": "     \\/ unsettled' = (unsettled \\/ blocks = \"stored_unsettled\")",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 87, col 6 to line 87, col 7 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@87:20",
+      "line": 87,
+      "before": "     /\\ unsettled' = (unsettled \\/ blocks = \"stored_unsettled\")",
+      "after": "     /\\ unsettled' # (unsettled \\/ blocks = \"stored_unsettled\")",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier unsettled is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@87:33",
+      "line": 87,
+      "before": "     /\\ unsettled' = (unsettled \\/ blocks = \"stored_unsettled\")",
+      "after": "     /\\ unsettled' = (unsettled /\\ blocks = \"stored_unsettled\")",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 5, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@87:43",
+      "line": 87,
+      "before": "     /\\ unsettled' = (unsettled \\/ blocks = \"stored_unsettled\")",
+      "after": "     /\\ unsettled' = (unsettled \\/ blocks # \"stored_unsettled\")",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@88:1",
+      "line": 88,
+      "before": "     /\\ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: taskStatus."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@88:6",
+      "line": 88,
+      "before": "     /\\ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "after": "     \\/ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: credit, earlierFinding, iter, laneStatus, notesHeld, unsettled, verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@88:21",
+      "line": 88,
+      "before": "     /\\ taskStatus' = IF closes THEN \"done\" ELSE taskStatus",
+      "after": "     /\\ taskStatus' # IF closes THEN \"done\" ELSE taskStatus",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier taskStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@89:1",
+      "line": 89,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: laneStatus."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@89:6",
+      "line": 89,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "     \\/ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: credit, earlierFinding, iter, notesHeld, taskStatus, unsettled, verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@89:21",
+      "line": 89,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "     /\\ laneStatus' # IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier laneStatus is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@89:58",
+      "line": 89,
+      "before": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter >= MaxIter THEN \"returned\" ELSE \"checking\"",
+      "after": "     /\\ laneStatus' = IF closes THEN \"done\" ELSE IF iter > MaxIter THEN \"returned\" ELSE \"checking\"",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 103, line 10"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@90:1",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: notesHeld."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:6",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     \\/ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 90, col 6 to line 90, col 7 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@90:20",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' # (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier notesHeld is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:33",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld /\\ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@90:44",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance # \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:56",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" \\/ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 90, col 56 to line 90, col 57 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@90:59",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:74",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction \\/ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 90, col 56 to line 90, col 57 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@90:84",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks # \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:94",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" \\/ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 90, col 74 to line 90, col 75 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:104",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others \\/ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 90, col 94 to line 90, col 95 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@90:107",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ unsettled /\\ ~allPass /\\ ~closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:118",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled \\/ ~allPass /\\ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 90, col 104 to line 90, col 105 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@90:121",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ allPass /\\ ~closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@90:130",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass \\/ ~closes))",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 90, col 118 to line 90, col 119 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "negation@90:133",
+      "line": 90,
+      "before": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ ~closes))",
+      "after": "     /\\ notesHeld' = (notesHeld \\/ (stance = \"PARTIAL\" /\\ ~contradiction /\\ blocks = \"filed\" /\\ others /\\ ~unsettled /\\ ~allPass /\\ closes))",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 6, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@91:1",
+      "line": 91,
+      "before": "     /\\ credit' = IF blocks = \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: credit."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@91:6",
+      "line": 91,
+      "before": "     /\\ credit' = IF blocks = \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "after": "     \\/ credit' = IF blocks = \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Attempted to evaluate an expression of form P /\\ Q when P was"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@91:17",
+      "line": 91,
+      "before": "     /\\ credit' = IF blocks = \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "after": "     /\\ credit' # IF blocks = \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier credit is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@91:29",
+      "line": 91,
+      "before": "     /\\ credit' = IF blocks = \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "after": "     /\\ credit' = IF blocks # \"stored_confirmed\" THEN \"none\" ELSE credit",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@92:1",
+      "line": 92,
+      "before": "     /\\ earlierFinding' = (stance # \"FIXED\")",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: earlierFinding."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@92:6",
+      "line": 92,
+      "before": "     /\\ earlierFinding' = (stance # \"FIXED\")",
+      "after": "     \\/ earlierFinding' = (stance # \"FIXED\")",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\lor in block line 92, col 6 to line 92, col 7 of module Converge and \\land."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@92:25",
+      "line": 92,
+      "before": "     /\\ earlierFinding' = (stance # \"FIXED\")",
+      "after": "     /\\ earlierFinding' # (stance # \"FIXED\")",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "In evaluation, the identifier earlierFinding is either undefined or not an operator."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "comparison@92:35",
+      "line": 92,
+      "before": "     /\\ earlierFinding' = (stance # \"FIXED\")",
+      "after": "     /\\ earlierFinding' = (stance = \"FIXED\")",
+      "outcome": "caught",
+      "by": "logs",
+      "detail": "run 1, line 5"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "condition@93:1",
+      "line": 93,
+      "before": "     /\\ UNCHANGED iter",
+      "after": "",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variable is not assigned: iter."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@93:6",
+      "line": 93,
+      "before": "     /\\ UNCHANGED iter",
+      "after": "     \\/ UNCHANGED iter",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Successor state is not completely specified by action Record of the next-state relation. The following variables are not assigned: credit, earlierFinding, laneStatus, notesHeld, taskStatus, unsettled, verified."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@114:9",
+      "line": 114,
+      "before": "        \\/ TakeOver",
+      "after": "        /\\ TakeOver",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "Precedence conflict between ops \\land in block line 114, col 9 to line 114, col 10 of module Converge and \\lor."
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@115:9",
+      "line": 115,
+      "before": "        \\/ \\E v \\in Verdicts, b \\in Blocks, o \\in BOOLEAN : Record(v, b, o)",
+      "after": "        /\\ \\E v \\in Verdicts, b \\in Blocks, o \\in BOOLEAN : Record(v, b, o)",
+      "outcome": "caught",
+      "by": "witness",
+      "detail": "the witness is not reached in 1 distinct states"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@116:9",
+      "line": 116,
+      "before": "        \\/ Done",
+      "after": "        /\\ Done",
+      "outcome": "caught",
+      "by": "witness",
+      "detail": "the witness is not reached in 1 distinct states"
+    },
+    {
+      "file": "Converge.tla",
+      "id": "logical@118:14",
+      "line": 118,
+      "before": "Spec == Init /\\ [][Next]_vars",
+      "after": "Spec == Init \\/ [][Next]_vars",
+      "outcome": "not judged",
+      "by": "rule",
+      "detail": "The configuration file did not specify the initial state predicate."
+    },
+    {
+      "file": "Rules.tla",
+      "id": "comparison@5:37",
+      "line": 5,
+      "before": "NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\"",
+      "after": "NoCloseWithoutCredit == (taskStatus # \"done\" /\\ verified) => credit = \"pass\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Rules.tla",
+      "id": "logical@5:46",
+      "line": 5,
+      "before": "NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\"",
+      "after": "NoCloseWithoutCredit == (taskStatus = \"done\" \\/ verified) => credit = \"pass\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    },
+    {
+      "file": "Rules.tla",
+      "id": "comparison@5:69",
+      "line": 5,
+      "before": "NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\"",
+      "after": "NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit # \"pass\"",
+      "outcome": "caught",
+      "by": "rule",
+      "detail": "NoCloseWithoutCredit is violated"
+    }
+  ],
+  "logs": {
+    "sha256": "96fb6a1d33d7bb330a23accc4c8f27ec904e4aefd5bd275be718b4c35ecca87e",
+    "runs": 120
+  }
+}

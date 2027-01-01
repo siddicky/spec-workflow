@@ -65,7 +65,7 @@ Read `${CLAUDE_SKILL_DIR}/property-checks.md` first. It says where to observe a 
 
 For each picked entry, with the operator, in product language:
 
-1. **Say the rule.** What must never happen, observed where the damage shows. Ask until the operator agrees with the sentence. State the bounds in product words too (how many attempts, which responses may be late or lost) and what the model assumes.
+1. **Say the rule.** What must never happen, observed where the damage shows. Ask until the operator agrees with the sentence. State the bounds in product words too (how many attempts, which responses may be late or lost) and what the model assumes. An entry whose `From` is `plan failure table: <call>` takes its sentence from that call's table under `## Failure tables` in the plan: what the expected results of its possible rows promise, over the orderings beyond those rows. The operator agrees the sentence as for any entry. The table gives no bounds, so ask them for the bounds as you do for every entry.
 2. **Draft the model** under the specs directory at `<slug>.guards/<KI id>/`: `Rules.tla`, `Normal.cfg`, `Broken.cfg` (plus `Broken.<rule>.cfg` for each further rule), `Property.md` and the body, as the method file describes. Write `Property.md` with the operator's agreed sentence from step 1, a `Bounds:` line, an `Assumptions:` line and a `Rules:` line naming the rules `Normal.cfg` checks. Model the code as it is now (read it), with the guard in a constant.
 3. **Record it.** Run the recording script, once per entry:
 

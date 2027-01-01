@@ -24,6 +24,9 @@ plugins/spec-workflow/
       workspace.mjs                   workspace discovery, state.json, file locks
       ports.mjs                       lane port registry
       gate-model.mjs                  plan-review gate decisions
+      run-records.mjs                 plugin version, and the copies of build records in the state folder
+      ship-record.mjs                 what did not converge, owner questions, report sections of the ship decision (pure)
+      failure-tables.mjs              the money line of a plan's Stakes and its failure tables (pure)
       orchestration.mjs               replan signal, next_actions, report sections (pure)
       ready-time.mjs                  ready-work timing arithmetic (pure)
       jev-integrity.mjs               optional TypeSafe test-edit flags
@@ -34,6 +37,8 @@ plugins/spec-workflow/
       lane-iter.mjs                   one execute-then-check iteration in a lane worktree
       wave-merge.mjs                  merge a wave and run its checks
       check-delta.mjs                 failure signatures, baseline delta
+      contract-check.mjs              contracts, pin wrong answers and failure tables of a spec or plan
+      migration-check.mjs             new migration numbers against other long-lived branches
       ready-time.mjs                  read-only ready-time summary of a tracker file
       cycle-health.mjs                read-only evidence for the health audit of a wave, and the prune calls
       dispatch.mjs                    the unattended dispatcher
@@ -198,6 +203,15 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `mutation-claim-hidden-answer.test.mjs` | A `CLAIM` line that earlier Markdown hides confirms nothing |
 | `mutation-claim-markdown-reason.test.mjs` | Markdown marks alone are no reason |
 | `mutation-claim-missing-evidence.test.mjs` | An `EQUIVALENT` without an explanation confirms nothing |
+| `run-records.test.mjs` | Plugin version on new runs, the private copies of build records, `record_path` in `list_runs` |
+| `ship-record.test.mjs` | What did not converge, owner questions, `record_ship_decision`, builds of an earlier version |
+| `failure-tables.test.mjs` | A money plan with a gap is refused with call and row; other plans as before |
+| `failure-table-declaration-boundary.test.mjs` | A declaration names the whole pin id |
+| `defect-lenses.test.mjs` | Which new runs get the fix question, the plan lenses and the rating line, and that older runs do not |
+| `planning-examples.test.mjs` | The spec template, the docs examples and the Stakes lines are read by the checks |
+| `planning-environment-verification.test.mjs` | Environment annotations are not scheduled as commands |
+| `delivery-examples.test.mjs` | The fix round and known-issue examples; skills name only existing arguments and options |
+| `migration-check.test.mjs` | A clash on any named branch is found, an unreadable input is never a pass |
 | `mutation-claim-rendered-reason.test.mjs` | A reason that the rendered answer does not show confirms nothing |
 | `mutation-claim-resumed-family.test.mjs` | An attester of the executor's family that was assigned before the update confirms nothing after a resume |
 | `mutation-report.test.mjs` | `## Small wrong changes` in the report, `all caught`, `mutation: off`, builds without the setting, the capability |
