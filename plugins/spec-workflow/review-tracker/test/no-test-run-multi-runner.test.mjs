@@ -149,6 +149,9 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
 
   const large = layouts[1];
   const small = makeRepo("small-sibling", ["test/only.test.js"]);
+  makeRepo("small-outside", ["test/only.test.js"]);
+  makeRepo("$API", ["test/only.test.js"]);
+  fs.symlinkSync("../small-outside", path.join(small, "export"));
   for (const command of [
     "pnpm -C ../large-jest-directory vitest",
     "pnpm --dir=../large-jest-directory vitest",
@@ -162,7 +165,14 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     assertBlocked(command, small, large);
   assertAllowed("pnpm -C ../large-jest-directory vitest src/__tests__/t1.js; vitest", small);
   assertAllowed("pnpm -C ../small-sibling vitest", large);
-  for (const command of ["pnpm -C ../small-sibling vitest; vitest", "pnpm -C ../missing vitest", 'pnpm -C "$API" vitest'])
+  assertAllowed(`pnpm -C '~/${path.relative(os.homedir(), large)}' vitest`, small);
+  for (const command of [
+    "pnpm -C ../small-sibling vitest; vitest",
+    "pnpm -C ../missing vitest",
+    'pnpm -C "$API" vitest',
+    'pnpm -C "../$API" vitest',
+    "cd ../small-sibling/export && jest",
+  ])
     assertBlocked(command, large, large);
 });
 

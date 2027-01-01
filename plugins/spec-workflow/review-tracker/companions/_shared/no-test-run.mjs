@@ -353,19 +353,19 @@ const LAUNCHERS = new Map([
   ["pipenv", { values: new Set(["--python"]), commands: new Set(["run"]), commandRequired: true }],
 ]);
 
-// the arguments the shell passes for a segment of splitCommands: quoted text is literal, redirections are left out
+// the arguments the shell passes for a segment of splitCommands: quoted text is literal, an unquoted `~` that starts a word is
+// the home directory, redirections are left out
 function shellArguments(segment) {
   const out = [];
   let isRedirectionTarget = false;
   for (const [, word] of segment.matchAll(/(?:\d+|&)?[<>]+[&|]?|((?:"(?:\\[^]|[^"\\])*"|'[^']*'|\\[^]|[^\s()<>&"'\\])+)/g)) {
     if (word !== undefined && !isRedirectionTarget)
-      out.push(word.replace(/"((?:\\[^]|[^"\\])*)"|'([^']*)'|\\([^])/g, (_, double, single, escaped) => double?.replace(/\\(["\\$`])/g, "$1") ?? single ?? escaped));
+      out.push(word.replace(/^~(?=\/|$)|"((?:\\[^]|[^"\\])*)"|'([^']*)'|\\([^])/g, (_, double, single, escaped) => double?.replace(/\\(["\\$`])/g, "$1") ?? single ?? escaped ?? os.homedir()));
     isRedirectionTarget = word === undefined;
   }
   return out;
 }
 
-const expandHome = (target) => target.replace(/^~(?=\/|$)/, () => os.homedir());
 const splitFlag = (word) => /^([^=]+)(?:=([^]*))?$/.exec(word).slice(1);
 
 function afterLauncherOptions(words, spec, dir) {
@@ -379,7 +379,7 @@ function afterLauncherOptions(words, spec, dir) {
     if (spec.inlineSource?.has(flag)) return { command: [], dir };
     const value = attached ?? (spec.values.has(flag) ? words[++i] : undefined);
     if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), dir };
-    if (value && spec.cwd?.has(flag)) dir = beneath(dir, expandHome(value));
+    if (value && spec.cwd?.has(flag)) dir = beneath(dir, value);
   }
 }
 
@@ -416,12 +416,13 @@ function isRunnerTestFile(relativePath) {
   return /^test_.*\.py$|_test\.(?:py|go|rs)$|(?:Test|Spec)\.php$/.test(name);
 }
 
-function repositoryRoot(dir) {
+function enclosingRepository(dir) {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
     if (directoryEntries(d).some((entry) => entry.name === ".git")) return d;
-    if (d === path.dirname(d)) return path.resolve(dir);
+    if (d === path.dirname(d)) return null;
   }
 }
+const repositoryRoot = (dir) => enclosingRepository(dir) ?? path.resolve(dir);
 
 function directoryEntries(dir) {
   try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
@@ -466,8 +467,25 @@ function insideWorktree(root, target) {
   return isWithin(root, current) ? current : null;
 }
 
-// the repository that holds `dir`, or `root` when a symlink inside `root` leads out of it
-const repositoryOf = (dir, root) => (!isWithin(root, dir) || insideWorktree(root, dir) ? repositoryRoot(dir) : root);
+// whether a symlink on the path `target` leads out of the repository that holds the link; nothing behind such a link is read
+function leavesRepositoryByLink(target) {
+  const pending = target.split(path.sep);
+  let current = path.sep;
+  let links = 0;
+  while (pending.length) {
+    const next = path.join(current, pending.shift());
+    let link;
+    try { link = fs.readlinkSync(next); } catch { current = next; continue; }
+    const holder = enclosingRepository(current);
+    if (++links > MAX_LINKS || (holder && !insideWorktree(holder, next))) return true;
+    pending.unshift(...link.split(path.sep));
+    if (path.isAbsolute(link)) current = path.sep;
+  }
+  return false;
+}
+
+// the repository that holds `dir`, or `root` when a symlink on the way leads out of the repository that holds the link
+const repositoryOf = (dir, root) => ([dir, path.resolve(dir)].some(leavesRepositoryByLink) ? root : repositoryRoot(dir));
 
 function codeFileInside(root, file, bases) {
   for (const base of bases) {
@@ -551,9 +569,9 @@ function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
     const words = shellArguments(sep === "$(" ? `${segment}$SUBSTITUTION` : segment);
     const start = launcher(words);
     if (words[start] === "cd") {
-      const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? "~";
+      const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? os.homedir();
       if (target === "-" || target.includes("$")) continue;
-      dir = path.resolve(dir, expandHome(target));
+      dir = path.resolve(dir, target);
       root = repositoryOf(dir, root);
       continue;
     }
@@ -561,7 +579,9 @@ function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
     if (!invocation) continue;
     const assignment = words.slice(0, start).findLast((x) => x.startsWith(`${ALLOW_FULL_SUITE}=`));
     const allowed = assignment ? assignment === `${ALLOW_FULL_SUITE}=1` : overridden;
-    const startRoot = fs.existsSync(invocation.dir) ? repositoryOf(invocation.dir, root) : root;
+    const launcherFolder = invocation.dir.startsWith(dir) ? invocation.dir.slice(dir.length) : invocation.dir;
+    const namedRoot = launcherFolder && !launcherFolder.includes("$") ? repositoryOf(invocation.dir, root) : root;
+    const startRoot = namedRoot !== root && fs.existsSync(invocation.dir) ? namedRoot : root;
     const startDir = startRoot === root ? invocation.dir : path.resolve(invocation.dir);
     let why = null;
     if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, startDir, startRoot, allowed);
