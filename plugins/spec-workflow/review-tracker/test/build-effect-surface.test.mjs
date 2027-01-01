@@ -184,6 +184,8 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
     "* _Effects:_ **fs**, `net`": ["fs", "net"],
     "_**Effects:**_ fs net": ["fs", "net"],
     "**Effects: `fs, net`**": ["fs", "net"],
+    "Effects: `fs`, `net`": ["fs", "net"],
+    "Effects: _fs_, _net_": ["fs", "net"],
     "Effects: **`none`**": [],
     "Effects: `fs": null,
     "Effects: _dep_s_": null,
