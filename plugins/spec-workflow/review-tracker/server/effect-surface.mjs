@@ -897,8 +897,10 @@ export function formatEffectPromptSection(surface, declaredEffects = null) {
 export function formatEffectReportSection(surfaces) {
   const groups = surfaces.map(({ repo = null, surface, verdicts = [] }) => {
     const label = repo ? `${repo}: ` : "";
-    if (surface.not_measured) return [`- ${label}not measured: ${surface.not_measured}`];
     const shown = (file) => inCode(label + file);
+    const answers = verdicts.map(({ id, lane, kind, file, line, answer, reason }) =>
+      `- FLAG ${lane ? `${lane}/` : ""}${id} ${kind} ${shown(line ? `${file}:${line}` : file)}: ${answer ?? "UNANSWERED"}${reason ? ` — ${reason}` : ""}`);
+    if (surface.not_measured) return [`- ${label}not measured: ${surface.not_measured}`, ...answers];
     const bullet = (title, items) => `- ${title}: ${items.join(", ") || "none"}`;
     const isPure = (file) => !surface.effects.some((effect) => effect.file === file);
     return [
@@ -909,8 +911,7 @@ export function formatEffectReportSection(surfaces) {
       }),
       ...(surface.unscanned_files.length ? [bullet("not scanned (language not read)", surface.unscanned_files.map(shown))] : []),
       ...(surface.new_deps.length ? surface.new_deps.map((dep) => `- deps: ${shown(dep.manifest)} ${describeDependency(dep)}`) : ["- deps: none"]),
-      ...verdicts.map(({ id, lane, kind, file, line, answer, reason }) =>
-        `- FLAG ${lane ? `${lane}/` : ""}${id} ${kind} ${shown(line ? `${file}:${line}` : file)}: ${answer ?? "UNANSWERED"}${reason ? ` — ${reason}` : ""}`),
+      ...answers,
     ];
   });
   return ["## Effect surface", "", ...groups.flat(), ""].join("\n");

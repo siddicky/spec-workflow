@@ -81,6 +81,8 @@ function changeState(run, saved, change = () => {}) {
   write(run.state_file, state);
 }
 
+const withoutSurfaces = ({ lanes: [lane] }) => { for (const row of [lane.facts, ...lane.history]) delete row.effect_surface; };
+
 const assign = (run, task) => D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
 const record = (run, { lane_id: lane }) => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane, jev: false, jev_skip_reason: "no network in a test" });
 const answers = (rec) => [rec.lane_status, rec.failing.map(({ exit, path: file }) => [exit, file])];
@@ -248,7 +250,6 @@ test("P-2.4 a step without an Effects line is only observed, and a scan that can
   const { run, routed } = await openBuild();
   const asSaved = () => {};
   const withoutDeclaredEffects = (state) => { for (const task of state.tasks) delete task.declared_effects; };
-  const withoutSurfaces = ({ lanes: [lane] }) => { for (const row of [lane.facts, ...lane.history]) delete row.effect_surface; };
   const prompts = [];
   for (const changeTasks of [asSaved, withoutDeclaredEffects]) {
     changeState(run, routed, changeTasks);
@@ -302,6 +303,10 @@ const reviewedBuild = once(async () => {
   const first = { lane: firstLane, rec: await record(run, firstLane) };
   assert.deepEqual(answers(first.rec), ["attesting", []]);
 
+  const recorded = savedState(run);
+  changeState(run, recorded, withoutSurfaces);
+  const measuredAgain = { prompt: (await assignReview(run, first.lane.lane_id)).prompt, flags: laneOf(run, "T-1").attest.flags };
+  changeState(run, recorded);
   const asked = await assignReview(run, first.lane.lane_id);
   const beforeAnswer = savedState(run);
   const answered = {};
@@ -315,13 +320,21 @@ const reviewedBuild = once(async () => {
     "E-1 PROBLEM": [J, "FLAG E-1: PROBLEM — unauthorized file access", E2],
     "J-1 left out again": [E1, E2],
     "E-1 OK without a reason again": ["FLAG E-1: OK", E2],
+    "E-1 OK without a reason again beside a PROBLEM": [J, "FLAG E-1: OK", "FLAG E-2: PROBLEM — unauthorized request"],
     "all OK": [J, E1, E2],
   };
   for (const [name, flags] of Object.entries(ANSWERS)) {
-    changeState(run, beforeAnswer, ({ lanes: [lane] }) => { if (name.endsWith("again")) lane.attest.flag_misses = 1; });
+    changeState(run, beforeAnswer, ({ lanes: [lane] }) => { if (name.includes("again")) lane.attest.flag_misses = 1; });
     answered[name] = await answerReview(run, first.lane.lane_id, asked, ...flags, fixed("T-1"));
   }
 
+  const rejectedHeads = [];
+  for (const draft of ["one", "two"]) {
+    const { lane } = await runByHand(run, "T-2", { "src/f2.mjs": `${FS_AND_NET}export const draft = "${draft}";\n` });
+    const { stance } = await answerReview(run, lane.lane_id, await assignReview(run, lane.lane_id), "FLAG E-1: PROBLEM — the store is local", fixed("T-2"));
+    assert.equal(stance, "PARTIAL");
+    rejectedHeads.push(laneOf(run, "T-2").last_head_sha);
+  }
   const second = await runByHand(run, "T-2", { "src/f2.mjs": FS_AND_NET });
   const secondReview = await assignReview(run, second.lane.lane_id);
   const { flags: secondFlags } = laneOf(run, "T-2").attest;
@@ -330,11 +343,11 @@ const reviewedBuild = once(async () => {
   const third = await runByHand(run, "T-3", SEEN_BY_T3);
   const thirdReview = await assignReview(run, third.lane.lane_id);
   await answerReview(run, third.lane.lane_id, thirdReview, fixed("T-3"));
-  return { run, first, asked, beforeAnswer, answered, second: { ...second, flags: secondFlags, answer: secondAnswer }, thirdReview };
+  return { run, first, asked, measuredAgain, beforeAnswer, answered, rejectedHeads, second: { ...second, flags: secondFlags, answer: secondAnswer }, thirdReview };
 });
 
 test("P-2.3 every undeclared effect is a flag that the attester answers with a reason, and a PROBLEM is not FIXED", async () => {
-  const { first, asked, beforeAnswer, answered, second } = await reviewedBuild();
+  const { first, asked, measuredAgain, beforeAnswer, answered, second } = await reviewedBuild();
   const { attest: { flags }, facts, history } = JSON.parse(beforeAnswer).lanes[0];
   const why = (match, kind) => `\`${match}\` reaches ${kind}, and the step declares no effects`;
   const E = [
@@ -343,6 +356,7 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   ];
   assert.deepEqual(flags.map(({ id }) => id), ["J-1", "E-1", "E-2"]);
   assert.deepEqual(flags.slice(1), E);
+  assert.deepEqual(measuredAgain, { prompt: asked.prompt, flags }, "a surface measured at the assignment asks for the same answers");
   assert.ok(asked.prompt.includes("\n- J-1: assertion likely weakened or removed in `test/a.test.mjs` ("), asked.prompt);
   assert.deepEqual(read(path.join(first.lane.out_dir, "result.json")).effect_surface, facts.effect_surface, "lane-iter and the server measure the same");
   assert.deepEqual(history[0].effect_surface, facts.effect_surface);
@@ -366,6 +380,9 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   assert.equal(answered["J-1 left out again"].stance, "FIXED");
   assert.equal(answered["E-1 OK without a reason again"].stance, "PARTIAL");
   assert.match(answered["E-1 OK without a reason again"].evidence, /effect flag\(s\) E-1 were left .* \| attester: read the diff$/);
+  const besideProblem = answered["E-1 OK without a reason again beside a PROBLEM"];
+  assert.deepEqual([besideProblem.stance, besideProblem.unanswered_flags], ["PARTIAL", ["E-1"]]);
+  assert.match(besideProblem.evidence, /FLAG E-2 \(src\/f1\.mjs\) was answered PROBLEM — unauthorized request \| attester: read the diff$/);
   assert.equal(answered["all OK"].stance, "FIXED");
 
   assert.deepEqual(second.flags, [{ ...E[1], id: "E-1", file: "src/f2.mjs", why: "`fetch(` reaches net, and the step declares only fs" }]);
@@ -379,7 +396,13 @@ const mergedBuild = once(async () => {
   const reviewed = await reviewedBuild();
   const merged = await D.merge(reviewed.run);
   assert.equal(merged.all_checks_passed, true, JSON.stringify(merged));
-  return { ...reviewed, gate: await D.call("open_wave_gate", { run_id: reviewed.run.run_id }) };
+  const { run } = reviewed;
+  const ungated = savedState(run);
+  const { base } = await openBuild();
+  changeState(run, ungated, ({ waves: [wave] }) => { wave.merge.head_sha = base; });
+  const emptyGates = [await D.call("open_wave_gate", { run_id: run.run_id }), await D.call("open_wave_gate", { run_id: run.run_id })];
+  changeState(run, ungated);
+  return { ...reviewed, emptyGates, gate: await D.call("open_wave_gate", { run_id: run.run_id }) };
 });
 
 const FS_AND_NET_AT = (file) => `- \`${file}\`: fs (lines 1, 2: \`node:fs/promises\`, \`readFile(\`); net (line 2: \`fetch(\`)`;
@@ -387,7 +410,7 @@ const LODASH_ROW = "- `package.json`: added lodash ^4.17.21 (dependencies)";
 const LISTED = "Changed production files and the capabilities on their changed lines:";
 
 test("P-3.1 the attester and the gate reviewers read the exact files, effects and dependencies of their diff", async () => {
-  const { thirdReview, gate } = await mergedBuild();
+  const { thirdReview, gate, emptyGates } = await mergedBuild();
   assert.equal(sectionFrom(thirdReview.prompt, EFFECTS_HEADING), [
     EFFECTS_HEADING, "Declared effects: not declared (observe-only)", LISTED, "- `src/clean.mjs`: none", FS_AND_NET_AT("src/f3.mjs"), "Dependency changes (new_deps):", LODASH_ROW,
   ].join("\n"));
@@ -397,18 +420,29 @@ test("P-3.1 the attester and the gate reviewers read the exact files, effects an
   ].join("\n"));
   assert.deepEqual(gate.effect_surface.files, ["src/clean.mjs", "src/f1.mjs", "src/f2.mjs", "src/f3.mjs"]);
   assert.deepEqual(gate.effect_surface.new_deps.map(({ name, after: version }) => [name, version]), [["lodash", "^4.17.21"]]);
+
+  const { base } = await openBuild();
+  const nothing = { base, head: base, files: [], unscanned_files: [], effects: [], new_deps: [], undeclared: [], undeclared_deps: [] };
+  assert.deepEqual(emptyGates.map(({ no_review: none, effect_surface: surface }) => [none, surface]), [[true, nothing], [true, nothing]]);
 });
 
-async function reportOf(run) {
+async function reportOf(run, outcome = "complete") {
   D.gateOpen(run);
-  const { report } = await D.call("close_impl_run", { run_id: run.run_id, outcome: "complete" });
+  const { report } = await D.call("close_impl_run", { run_id: run.run_id, outcome });
   return fs.readFileSync(report, "utf8");
 }
 const headingsOf = (report) => [...report.matchAll(/^## .*$/gm)].map(([heading]) => heading);
 
 test("P-3.2 the report states the effect surface between the run's own lines and the waves", async () => {
-  const { run } = await mergedBuild();
+  const { run, rejectedHeads, beforeAnswer } = await mergedBuild();
   const gated = savedState(run);
+  const at = (...heads) => `L-2@${heads.map((head) => head.slice(0, 10)).join(",")}`;
+  const ANSWERED = [
+    "- FLAG L-1/E-1 fs `src/f1.mjs:1`: OK — the step reads a file",
+    "- FLAG L-1/E-2 net `src/f1.mjs:2`: OK — the step loads a page",
+    `- FLAG ${at(...rejectedHeads)}/E-1 net \`src/f2.mjs:2\`: PROBLEM — the store is local`,
+    `- FLAG ${at(laneOf(run, "T-2").last_head_sha)}/E-1 net \`src/f2.mjs:2\`: OK — the store is remote`,
+  ];
   const legacy = await reportOf(run);
   changeState(run, gated, (state) => { state.rules = 2; delete state.rules_note; });
   const current = await reportOf(run);
@@ -425,11 +459,20 @@ test("P-3.2 the report states the effect surface between the run's own lines and
       "- fs: `src/f1.mjs`, `src/f2.mjs`, `src/f3.mjs`",
       "- net: `src/f1.mjs`, `src/f2.mjs`, `src/f3.mjs`",
       "- deps: `package.json` added lodash ^4.17.21 (dependencies)",
-      "- FLAG L-1/E-1 fs `src/f1.mjs:1`: OK — the step reads a file",
-      "- FLAG L-1/E-2 net `src/f1.mjs:2`: OK — the step loads a page",
-      "- FLAG L-2/E-1 net `src/f2.mjs:2`: OK — the store is remote",
+      ...ANSWERED,
     ].join("\n"));
   }
+
+  const unreadable = "1".repeat(40);
+  changeState(run, gated, (state) => {
+    state.base_sha = unreadable;
+    state.lanes[0].attest = JSON.parse(beforeAnswer).lanes[0].attest;
+  });
+  const [, , notMeasured, ...flags] = sectionFrom(await reportOf(run, "aborted"), "## Effect surface").split("\n");
+  assert.match(notMeasured, new RegExp(`^- not measured: .*${unreadable}`));
+  assert.deepEqual(flags, [
+    ...ANSWERED.slice(0, 2), "- FLAG L-1/E-1 fs `src/f1.mjs:1`: UNANSWERED", "- FLAG L-1/E-2 net `src/f1.mjs:2`: UNANSWERED", ...ANSWERED.slice(2),
+  ], "a review without a record, in a report that cannot measure the build");
 });
 
 test("P-3.2 a build of two repos that changed the same path reports each repo's own effects, dependencies and answers", async () => {

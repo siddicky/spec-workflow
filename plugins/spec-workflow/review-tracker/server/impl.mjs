@@ -9481,10 +9481,10 @@ export function registerImplTools(tools, H) {
   // lane's last recorded iteration (its integrity pass covers the lane's whole diff).
   // After them come the reproduction flags: an edit or deletion of a verified reproduction file that no attestation has answered.
   // Last come the effects the step does not declare, numbered E-1.. by the scan.
-  const attestFlags = (lane, task) => {
+  const attestFlags = (lane, task, effectSurface) => {
     const fl = lane.facts?.integrity_flags;
     const rows = [...(fl?.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", ...x })), ...(fl?.test_disabled ?? []).map((x) => ({ kind: "test_disabled", ...x })), ...reproEditFlags(task)];
-    const undeclared = Array.isArray(task.declared_effects) ? lane.facts?.effect_surface?.undeclared ?? [] : [];
+    const undeclared = Array.isArray(task.declared_effects) ? effectSurface.undeclared ?? [] : [];
     return [
       ...rows.map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file, why: x.why, ...(x.repro ? { repro: x.repro, iter: x.iter, key: x.key, content_file: x.content_file } : {}) })),
       ...undeclared.map((x) => ({ id: x.id, kind: "undeclared_effect", effect: x.kind, file: x.file, line: x.line, why: x.why })),
@@ -9569,10 +9569,10 @@ export function registerImplTools(tools, H) {
       const staleIssue = divergentLaneIssue(s, lane);
       if (staleIssue) throw new ToolError(staleIssue.reason);
       const attestBase = effectiveDiffBase(repoPath(s, lr), wb, lane.last_head_sha);
-      const flags = attestFlags(lane, task);
+      const effectSurface = lane.facts?.effect_surface ?? measureEffects(s, { repo: lr, base: attestBase, head: lane.last_head_sha, declaredEffects: task.declared_effects });
+      const flags = attestFlags(lane, task, effectSurface);
       const effectFlags = flags.filter((f) => f.kind === "undeclared_effect");
       const testFlags = flags.filter((f) => f.kind !== "undeclared_effect");
-      const effectSurface = lane.facts?.effect_surface ?? measureEffects(s, { repo: lr, base: attestBase, head: lane.last_head_sha, declaredEffects: task.declared_effects });
       const earlier = earlierFlagsToAsk(s, lane, attestBase);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const planAdherence = s.plan_adherence === true;
@@ -9958,16 +9958,16 @@ export function registerImplTools(tools, H) {
           : `recorded as PARTIAL: the verdict says FIXED but flag(s) ${unanswered.join(", ")} were left unanswered on the second attestation of this head`;
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
-      const unansweredEffects = flags.filter((f) => !f.answer && f.kind === "undeclared_effect").map((f) => f.id);
-      if (stance === "FIXED" && unansweredEffects.length) {
-        stance = "PARTIAL";
-        contradiction = `recorded as PARTIAL: the verdict says FIXED but effect flag(s) ${unansweredEffects.join(", ")} were left without an answer and a reason on the second attestation of this head`;
-        evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
-      }
       if (stance === "FIXED" && problems.length) {
         // the attester's own flag answer says a test got weaker: that is not FIXED, whatever the verdict line says
         contradiction = `recorded as PARTIAL: the verdict says FIXED but ${problems.map((f) => `FLAG ${f.id} (${f.file}) was answered PROBLEM${f.reason ? ` — ${f.reason}` : ""}`).join("; ")}`;
         stance = "PARTIAL";
+        evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
+      }
+      const unansweredEffects = flags.filter((f) => !f.answer && f.kind === "undeclared_effect").map((f) => f.id);
+      if (stance === "FIXED" && unansweredEffects.length) {
+        stance = "PARTIAL";
+        contradiction = `recorded as PARTIAL: the verdict says FIXED but effect flag(s) ${unansweredEffects.join(", ")} were left without an answer and a reason on the second attestation of this head`;
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
       if (hit[2].toUpperCase() === "FIXED" && (unconfirmed.length || unconfirmedClaims.length)) {
@@ -10034,7 +10034,7 @@ export function registerImplTools(tools, H) {
         ts: lane.attest.recorded_at,
         snapshot: lane.attest.snapshot,
         ...attestExtra,
-        ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
+        ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, ...(f.kind === "undeclared_effect" ? { effect: f.effect, line: f.line } : {}), answer: f.answer, reason: f.reason })) } : {}),
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(earlierFlags.length ? { earlier_flags: earlierFlags } : {}),
         ...(twinAnswers.length ? { twin_answers: twinAnswers } : {}),
@@ -11338,6 +11338,7 @@ export function registerImplTools(tools, H) {
         gate_scope: wave.gate_scope,
         gate_lanes: [],
         carried_findings: [],
+        effect_surface: gateEffectSurface(s, wave),
         no_review: true,
         note: `nothing to review: ${wave.gate_scope.why}. Run no gate lane; call record_wave_gate now: it records ${s.gate_run_id ? `the standing verdict of gate run ${s.gate_run_id} (its last cycle judged this head)` : "OPEN (no gate cycle has run and there is no finding)"}`,
         ...extra,
@@ -13841,9 +13842,24 @@ export function registerImplTools(tools, H) {
     `Preflight verification: ${policy.policy === "bypassed" ? `bypassed: ${String(policy.reason).replace(/\s*\n\s*/g, " ")}` : "qualified"}`;
 
   const finalHead = (s, id) => (multi(s) ? s.final_heads?.[id] ?? s.integration_heads?.[id] : s.final_head ?? s.integration_head) ?? repoOf(s, id).base_sha;
-  const effectVerdicts = (s, id) => s.lanes.filter((lane) => laneRepo(s, lane) === id).flatMap((lane) => (lane.attest?.flags ?? [])
-    .filter((flag) => flag.kind === "undeclared_effect")
-    .map((flag) => ({ id: flag.id, lane: lane.id, kind: flag.effect, file: flag.file, line: flag.line, answer: flag.answer, reason: flag.reason })));
+  // The history keeps every recorded answer; lane.attest holds only the latest review and counts here while it has no record.
+  const effectVerdictsOf = (lane) => {
+    const recorded = (lane.history ?? []).filter((row) => row.attest);
+    const unrecorded = lane.attest && !lane.attest.recorded_at ? [lane.attest] : [];
+    const verdicts = new Map();
+    for (const { snapshot, flags = [] } of [...recorded, ...unrecorded]) {
+      for (const { id, effect, file, line, answer = null, reason = null } of flags.filter((flag) => flag.kind === "undeclared_effect")) {
+        const verdict = { id, kind: effect, file, line, answer, reason };
+        const key = JSON.stringify(verdict);
+        const heads = verdicts.get(key)?.heads ?? [];
+        verdicts.set(key, { ...verdict, heads: uniqArr([...heads, snapshot]) });
+      }
+    }
+    const found = [...verdicts.values()];
+    const namesHeads = found.some(({ heads }) => heads.some((head) => head !== lane.attest?.snapshot));
+    return found.map(({ heads, ...verdict }) => ({ ...verdict, lane: namesHeads ? `${lane.id}@${heads.map((head) => head.slice(0, 10)).join(",")}` : lane.id }));
+  };
+  const effectVerdicts = (s, id) => s.lanes.filter((lane) => laneRepo(s, lane) === id).flatMap(effectVerdictsOf);
   const effectReport = (s) => formatEffectReportSection(repoIds(s).map((id) => ({
     repo: id, surface: measureEffects(s, { repo: id, base: repoOf(s, id).base_sha, head: finalHead(s, id) }), verdicts: effectVerdicts(s, id),
   })));
