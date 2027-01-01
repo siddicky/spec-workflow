@@ -635,6 +635,7 @@ function parseSteps(lines) {
       // null without an "Effects:" line: the step is only observed
       declared_effects: meta.effects.declared,
       effects_problems: meta.effects.problems,
+      effects_prose: meta.effectsProse,
     };
   });
 }
@@ -647,7 +648,8 @@ const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
-// "Effects: fs, net" or "Effects: none" — the only effects the step's production code may reach
+// "Effects: fs, net" or "Effects: none" — the only effects the step's production code may reach. Such a line is a declaration
+// when its first word is "none" or a name of EFFECT_KINDS, or its value is a comma-separated list of single words; else it is step text.
 const EFFECTS_RE = /^effects\s*:/i;
 const bareLine = (l) => stripListMarker(l.replace(/[*_]+/g, "").trim()).trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
@@ -676,7 +678,7 @@ function unwrapped(text) {
   const wrapped = text.match(/^(\*{1,3}|_{1,3}|`+)(.+)\1$/);
   return wrapped && !wrapped[2].includes(wrapped[1][0]) ? unwrapped(wrapped[2].trim()) : text;
 }
-/** The value of an "Effects:" line: its names as written, without the markers around the label, the whole value or one whole name. */
+/** The names an "Effects:" line declares, as written, without the markers around the label, the whole value or one whole name; null for prose. */
 function effectsValue(line) {
   const text = stripListMarker(line).trim();
   const colon = text.indexOf(":");
@@ -687,7 +689,11 @@ function effectsValue(line) {
     if (value.startsWith(closer)) value = value.slice(closer.length);
     else if (value.endsWith(closer)) value = value.slice(0, -closer.length);
   }
-  return unwrapped(value.trim()).split(/[\s,]+/).map(unwrapped).join(",");
+  const written = unwrapped(value.trim());
+  const names = written.split(/[\s,]+/).filter(Boolean).map(unwrapped);
+  const items = written.split(",").map((item) => item.trim()).filter(Boolean);
+  const declares = names[0] === "none" || EFFECT_KINDS.includes(names[0]) || (items.length > 0 && items.every((item) => !/\s/.test(item)));
+  return declares ? names.join(",") : null;
 }
 // The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
 // path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
@@ -714,6 +720,7 @@ function stepMeta(body) {
   let sawNothing = false;
   let inBuilds = false;
   const effectsValues = [];
+  const effectsProse = [];
   for (const [at, line] of body.entries()) {
     const bare = bareLine(line);
     const bm = bare.match(BUILDS_RE);
@@ -744,10 +751,14 @@ function stepMeta(body) {
       continue;
     }
     if (at > 0 && EFFECTS_RE.test(bare)) {
-      inFiles = false;
-      lines.push(line);
-      effectsValues.push(effectsValue(line));
-      continue;
+      const value = effectsValue(line);
+      if (value === null) effectsProse.push(line.trim());
+      else {
+        inFiles = false;
+        lines.push(line);
+        effectsValues.push(value);
+        continue;
+      }
     }
     const dm = bare.match(DEPENDS_RE);
     if (dm) {
@@ -776,7 +787,7 @@ function stepMeta(body) {
   }
   if (buildsOn !== null && !buildsOn.length && !sawNothing && !buildsUnparsed.length) buildsUnparsed.push("");
   const effects = effectsValues.length ? parseEffectsLine(effectsValues.join(",")) : { declared: null, problems: [] };
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed, effects };
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed, effects, effectsProse };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -1378,6 +1389,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       }
     }
     problems.push(...step.effects_problems.map((problem) => `step ${step.n}: Effects: ${problem}`));
+    warnings.push(...step.effects_prose.map((line) => `step ${step.n}: "${line.slice(0, 60)}" is read as text, not a declaration; a declaration looks like "Effects: none" or "Effects: ${EFFECT_KINDS.slice(0, 2).join(", ")}"`));
   }
   // a multi-repo plan: the aliases it declares, and where each one is (ws.repos)
   const declared = planRepos(text);
