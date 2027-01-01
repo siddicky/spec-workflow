@@ -49,9 +49,9 @@ Iterate == /\ laneStatus = "checking"
            /\ laneStatus' \in ((IF ~verified \/ credit' = "pass" THEN {"attesting"} ELSE {})
                                \cup {IF iter' >= MaxIter THEN "returned" ELSE "checking"})
            /\ UNCHANGED <<taskStatus, verified, unsettled, earlierFinding, notesHeld>>
-           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:8998 "const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];"
-           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9119 "else reproFailures.push({ id: rep.id, class: run?.class ?? "unresolved", reason, evidence_id: run?.evidence_id, log_file: run?.log_file });"
-           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9196 "} else if (allPassed && !failing.length) {"
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9132 "const reproRuns = fixTarget ? await runRepros(pre, preTask, fixTarget, verifiedRepros(preTask), "fix", attempt, preLane.out_dir) : [];"
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9261 "else reproFailures.push({ id: rep.id, class: run?.class ?? "unresolved", reason, evidence_id: run?.evidence_id, log_file: run?.log_file });"
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9339 "} else if (allPassed && !failing.length) {"
 
 \* resolve_task superseded_by this task, while it is open: the confirmed reproductions of the task it
 \* replaces move here as they are, also while this lane waits for its attestation. None of them has a run
@@ -62,7 +62,7 @@ TakeOver == /\ taskStatus = "open"
             /\ verified' = TRUE
             /\ credit' = "none"
             /\ UNCHANGED <<iter, laneStatus, taskStatus, unsettled, earlierFinding, notesHeld>>
-            \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:5047 "by.repros.push({ ...rep, id, moved_from: `${g.id}/${rep.id}` });"
+            \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:5147 "by.repros.push({ ...rep, id, moved_from: `${g.id}/${rep.id}` });"
 
 \* record_lane_attest. others: the remaining closure conditions this model does not track
 \* (runtime claims ready, every earlier finding answered FIXED, no blocked convergence), taken as
@@ -91,21 +91,21 @@ Record(v, b, others) ==
      /\ credit' = IF blocks = "stored_confirmed" THEN "none" ELSE credit
      /\ earlierFinding' = (stance # "FIXED")
      /\ UNCHANGED iter
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9842 "if (s.repro_container?.on && stance === "FIXED") {"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10050 "const ro = reproOn(s) ? storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" }) : null;"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10067 "rep.status = "verified";"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10077 "if (s.monotonic_gate === true) rep.unresolved_kind = reason ? "infra" : run.unresolved_kind ?? "infra";"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9935 "const carriedReady = monotonicContainer && carriedConvergeable(task, fresh);"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7623 "return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every(creditOnHead(s, lane, task));"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7619 "return (rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter));"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9932 "const allVerifiedPass = monotonicContainer && priorVerifiedPass(s, lane, task, fresh);"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9936 "const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length && !unconfirmed.length &&"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9949 "const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10018 "if (s.repro_container?.on && stance === "FIXED") {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10226 "const ro = reproOn(s) ? storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" }) : null;"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10243 "rep.status = "verified";"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10253 "if (s.monotonic_gate === true) rep.unresolved_kind = reason ? "infra" : run.unresolved_kind ?? "infra";"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10111 "const carriedReady = monotonicContainer && carriedConvergeable(task, fresh);"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7756 "return verifiedRepros(task).filter((rep) => !fresh.has(rep)).every(creditOnHead(s, lane, task));"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:7752 "return (rep) => !reproCredit(s, task, rep, target, "fix", fixAttempt(lane, headIter));"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10108 "const allVerifiedPass = monotonicContainer && priorVerifiedPass(s, lane, task, fresh);"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10112 "const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length && !unconfirmed.length &&"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10125 "const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&"
      \* mirrors: plugins/spec-workflow/review-tracker/server/orchestration.mjs:270 "all_fixed: earlier.length > 0 && earlier.every((e) => e.status === "fixed"),"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9940 "(priorHist.earlier_count === 0 || priorHist.all_fixed)));"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9998 "if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10000 "task.status = "done";"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10008 "} else if (lane.iterations >= s.lane_iter_cap) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10116 "(priorHist.earlier_count === 0 || priorHist.all_fixed)));"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10174 "if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10176 "task.status = "done";"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10184 "} else if (lane.iterations >= s.lane_iter_cap) {"
 
 \* A finished lane stays finished. The stutter is gated on the terminal state.
 Done == /\ laneStatus \in {"done", "returned"} /\ UNCHANGED vars

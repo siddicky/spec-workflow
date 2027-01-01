@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.52.0";
+const SERVER_VERSION = "1.53.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -5872,6 +5872,10 @@ const SERVER_CAPABILITIES = Object.freeze([
   "test_lifecycle",
   // record_ship_decision, and the close result's not_converged, owner_questions and pull_request
   "ship_decision",
+  // a step's `Effects:` line, effect_surface of record_lane_iteration and open_wave_gate, and the FLAG E-n answers
+  "effect_surface",
+  // bin/reachable-tests.mjs, named in every executor's prompt, and imported files in a clause's dependency set
+  "reachable_tests",
 ]);
 
 tools.list_runs = {
