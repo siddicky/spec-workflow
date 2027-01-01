@@ -166,11 +166,20 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "tests/BTest.php",
     "src/a.ts",
     "src/a.js",
+    "src/near.test.js",
+    "src/deep/helper.js",
+    "nested/.git/HEAD",
+    "detached/notes.txt",
     "pytest.ini",
     "run-all.sh",
   ]);
   fs.symlinkSync("__tests__", path.join(large, "linked"));
   fs.symlinkSync("loop", path.join(large, "loop"));
+  fs.symlinkSync("src/deep", path.join(large, "inner"));
+  fs.symlinkSync(path.join(large, "__tests__"), path.join(large, "absolute"));
+  fs.symlinkSync("../four-tests", path.join(large, "outside"));
+  fs.symlinkSync("../../missing/.git", path.join(large, "detached/.git"));
+  for (const i of numbered(40, (n) => n)) fs.symlinkSync(i === 1 ? "__tests__" : `hop${i - 1}`, path.join(large, `hop${i}`));
   const targeted = [
     "jest __tests__/cart.js",
     "npx vitest run test/t1.test.js test/t2.test.js --reporter dot",
@@ -181,6 +190,19 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "pytest tests/test_a.py > out.log 2>&1",
     "jest linked/cart.js",
     "jest --root=__tests__ cart.js",
+    "jest __tests__/cart.js --reporters default",
+    `jest ${large}/__tests__/cart.js`,
+    "jest ../large-targeted/__tests__/cart.js",
+    "jest absolute/cart.js",
+    "jest hop40/cart.js",
+    "jest inner/../near.test.js",
+    "jest --root=inner/.. near.test.js",
+    "pnpm -C inner/.. jest near.test.js",
+    "cd inner && jest ../near.test.js",
+    "cd inner/.. && jest __tests__/cart.js",
+    "cd outside && cd .. && jest __tests__/cart.js",
+    "cd nested && jest",
+    "cd detached && jest",
     "jest -- __tests__/cart.js",
     "jest --ci -- __tests__/cart.js",
     "node node_modules/.bin/jest __tests__/cart.js",
@@ -242,7 +264,18 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     for (const command of ["vitest", "npx jest", "pytest", "pytest tests", "python -m pytest", "vendor/bin/phpunit", "./vendor/bin/pest"]) assertAllowed(command, cwd);
   assert.equal(runHook("pytest", small).status, 0);
   assertAllowed("cd ../four-tests && pytest", large);
-  assertBlocked("jest ../fifteen-tests/test/t1.test.js", large, REACHABLE_TESTS);
+  const lane = makeRepo("four-tests/.spec-ralph/lane", numbered(16, (i) => `t${i}.test.js`));
+  fs.symlinkSync("../..", path.join(lane, "up"));
+  assertBlocked("cd up && jest", lane, REACHABLE_TESTS);
+  for (const command of [
+    "jest ../fifteen-tests/test/t1.test.js",
+    "cd outside && pytest",
+    "pytest outside/tests/test_1.py",
+    "jest outside/../fifteen-tests/test/t1.test.js",
+    "jest outside/../large-targeted/__tests__/cart.js",
+    "jest --root=outside tests/test_1.py",
+  ])
+    assertBlocked(command, large, REACHABLE_TESTS);
 
   for (const command of ["node --test", "node --test test", "node --test test/*.test.js", "zsh run-all.sh", "zsh run-all.sh $(ls)", "echo `node --test test/t1.test.js`"])
     assertBlocked(command, large);

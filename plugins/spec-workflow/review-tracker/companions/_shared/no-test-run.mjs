@@ -312,7 +312,7 @@ const REACHABLE_TESTS = path.resolve(path.dirname(SELF), "../../bin/reachable-te
 const ALLOW_FULL_SUITE = "SPEC_RALPH_ALLOW_FULL_SUITE";
 const JS_RUNNER = {
   selectors: new Set(["-t", "--testNamePattern"]),
-  values: new Set(["-c", "--config", "--root", "--rootDir", "--dir", "--project", "--reporter", "--outputFile", "--pool", "--maxWorkers", "-w", "--environment", "--env", "--testTimeout", "--shard"]),
+  values: new Set(["-c", "--config", "--root", "--rootDir", "--dir", "--project", "--reporter", "--reporters", "--outputFile", "--pool", "--maxWorkers", "-w", "--environment", "--env", "--testTimeout", "--shard"]),
 };
 const PHP_RUNNER = {
   selectors: new Set(["--filter"]),
@@ -378,7 +378,7 @@ function afterLauncherOptions(words, spec, dir) {
     if (spec.inlineSource?.has(flag)) return { command: [], dir };
     const value = attached ?? (spec.values.has(flag) ? words[++i] : undefined);
     if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), dir };
-    if (value && spec.cwd?.has(flag)) dir = path.resolve(dir, value);
+    if (value && spec.cwd?.has(flag)) dir = beneath(dir, value);
   }
 }
 
@@ -417,7 +417,7 @@ function isRunnerTestFile(relativePath) {
 
 function repositoryRoot(dir) {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, ".git"))) return d;
+    if (directoryEntries(d).some((entry) => entry.name === ".git")) return d;
     if (d === path.dirname(d)) return path.resolve(dir);
   }
 }
@@ -443,23 +443,31 @@ function hasLargeSuite(root) {
 }
 
 const MAX_LINKS = 40;
-// `target` with its symlinks resolved, or null when it leaves `root`; nothing outside `root` is read
-function insideWorktree(root, target, links = 0) {
-  const parts = path.relative(root, target).split(path.sep);
-  if (parts[0] === ".." || links > MAX_LINKS) return null;
-  let current = root;
-  for (const [i, part] of parts.entries()) {
-    current = path.join(current, part);
+const isWithin = (root, target) => path.relative(root, target).split(path.sep)[0] !== "..";
+// joins without collapsing `..`: after a symlink it names the parent of the link's target
+const beneath = (base, target) => (path.isAbsolute(target) ? target : `${base}${path.sep}${target}`);
+
+// `target` with its symlinks resolved in the order of the file system, or null when it leaves `root`; nothing outside `root` is read
+function insideWorktree(root, target) {
+  const pending = target.split(path.sep);
+  let current = path.sep;
+  let links = 0;
+  while (pending.length) {
+    current = path.join(current, pending.shift());
+    if (isWithin(current, root)) continue;
+    if (!isWithin(root, current)) return null;
     let link;
     try { link = fs.readlinkSync(current); } catch { continue; }
-    return insideWorktree(root, path.resolve(path.dirname(current), link, ...parts.slice(i + 1)), links + 1);
+    if (++links > MAX_LINKS) return null;
+    pending.unshift(...link.split(path.sep));
+    current = path.isAbsolute(link) ? path.sep : path.dirname(current);
   }
-  return current;
+  return isWithin(root, current) ? current : null;
 }
 
 function codeFileInside(root, file, bases) {
   for (const base of bases) {
-    const found = insideWorktree(root, path.resolve(base, file));
+    const found = insideWorktree(root, beneath(base, file));
     if (found && CODE_FILE.test(found) && fs.statSync(found, { throwIfNoEntry: false })?.isFile()) return found;
   }
   return null;
@@ -509,7 +517,7 @@ function wholeSuiteReason({ runner, args, dir }, root) {
   if (!operands.named.length)
     return hasLargeSuite(root) ? `${runner} with no test file and no test-name selector runs the whole suite, more than ${MAX_FILES} test files; ${advice}` : null;
 
-  const bases = [dir, ...operands.roots.map((r) => path.resolve(dir, r))];
+  const bases = [dir, ...operands.roots.map((r) => beneath(dir, r))];
   const files = new Set();
   let broad = null;
   for (const operand of operands.named) {
@@ -542,7 +550,7 @@ function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
       const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? "~";
       if (target === "-" || target.includes("$")) continue;
       dir = path.resolve(dir, target.replace(/^~(?=\/|$)/, () => os.homedir()));
-      root = repositoryRoot(dir);
+      if (!isWithin(root, dir) || insideWorktree(root, dir)) root = repositoryRoot(dir);
       continue;
     }
     const invocation = runnerInvocation(words, dir);
