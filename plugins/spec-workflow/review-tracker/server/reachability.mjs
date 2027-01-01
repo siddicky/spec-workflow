@@ -655,7 +655,7 @@ function importsReader(files) {
 
 const INSTALLED_PACKAGE = /(?:^|\/)node_modules\//;
 
-const IN_RUNNER_FOLDER = /(?:^|\/)(?:__tests__\/[^/]+\.[cm]?[jt]sx?|tests\/[^/]+\.rs)$/;
+const IN_RUNNER_FOLDER = /(?:^|\/)(?:__tests__\/.+\.[cm]?[jt]sx?|tests\/[^/]+\.rs)$/;
 
 /**
  * A matcher for the repository's own files that a test runner takes by their name, or that a glob names. A helper or a

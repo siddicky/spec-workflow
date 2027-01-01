@@ -426,12 +426,12 @@ const BOUNDED = [
   ["checks/run.sh", "", ["checks/run.sh"]],
 ];
 const NAMED_TESTS = [
-  "named/ATest.php", "named/__tests__/a.js", "named/__tests__/b.mts", "named/__tests__/c.cjs", "named/__tests__/d.tsx", "named/a.spec.ts", "named/a.test.mjs",
+  "named/ATest.php", "named/__tests__/a.js", "named/__tests__/b.mts", "named/__tests__/c.cjs", "named/__tests__/d.tsx", "named/__tests__/deep/total.js", "named/a.spec.ts", "named/a.test.mjs",
   "named/a_test.go", "named/a_test.py", "named/a_test.rs", "named/test_a.py", "named/tests/a.rs",
 ];
 const RUST_TESTS = { "named/tests/deep/inside.rs": "#[test]\nfn holds() {}\n", "named/tests/deep/later.rs": "#[tokio::test]\nasync fn holds() {}\n" };
 const NO_TESTS = {
-  ".claude/specs/test/trial.mjs": "", "named/__tests__/data.json": "{}", "named/__tests__/deep/setup.js": "", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
+  ".claude/specs/test/trial.mjs": "", "named/__tests__/data.json": "{}", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
   "named/test/help.go": "", "named/tests/build.py": "", "named/tests/deep/mod.rs": "pub fn latest() {}\n", "node_modules/dep/tests/inside.rs": "#[test]\nfn holds() {}\n",
   "src/inside.rs": "#[test]\nfn holds() {}\n",
 };
