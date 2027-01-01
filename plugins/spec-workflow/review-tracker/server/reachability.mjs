@@ -5,7 +5,7 @@ import path from "node:path";
 import { parse } from "acorn";
 import { isManifestOrLockfile } from "./effect-surface.mjs";
 import { maskCommentsAndTypes, maskLanguageOf, maskNonCode } from "./mutation-rules.mjs";
-import { globToRe, testPathMatcher } from "./test-paths.mjs";
+import { TEST_PATH_RE, globToRe, testPathMatcher } from "./test-paths.mjs";
 
 const { basename, dirname, extname, join } = path.posix;
 const sorted = (items) => [...new Set(items)].sort();
@@ -426,7 +426,7 @@ function namedFiles(repo, files) {
 
 const SCRIPT_EXTENSIONS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".json"];
 const TYPED_SOURCES = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
-const SCRIPT_LOAD = /(?<![\w$.#])(?:(?:from|import)\s*(?=["'])|(import|require)\s*\(\s*)/g;
+const SCRIPT_LOAD = /(?<![\w$#]|(?<!\.\.)\.)(?:(?:from|import)\s*(?=["'])|(import|require)\s*\(\s*)/g;
 const SCRIPT_LITERAL = /(?:"([^"\\\n]*)"|'([^'\\\n]*)')(\s*[,)])?/y;
 const LOCAL_SPECIFIER = /^(?:\.{1,2}(?:\/|$)|[#/])/;
 
@@ -618,9 +618,11 @@ const IMPORT_READERS = { javascript: scriptImports, typescript: scriptImports, p
 const MASK = { keepsTests: true };
 const importReaderOf = (file) => IMPORT_READERS[maskLanguageOf(file)] ?? null;
 
+const RUST_TEST = /#\[(?:\w+::)*\w*test/;
+
 /**
- * A function that gives for some of `files` what each imports: `{imports, isDynamic, problem}`, where `problem` says why
- * there may be more imports than those, or is null.
+ * A function that gives for some of `files` what each imports: `{imports, isDynamic, problem, holdsRustTests}`, where
+ * `problem` says why there may be more imports than those, or is null.
  */
 function importsReader(files) {
   const projects = new Map();
@@ -642,6 +644,7 @@ function importsReader(files) {
       imports: sorted(found.flat()),
       isDynamic,
       problem: isComputed ? `${file} loads a file whose name is computed` : missing ? `${file} imports ${missing.shown}, which is no file of the repository` : null,
+      holdsRustTests: language === "rust" && RUST_TEST.test(text),
     };
   };
   return (wanted) => {
@@ -652,14 +655,15 @@ function importsReader(files) {
 
 const INSTALLED_PACKAGE = /(?:^|\/)node_modules\//;
 
+const IN_RUNNER_FOLDER = /(?:^|\/)(?:__tests__\/[^/]+\.[cm]?[jt]sx?|tests\/[^/]+\.rs)$/;
+
 /**
- * A matcher for the repository's own files that a test runner can take. The folder alone makes no test of a file there in
- * an unread language, such as a fixture.
+ * A matcher for the repository's own files that a test runner takes by their name, or that a glob names. A helper or a
+ * fixture beside the tests is none.
  */
 function testFileMatcher(testGlobs) {
-  const isTest = testPathMatcher(testGlobs);
-  const globs = testGlobs.map(globToRe);
-  return (file) => isTest(file) && !INSTALLED_PACKAGE.test(file) && (importReaderOf(file) !== null || isTest(basename(file)) || globs.some((glob) => glob.test(file)));
+  const patterns = [IN_RUNNER_FOLDER, ...testGlobs.map(globToRe)];
+  return (file) => !INSTALLED_PACKAGE.test(file) && (TEST_PATH_RE.test(basename(file)) || patterns.some((pattern) => pattern.test(file)));
 }
 
 function graphOf(files, testGlobs) {
@@ -670,9 +674,10 @@ function graphOf(files, testGlobs) {
   for (const [file, imports] of forward) for (const imported of imports) reverse.get(imported).push(file);
   const dynamicFiles = names.filter((_, index) => read[index].isDynamic);
   const isTestFile = testFileMatcher(testGlobs);
+  const isRustTest = (file, index) => read[index].holdsRustTests && TEST_PATH_RE.test(file) && !INSTALLED_PACKAGE.test(file);
   return {
     files: names,
-    tests: names.filter((file) => isTestFile(file) && !files.entries.get(file).isGone),
+    tests: names.filter((file, index) => (isTestFile(file) || isRustTest(file, index)) && !files.entries.get(file).isGone),
     forward,
     reverse,
     dynamic_files: dynamicFiles,

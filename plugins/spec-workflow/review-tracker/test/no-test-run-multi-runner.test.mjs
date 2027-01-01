@@ -74,6 +74,11 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     assert.equal(ran.status, 2, command);
     assert.ok(ran.stderr.includes(REACHABLE_TESTS), ran.stderr);
   }
+  const git = spawnSync("git", ["init", "-q", layouts[1]], { encoding: "utf8", env: cleanChildEnv() });
+  assert.equal(git.status, 0, git.stderr);
+  const [, advised] = /`([^`]+)`/.exec(blockedReason("jest", layouts[1]));
+  const listed = spawnSync(advised, { shell: true, cwd: layouts[1], encoding: "utf8", env: cleanChildEnv() });
+  assert.equal(listed.status, 0, listed.stderr);
 
   const launchers = [
     "npx --yes jest@29",

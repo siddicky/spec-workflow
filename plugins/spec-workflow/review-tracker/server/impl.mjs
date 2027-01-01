@@ -7430,7 +7430,7 @@ export function registerImplTools(tools, H) {
         }
       out.push("The bound files are not yours to change. If this step cannot be done with them as approved (the rule would have to be weakened, the bounds or the broken configuration changed), say so in your final message and stop: do not edit them.");
     }
-    out.push("", `Inner loop: while you edit, run only the test files that \`node ${H.shq(path.join(SERVER_ROOT, "bin", "reachable-tests.mjs"))} --repo . --base ${H.shq(lane.start_from)}\` prints, the ones your change reaches through imports.`, "");
+    out.push("", `Inner loop: while you edit, run only the test files that \`node ${H.shq(path.join(SERVER_ROOT, "bin", "reachable-tests.mjs"))} --repo . --base ${H.shq(lane.start_from)}\` prints, the ones your change reaches through imports. When it reports \`every test:\`, do not run them all: run the checks of this step and the test files you touched, and the wave merge runs the rest.`, "");
     if (LC.lifecycleOn(s)) out.push(...LC.testRules(laneProtected(s, lane)), "", ...COMMENTS_AND_SUPPRESSIONS);
     else {
       out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
