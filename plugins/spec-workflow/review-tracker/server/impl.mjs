@@ -27,7 +27,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { reviewSkeleton, effortError, cheatList, CHEAT_LIST_HEADING, COMMENT_RULES, COMMENTS_AND_SUPPRESSIONS, SUPPRESSION_DEFECT } from "./prompts.mjs";
+import { reviewSkeleton, effortError, cheatList, CHEAT_LIST_HEADING, COMMENT_RULES, COMMENTS_AND_SUPPRESSIONS, SUPPRESSION_DEFECT, FIX_QUESTION, RATING_LINE } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath, TEST_PROGRAM_RE, TEST_SUBCOMMAND_RE } from "./test-paths.mjs";
@@ -5908,6 +5908,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.reachabilityRules ? { reachability_rules: true } : {}),
     ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
     cheat_list: true,
+    defect_lenses: true,
     ship_decision: true,
     mutation: cfg.mutation,
     test_lifecycle: cfg.testLifecycle,
@@ -6592,6 +6593,7 @@ export function registerImplTools(tools, H) {
           ...(cfg.monotonicGate ? { monotonic_gate: true } : {}),
           ...(TW.planNamesTwins(parsed.pins) ? { twins: true } : {}),
           cheat_list: true,
+          defect_lenses: true,
           ship_decision: true,
           mutation: cfg.mutation,
           test_lifecycle: cfg.testLifecycle,
@@ -9495,6 +9497,10 @@ export function registerImplTools(tools, H) {
         : `the ENTIRE diff, every changed file and sibling helper, and every requirement and acceptance check of this plan step${propAcs.length ? " and its property pins" : ""}${listedText ? `, plus the ${listedText} listed below` : ""}`;
       // the task's earlier findings from every lane, and a PRIOR line asked for each (never required)
       const priorSec = OR.attesterSection(s, task, laneDirOf(s));
+      const reproSection = reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : [];
+      const lenses = s.defect_lenses === true;
+      const edgeRuleAt = reproSection.findIndex((l) => l.startsWith("- REALISM:"));
+      if (lenses && edgeRuleAt >= 0) reproSection.splice(edgeRuleAt + 1, 0, `- ${RATING_LINE}`);
       const body = [
         `# spec-ralph attestation for ${task.id}: ${task.title}`,
         "",
@@ -9550,6 +9556,8 @@ export function registerImplTools(tools, H) {
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
         `- ${SUPPRESSION_DEFECT} Name the directive, the check and the wrong behaviour it now accepts: NOT-FIXED. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a defect.`,
         "- A comment is not a defect by itself and needs no answer here. A comment that is the only evidence for an acceptance check means the behaviour is missing.",
+        ...(lenses ? [`- ${FIX_QUESTION} Such a fix is NOT-FIXED.`] : []),
+        ...(lenses && edgeRuleAt < 0 ? [`- ${RATING_LINE}`] : []),
         ...(task.local_checks.length || storedTests.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...(s.cheat_list === true ? [CHEAT_LIST_HEADING, laneCheatList(s, lane, result), ""] : []),
@@ -9569,7 +9577,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s), { monotonicGate: s.monotonic_gate === true, planAdherence: s.plan_adherence === true }) : s.plan_adherence === true ? reproRealismPrompt({ monotonicGate: s.monotonic_gate === true }) : reproPrompt({ monotonicGate: s.monotonic_gate === true }))] : []),
+        ...reproSection,
         ...(reproOn(s) ? storedTestRules(s) : []),
         ...(planAdherence ? ["", ...planAdherencePrompt({ reattest: planReattest, holdPolicy: holdPolicyOf(s) })] : []),
         ...(earlier.length ? [`Write the ${earlier.length} EARLIER line(s) asked for above before the lines asked for next.`] : []),
@@ -11137,7 +11145,7 @@ export function registerImplTools(tools, H) {
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(gs.lanes[g.lane]?.model ? { model: gs.lanes[g.lane].model } : {}),
           ...(gs.lanes[g.lane]?.effort ? { effort: gs.lanes[g.lane].effort } : {}),
-          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true, planAdherence: s.plan_adherence === true, cheatList: s.cheat_list === true }),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane, workspace: multi(s), reachability: gs.reachability_rules === true, monotonicGate: s.monotonic_gate === true, fixOnly: s.monotonic_gate === true && wave.gate_scope?.fix_only === true, planAdherence: s.plan_adherence === true, cheatList: s.cheat_list === true, defectLenses: gs.defect_lenses === true }),
         }));
         return {
           gate_run_id: s.gate_run_id,

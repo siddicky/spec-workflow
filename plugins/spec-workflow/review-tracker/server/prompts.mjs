@@ -35,6 +35,15 @@ const REALISM = [
   "- An EDGE finding is MINOR or NOTE and ships as a known issue. Give it three short parts: the trigger, the signal that would show it in production (a log line, an error, what a user would report), and the fix to apply if it happens.",
 ];
 
+export const FIX_QUESTION = "For every fix, does it remove the cause or quiet the check? A widened alarm, threshold, timeout or tolerance, a weakened assertion or a swallowed error is not a fix, unless the check itself was the defect and the answer says why.";
+export const RATING_LINE = "When the plan's Stakes say that the work moves money or ownership, a defect that breaks a possible row of the plan's failure tables is EXPECTED.";
+export const PLAN_LENSES = [
+  "## Production size and failure tables",
+  "- Each new query, loop and scheduled job in the plan states its production row or item count and where that number comes from, and in addition its query plan or a hard bound.",
+  "- When the plan's Stakes say that the work moves money or ownership, each outbound call has a failure table whose possible rows are tested.",
+  "- A missing one is a finding.",
+];
+
 const EDGE_STAKES_KNOWN_ISSUE = "- On this build an EDGE finding with scope_kind: stakes is still reported at its severity, with realism EDGE and its signal; the orchestrator records it MINOR [EDGE] as a known issue, not a must-fix. A gate defect is never EDGE.";
 
 const STRUCTURED_REVIEW = [
@@ -83,23 +92,25 @@ const structuredReview = (reachability, monotonicGate = false) => [
   ...(monotonicGate ? TEST_HARDENING : []),
   ...STRUCTURED_REVIEW.slice(3),
 ];
-const contractVoting = (reachability, monotonicGate, edgeStakesKnownIssue = false) => [
+const contractVoting = (reachability, monotonicGate, edgeStakesKnownIssue, defectLenses) => [
   ...structuredReview(reachability, monotonicGate),
   "## Output contract",
   "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
   "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
   ...REALISM,
   ...(edgeStakesKnownIssue ? [EDGE_STAKES_KNOWN_ISSUE] : []),
+  ...(defectLenses ? [`- ${RATING_LINE}`] : []),
   "- Ground every finding in something you read or ran; say so when you could not verify it.",
   "- Zero supported findings is a valid result. Do not invent findings to have something to report.",
   "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it. N counts CRITICAL and MAJOR only: known issues do not hold a ship.",
 ];
-const contractAttack = (reachability, monotonicGate, edgeStakesKnownIssue = false) => [
+const contractAttack = (reachability, monotonicGate, edgeStakesKnownIssue, defectLenses) => [
   ...structuredReview(reachability, monotonicGate),
   "## Output contract",
   "- Up to 5 supported attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
   "- Each attack carries `Realism: EXPECTED` (it happens in the workflow and at the scale the spec states) or `Realism: EDGE` (it needs a coincidence the spec does not describe as routine: a crash window, a lost response, a volume past the stated scale, a timing window, an outside outage). An EDGE attack also names the signal that would show it in production. A gate defect (a check meant to run tests that can pass having run none, or a result credited to a revision other than the one it ran against) is always EXPECTED and, when it is the evidence for an AC or a gate, at least MAJOR with gate_defect: true. Write `Stakes: <which>` when the damage is one the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).",
   ...(edgeStakesKnownIssue ? [EDGE_STAKES_KNOWN_ISSUE] : []),
+  ...(defectLenses ? [`- ${RATING_LINE}`] : []),
   "- Each attack names the cheapest experiment that would settle it (a command to run, a file to read, an input to try).",
   "- No verdict line.",
 ];
@@ -541,8 +552,10 @@ const VENDOR_ADDENDA = {
 // fixOnly: a fix-only (scope-locked) gate cycle; only the gate verify skeleton changes, to the fix-only body and scope.
 // planAdherence: a gate run of a plan_adherence build; an EDGE stakes finding is recorded MINOR as a known issue.
 // cheatList: a gate run of a cheat_list build; the skeleton then has the shared list's heading and its {{CHEAT_LIST}} placeholder.
-// With all four false the output is the legacy skeleton, byte for byte.
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false, planAdherence = false, cheatList = false }) {
+// defectLenses: a run with defect_lenses; ralplan and gate skeletons get the rating line, their verify skeleton the question about
+// fixes, and ralplan skeletons the production size and failure table lenses.
+// With all five false the output is the legacy skeleton, byte for byte.
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false, servers = [], reachability = false, monotonicGate = false, fixOnly = false, planAdherence = false, cheatList = false, defectLenses = false }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
   if (!stageLenses[role]) return null;
@@ -554,6 +567,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     : planDiffCmd && stage === "ralplan" && role === "discover"
     ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))]
     : [];
+  const lenses = defectLenses === true && (stage === "ralplan" || stage === "gate");
   const knownCheats = stage === "gate" && cheatList === true ? ["", CHEAT_LIST_HEADING, "{{CHEAT_LIST}}"] : [];
   const cli = String(lane ?? "").split("-")[0];
   const inputs =
@@ -604,6 +618,8 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     ...ledger,
     "",
     ...body,
+    ...(lenses && role === "verify" ? ["", `${FIX_QUESTION} Such a fix is COSMETIC.`] : []),
+    ...(lenses && stage === "ralplan" ? ["", ...PLAN_LENSES] : []),
     ...(stage === "gate" && monotonicGate ? ["", ...TEST_AND_WORDING_FINDINGS] : []),
     ...knownCheats,
     ...scope,
@@ -612,7 +628,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
     "",
     ...toolsAndReach(role, servers),
     "",
-    ...(stage === "health" ? HEALTH_CONTRACT : role === "attack" ? contractAttack(reachability, monotonicGate === true, edgeStakesKnownIssue) : contractVoting(reachability, monotonicGate === true, edgeStakesKnownIssue)),
+    ...(stage === "health" ? HEALTH_CONTRACT : role === "attack" ? contractAttack(reachability, monotonicGate === true, edgeStakesKnownIssue, lenses) : contractVoting(reachability, monotonicGate === true, edgeStakesKnownIssue, lenses)),
     ...(VENDOR_ADDENDA[cli] ?? []),
     "",
   ].join("\n");
