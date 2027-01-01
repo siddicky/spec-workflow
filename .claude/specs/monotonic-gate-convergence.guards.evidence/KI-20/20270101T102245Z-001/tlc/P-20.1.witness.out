@@ -1,0 +1,91 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 41 and seed -7809494709621067403 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 50782] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.8TsjHN/run2/TlcWitnessCheck.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.8TsjHN/run2/Rules.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/tlc-check.8TsjHN/run2/Attest.tla
+Parsing file /private/var/folders/bb/2h8hjt3j6q5b66nqrn16flgh0000gn/T/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Attest
+Semantic processing of module Rules
+Semantic processing of module TlcWitnessCheck
+Starting... (2027-01-01 03:22:46)
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at 2027-01-01 03:22:46.
+Error: Invariant NotWitness is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ flagged = FALSE
+/\ taskStatus = "open"
+/\ reviewRule = FALSE
+/\ misses = 0
+/\ repeatMiss = FALSE
+/\ needsReattest = FALSE
+/\ laneStatus = "checking"
+/\ assigned = FALSE
+/\ iter = 0
+/\ lastUnanswered = FALSE
+
+State 2: <Iterate line 39, col 12 to line 46, col 86 of module Attest>
+/\ flagged = TRUE
+/\ taskStatus = "open"
+/\ reviewRule = FALSE
+/\ misses = 0
+/\ repeatMiss = FALSE
+/\ needsReattest = FALSE
+/\ laneStatus = "attesting"
+/\ assigned = FALSE
+/\ iter = 1
+/\ lastUnanswered = FALSE
+
+State 3: <AssignAttest line 53, col 17 to line 57, col 110 of module Attest>
+/\ flagged = TRUE
+/\ taskStatus = "open"
+/\ reviewRule = FALSE
+/\ misses = 0
+/\ repeatMiss = FALSE
+/\ needsReattest = FALSE
+/\ laneStatus = "attesting"
+/\ assigned = TRUE
+/\ iter = 1
+/\ lastUnanswered = FALSE
+
+State 4: <FirstMiss line 64, col 17 to line 72, col 110 of module Attest>
+/\ flagged = TRUE
+/\ taskStatus = "open"
+/\ reviewRule = FALSE
+/\ misses = 1
+/\ repeatMiss = FALSE
+/\ needsReattest = TRUE
+/\ laneStatus = "attesting"
+/\ assigned = FALSE
+/\ iter = 1
+/\ lastUnanswered = FALSE
+
+State 5: <AssignAttest line 53, col 17 to line 57, col 110 of module Attest>
+/\ flagged = TRUE
+/\ taskStatus = "open"
+/\ reviewRule = FALSE
+/\ misses = 1
+/\ repeatMiss = FALSE
+/\ needsReattest = FALSE
+/\ laneStatus = "attesting"
+/\ assigned = TRUE
+/\ iter = 1
+/\ lastUnanswered = FALSE
+
+State 6: <Record line 87, col 6 to line 95, col 70 of module Attest>
+/\ flagged = TRUE
+/\ taskStatus = "open"
+/\ reviewRule = FALSE
+/\ misses = 1
+/\ repeatMiss = TRUE
+/\ needsReattest = FALSE
+/\ laneStatus = "checking"
+/\ assigned = FALSE
+/\ iter = 1
+/\ lastUnanswered = TRUE
+
+104 states generated, 31 distinct states found, 7 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2027-01-01 03:22:46)

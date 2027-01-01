@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "entry": "KI-20",
+  "slug": "monotonic-gate-convergence",
+  "attempt": "20270101T102245Z-001",
+  "date": "2027-01-01",
+  "outcome": "pass",
+  "reason": "",
+  "fix_slug": "monotonic-gate-convergence-ki-20",
+  "bound_by": "commit",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow-blood-ideas-build/.spec-ralph/worktrees/L-19",
+      "build_head": "ae0a4799149e760b9483625cc0f6e0920926f6d1",
+      "head": "ae0a4799149e760b9483625cc0f6e0920926f6d1",
+      "specs_changes": [
+        ".claude/specs/monotonic-gate-convergence.guards.md",
+        ".claude/specs/monotonic-gate-convergence.known-issues.md",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/result.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/runner.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/runner.stderr",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/runner.stdout",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/tlc/P-14.1.broken.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/tlc/P-14.1.broken.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/tlc/P-14.1.normal.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/tlc/P-14.1.normal.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/tlc/P-14.1.witness.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-14/20270101T102242Z-001/tlc/P-14.1.witness.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/result.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/runner.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/runner.stderr",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/runner.stdout",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/tlc/P-2.1.broken.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/tlc/P-2.1.broken.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/tlc/P-2.1.normal.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/tlc/P-2.1.normal.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/tlc/P-2.1.witness.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T102122Z-001/tlc/P-2.1.witness.rc"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Attest.tla",
+      "sha256": "bcf4175ed196d5c7c69bb9fd7a4ad4316195e9bc7531a23cfa1da310ce6aa8c5"
+    },
+    {
+      "path": "Broken.cfg",
+      "sha256": "8b1a4274f563c8fb304ad7ef0f0521b97824db5b6c0f7533ffaea533fa19c4b7"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "0faedfe5fd67dde2f3ce10fe730400589fde0a40887af3e7b9c591539b66fc83"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "fe14760568f4c2806fa67bb6f34d60e98f0280d480d75a8f7ef27e5b4c0aa0cf"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "1d9deb327f7307880c2860f2e7d4bfdbafbfeb5058c0a94f855543d026ee2c33"
+    },
+    {
+      "path": "Review.md",
+      "sha256": "ea0d33028dfe6ac0c2845e02983c4fd9ae450b9071dad75cb4828620f6a2c53e"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "eefd55699486300893e439cdf4a6fd2ca20a08c61e2679c6f0ad6f625282ac49"
+    }
+  ],
+  "model_digest": "e0c7ded038986eac1f5cb652f8a3117784ba98292ec19302783074b140bf9ea7",
+  "configs": {
+    "Broken.cfg": "8b1a4274f563c8fb304ad7ef0f0521b97824db5b6c0f7533ffaea533fa19c4b7",
+    "Normal.cfg": "fe14760568f4c2806fa67bb6f34d60e98f0280d480d75a8f7ef27e5b4c0aa0cf"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "246b6eb56bf5b4a09c51cf5963a3a49cd97721ce",
+        "head": "ae0a4799149e760b9483625cc0f6e0920926f6d1"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_iteration attesting",
+        "synced_sha256": "f28b311b178c14084b0af9489a318054f6b0d9959c45cbb62060c0091e81b2f3",
+        "head_sha256": "f28b311b178c14084b0af9489a318054f6b0d9959c45cbb62060c0091e81b2f3",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9340,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "assign_lane_attest reattest",
+        "synced_sha256": "714ffec8aa6282cd586459a09654adeaeb1d55b1dbe684f669fc16c6fb70f81d",
+        "head_sha256": "714ffec8aa6282cd586459a09654adeaeb1d55b1dbe684f669fc16c6fb70f81d",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9615,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "assign_lane_attest flag_misses",
+        "synced_sha256": "e31de464d1b5a4aa7b3d284ad779cdb74a42de56ba4ea928417f6008589a78cb",
+        "head_sha256": "e31de464d1b5a4aa7b3d284ad779cdb74a42de56ba4ea928417f6008589a78cb",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9834,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest first miss",
+        "synced_sha256": "ebcc9b89bd43a7a1d0b88d34d922c5b45e5906b33dc126e52f4be74717ad81af",
+        "head_sha256": "ebcc9b89bd43a7a1d0b88d34d922c5b45e5906b33dc126e52f4be74717ad81af",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9937,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest FIXED demotions",
+        "synced_sha256": "9979378da0eee18b537821a41893f1f39cc2411790a3a9e1a729b858cfc2ae4a",
+        "head_sha256": "9979378da0eee18b537821a41893f1f39cc2411790a3a9e1a729b858cfc2ae4a",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9992,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest notesOnly",
+        "synced_sha256": "e72cc718c8a9d868c95886091646db12435412e1abc133f79097655814499179",
+        "head_sha256": "e72cc718c8a9d868c95886091646db12435412e1abc133f79097655814499179",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 10112,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest unconfirmedPartial",
+        "synced_sha256": "cc02cdf0c5ae9be533c5f849372dbb3fbd796f7f2b1066153fc81040bd0913c2",
+        "head_sha256": "cc02cdf0c5ae9be533c5f849372dbb3fbd796f7f2b1066153fc81040bd0913c2",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 10125,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest closure",
+        "synced_sha256": "c86d3c8b000500ea578ff2bcb851d01ac2fc2765e2731b68c5ab368916230b17",
+        "head_sha256": "c86d3c8b000500ea578ff2bcb851d01ac2fc2765e2731b68c5ab368916230b17",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 10174,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "model_and_code": {
+    "state": "agrees",
+    "text": "agreed with the code at a5d3114ef32d in 133 runs (replay 20270101T101532Z-001)"
+  },
+  "mutation": {
+    "state": "complete",
+    "text": "complete (58 caught, 6 equivalent, 2 harmless by review; 98 not readable by the checker)"
+  },
+  "checker": {
+    "mode": "local",
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "pinned": true,
+    "tla2tools": "1.7.4",
+    "runtime": "openjdk version \"27.0.1.1\" 2026-11-17"
+  },
+  "property": {
+    "sha256": "1d9deb327f7307880c2860f2e7d4bfdbafbfeb5058c0a94f855543d026ee2c33",
+    "sentence": "On a flagged run, a task never closes done on an attestation that left a test-integrity flag unanswered.",
+    "rules": [
+      {
+        "name": "NoCloseOnUnanswered",
+        "definition": "NoCloseOnUnanswered == taskStatus = \"done\" => ~lastUnanswered",
+        "definition_sha256": "bb6425654acc3bcd0f9ea51cd060e05f206054af590e9dae2ae3d9cc626a1042",
+        "full_definition_sha256": "eefd55699486300893e439cdf4a6fd2ca20a08c61e2679c6f0ad6f625282ac49",
+        "full_definition_covers": "file"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoCloseOnUnanswered: NoCloseOnUnanswered == taskStatus = \"done\" => ~lastUnanswered"
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "MaxIter = 2",
+    "DemoteUnanswered = \"always\""
+  ],
+  "bounds_without_comments": true,
+  "negative_controls": [
+    {
+      "rule": "NoCloseOnUnanswered",
+      "config": "Broken.cfg",
+      "constant": "DemoteUnanswered"
+    }
+  ],
+  "witness": "P-20.1: witness reached in the normal bounds: Iterate, AssignAttest, FirstMiss, AssignAttest, Record",
+  "trace": null,
+  "runner": {
+    "status": 0,
+    "signal": null
+  },
+  "evidence_runs": [
+    "normal",
+    "witness",
+    "broken"
+  ]
+}
