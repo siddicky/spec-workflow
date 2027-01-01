@@ -50,7 +50,7 @@ route ──▶ lanes run in parallel ──▶ attest ──▶ merge ──▶
 ```
 
 - **Route.** Plain rules pick the wave's tasks, with no model call: repair tasks first, then plan order. A task waits until every step it depends on has merged, two tasks that declare the same file never share a wave, and `max_lanes` caps the wave.
-- **Lanes.** Each task gets a git worktree on its own branch. The executor iterates: write, then the harness runs the task's checks. When all pass, an attester reviews the change. A rejection feeds the next iteration (see [When a reviewer rejects a task](#when-a-reviewer-rejects-a-task)). While the executor edits, it is told to run only the test files that `bin/reachable-tests.mjs` finds through the imports of the changed files. Every merge still runs all of the build's checks.
+- **Lanes.** Each task gets a git worktree on its own branch. The executor iterates: write, then the harness runs the task's checks. When all pass, an attester reviews the change. A rejection feeds the next iteration (see [When a reviewer rejects a task](#when-a-reviewer-rejects-a-task)). While the executor edits, it is told to run only the test files that `bin/reachable-tests.mjs` finds through the imports of the changed files. When that program reports `every test:`, the executor is told not to run them all, but the checks of its step and the test files it touched. Every merge still runs all of the build's checks.
 - **Merge.** Done branches merge into the integration branch, and the merged result runs the Verification commands and each AC's merge check.
 - **Gate.** Review lanes look at the merged diff. A small or test-only wave gets the verify lane alone; a large one, one with conflicts, or one touching a protected file gets every gate lane. Must-fix findings become tasks for the next wave.
 - **Finish.** The run is `complete` only when every task is done, nothing changed after the last merge, every deferred check has run, and the last gate is open. Otherwise it ends at its wave cap, or is aborted.
@@ -130,7 +130,7 @@ The bundled MCP server keeps all state on disk and decides what is allowed next.
 - `bin/lane-iter.mjs`: one execute-then-check iteration in a lane's worktree.
 - `bin/wave-merge.mjs`: merges a wave's branches and runs the checks on the merged head.
 
-Two read-only programs look at a repo and can be run by hand: `bin/effect-surface.mjs` (what a range of commits reaches, and its dependency changes; `/spec-pr-review` uses it too) and `bin/reachable-tests.mjs` (the tests that a change can reach).
+Two read-only programs look at a repo and can be run by hand: `bin/effect-surface.mjs` (what a range of commits reaches, and its dependency changes; `/spec-pr-review` uses it too) and `bin/reachable-tests.mjs` (the tests that a change can reach). `effect-surface.test.mjs` and `reachability.test.mjs` test them, and `build-effect-surface.test.mjs` tests a build whose plan has `Effects:` lines. `no-test-run-multi-runner.test.mjs` covers the hook that blocks whole-suite runs of other test runners in a large repo, and `edge-fakes-and-health.test.mjs` covers the rule on fakes at the edges and the report of added tests that really sleep or make live calls.
 
 Two more programs read the tracker's state: `bin/ready-time.mjs` (read-only ready-time summary of a tracker file) and `bin/dispatch.mjs` (the unattended dispatcher, with `bin/decider.mjs` holding its decider command and prompt).
 
