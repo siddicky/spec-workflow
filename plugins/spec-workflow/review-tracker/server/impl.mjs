@@ -42,6 +42,7 @@ import { HOLD_POLICIES, HOLD_TIMEOUT_MAX_SEC, HOLD_TIMEOUT_MIN_SEC, holdAsks, ho
 import * as REX from "./rex.mjs";
 import { keepRecord } from "./run-records.mjs";
 import { didNotConvergeSection, latestAnswers, notConverged, ownerQuestions, pullRequestSection, replaceSection, shipCloseFields } from "./ship-record.mjs";
+import { EFFECT_KINDS, formatEffectPromptSection, formatEffectReportSection, isManifestOrLockfile, parseEffectsLine, describeDependency, scanEffectSurface } from "./effect-surface.mjs";
 import { parseSpecContracts, parseSpecAssumptions, contractSha256, assumptionsSha256, obligationIds, pinLines as contractPinLines, readPinTwins, pinsSectionsOf, pinCitations, contractCoverage, classifyContractChanges, classifyAssumptionChanges } from "./contract.mjs";
 import { obligationStatuses, assumptionStatuses } from "./obligations.mjs";
 import { evidenceByClass, assumptionsExport, propertyTestedFacts } from "./evidence-report.mjs";
@@ -52,6 +53,7 @@ import * as MU from "./mutation.mjs";
 import * as LC from "./test-lifecycle.mjs";
 import { commitWithTest } from "./temporary-tests.mjs";
 import { familyOf } from "./model-family.mjs";
+import { sourceFilesAt, transitiveClosure } from "./reachability.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
@@ -461,9 +463,9 @@ const gateMode = (lanes) => lanes.some((g) => g.role === "attack") ? "combo" : "
 const GATE_LANE_RE = /^(claude|codex|muse|grok|agy)(-[a-z0-9]{1,24})?$/;
 const GATE_ROLES = ["verify", "discover", "attack"];
 const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–-]+\s*(.*))?$/i;
-// The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
+// The attester's answer to one test-integrity (J-n) or undeclared-effect (E-n) flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
-const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
+const FLAG_RE = /^[-*>`\s]*FLAG\s+((?:J|E)-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
 const PLAN_RE = /^PLAN:\s*(FOLLOWS|DEVIATES)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 // The rated DEVIATES line a hold_policy auto_policy run asks for, read only on such a run: exactly one token, then a dash or
 // colon (or the end of the line). Anything else (no token, two tokens, a token run into the text) is unrated.
@@ -482,7 +484,7 @@ export { HOLD_POLICIES, holdPolicyOf };
 //   holds the lane. Nothing else creates a hold: an unclear FOLLOWS attestation is not turned into one.
 // - rule 2 needs a clean output, counted over the whole text in any case so no spelling hides a second answer: the word
 //   plan once, on the one bare rated PLAN line, which comes before the one bare ATTEST line; DEVIATES and the rating once;
-//   FOLLOWS and "problem" nowhere; no fence; every FLAG mention a bare `FLAG J-n: OK` line, one per id. Anything else is
+//   FOLLOWS and "problem" nowhere; no fence; every FLAG mention a bare `FLAG J-n: OK` or `FLAG E-n: OK` line, one per id. Anything else is
 //   unclear: rule 3 on the last iteration, never rule 2.
 export function autoPlanReading(text, planHit) {
   const lines = String(text).split(/\r\n|\r|\n/).map((l) => l.trimEnd());
@@ -493,7 +495,7 @@ export function autoPlanReading(text, planHit) {
   }
   const planLines = lines.filter((l) => /^\W*plan\b|\bplan\b\W*(?:deviates|follows)\b|\bplan\W*:/i.test(l));
   const flagLines = lines.filter((l) => /\bflag\b/i.test(l));
-  const flagIds = flagLines.map((l) => l.match(/^FLAG (J-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
+  const flagIds = flagLines.map((l) => l.match(/^FLAG ((?:J|E)-\d+): OK(?:\s+[—–:-]+\s+[^`]*)?$/)?.[1] ?? null);
   const rated = planLines.length === 1 ? matchRated(planLines[0]) : null;
   const attestAt = lines.findIndex((l) => /^ATTEST T-\d+: (?:FIXED|PARTIAL|NOT-FIXED)(?:\s+[—–-]+\s+.*)?$/.test(l));
   const clean = Boolean(rated) && count(/\bplan\b/gi) === 1 && count(/\bdeviates\b/gi) === 1 &&
@@ -608,7 +610,8 @@ function parseSteps(lines) {
     if (full.length > STEP_CLIP && full[STEP_CLIP] !== "\n" && text.includes("\n")) text = text.slice(0, text.lastIndexOf("\n"));
     // the routing lines are read from the full body; one past the clip is appended so lanes, attesters and
     // declaredPaths still see the files the step declares
-    const lost = meta.lines.filter((l) => !text.includes(l.trim()));
+    const kept = new Set(text.split("\n").map((l) => l.trim()));
+    const lost = meta.lines.filter((l) => !kept.has(l.trim()));
     if (lost.length) text += "\n" + lost.map((l) => l.trim()).join("\n");
     return {
       n: s.n,
@@ -629,6 +632,10 @@ function parseSteps(lines) {
       files_line: filesLinePaths(meta.filesLines),
       // the text of "Files:" lines that have no backticked token and are not a "no files" marker
       files_unparsed: meta.filesUnparsed,
+      // null without an "Effects:" line: the step is only observed
+      declared_effects: meta.effects.declared,
+      effects_problems: meta.effects.problems,
+      effects_prose: meta.effectsProse,
     };
   });
 }
@@ -641,6 +648,10 @@ const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
+// "Effects: fs, net" or "Effects: none" — the only effects the step's production code may reach. Such a line is a declaration
+// when its first word is "none" or a name of EFFECT_KINDS, or every item between its commas is one word holding at least one
+// letter (an empty or punctuation-only item is no word); else it is step text.
+const EFFECTS_RE = /^effects\s*:/i;
 const bareLine = (l) => stripListMarker(l.replace(/[*_]+/g, "").trim()).trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
 // whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
@@ -663,6 +674,28 @@ function labelValue(line) {
   const closer = /[*_]/.test(line.slice(0, i)) ? v.replace(/^(?:\*{1,3}|_{1,3})(?=[ \t]|$)/, "") : v;
   return closer.replace(/^ +| +$/g, "");
 }
+/** `text` without the bold, italic or code markers around all of it; a marker inside it stays, so `f_s` is never read as `fs`. */
+function unwrapped(text) {
+  const wrapped = text.match(/^(\*{1,3}|_{1,3}|`+)(.+)\1$/);
+  return wrapped && !wrapped[2].includes(wrapped[1][0]) ? unwrapped(wrapped[2].trim()) : text;
+}
+/** The names an "Effects:" line declares, as written, without the markers around the label, the whole value or one whole name; null for prose. */
+function effectsValue(line) {
+  const text = stripListMarker(line).trim();
+  const colon = text.indexOf(":");
+  const label = text.slice(0, colon).trimEnd();
+  const closer = [...label.match(/^[*_]*/)[0]].reverse().join("");
+  let value = text.slice(colon + 1).trim();
+  if (!label.endsWith(closer)) {
+    if (value.startsWith(closer)) value = value.slice(closer.length);
+    else if (value.endsWith(closer)) value = value.slice(0, -closer.length);
+  }
+  const written = unwrapped(value.trim());
+  const names = written.split(/[\s,]+/).filter(Boolean).map(unwrapped);
+  const items = written.split(",").map((item) => item.trim());
+  const declares = names[0] === "none" || EFFECT_KINDS.includes(names[0]) || items.every((item) => /^\S*\p{L}\S*$/u.test(item));
+  return declares ? names.join(",") : null;
+}
 // The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
 // path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
 // problem, never cleaned up further: every comparison and the commit-tree lookup use the token byte for byte.
@@ -672,6 +705,7 @@ const CTRL_OR_SPACE_RE = /[\x00-\x1f\x7f-\x9f]|[^\S ]/;
 const badRepoPath = (p) => p === "" || CTRL_OR_SPACE_RE.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
 // the backticked paths of a step's "Files:" lines
 const filesLinePaths = (filesLines) => [...new Set(filesLines.flatMap((l) => buildsPaths(l)))];
+/** The routing lines of a step, whose `body` starts with the title of its heading. */
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
@@ -686,7 +720,9 @@ function stepMeta(body) {
   const buildsUnparsed = [];
   let sawNothing = false;
   let inBuilds = false;
-  for (const line of body) {
+  const effectsValues = [];
+  const effectsProse = [];
+  for (const [at, line] of body.entries()) {
     const bare = bareLine(line);
     const bm = bare.match(BUILDS_RE);
     if (bm) {
@@ -715,6 +751,16 @@ function stepMeta(body) {
       repo = line.replace(/^[^:]*:/, "").replace(/[`*]/g, "").trim().split(/[\s,;]+/)[0] ?? "";
       continue;
     }
+    if (at > 0 && EFFECTS_RE.test(bare)) {
+      const value = effectsValue(line);
+      if (value === null) effectsProse.push(line.trim());
+      else {
+        inFiles = false;
+        lines.push(line);
+        effectsValues.push(value);
+        continue;
+      }
+    }
     const dm = bare.match(DEPENDS_RE);
     if (dm) {
       sawDepends = true;
@@ -741,7 +787,8 @@ function stepMeta(body) {
     } else inFiles = false;
   }
   if (buildsOn !== null && !buildsOn.length && !sawNothing && !buildsUnparsed.length) buildsUnparsed.push("");
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed };
+  const effects = effectsValues.length ? parseEffectsLine(effectsValues.join(",")) : { declared: null, problems: [] };
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed, effects, effectsProse };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -1342,6 +1389,8 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
         warnings.push(`step ${step.n}: give the Failure invariant and a backticked Failure sweep command`);
       }
     }
+    problems.push(...step.effects_problems.map((problem) => `step ${step.n}: Effects: ${problem}`));
+    warnings.push(...step.effects_prose.map((line) => `step ${step.n}: "${line.slice(0, 60)}" is read as text, not a declaration; a declaration looks like "Effects: none" or "Effects: ${EFFECT_KINDS.slice(0, 2).join(", ")}"`));
   }
   // a multi-repo plan: the aliases it declares, and where each one is (ws.repos)
   const declared = planRepos(text);
@@ -1555,6 +1604,11 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     const oracleSteps = steps.map((s) => ({ n: s.n, files: s.files_line, depends: s.depends ?? [] }));
     problems.push(...validateReferenceOracles(referenceOracles, { steps: oracleSteps, acRows: oracleAcRows }));
   }
+  for (const s of steps) {
+    const impure = (s.declared_effects ?? []).filter((kind) => ["fs", "net", "clock", "process"].includes(kind));
+    const compared = referenceOracles.filter(({ ac }) => acs.some((a) => a.ac === ac && a.steps.includes(s.n))).map(({ ac }) => ac);
+    if (impure.length && compared.length) warnings.push(`step ${s.n}: declares the effects ${impure.join(", ")} and delivers ${uniqArr(compared).join(", ")}, which a reference oracle checks: code under an oracle should depend on its inputs alone`);
+  }
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
     const referenceFor = referenceOracles.find((o) => o.step === s.n)?.ac;
@@ -1574,6 +1628,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
+      declared_effects: s.declared_effects,
       ...(referenceFor ? { reference_for: referenceFor } : {}),
       ...(aliases ? { repo: s.repo ?? null } : {}),
       status: "pending",
@@ -1985,6 +2040,28 @@ function readEarlierAnswers({ text, verdictAt, asked }) {
     if (problem) return { ...flag, answer: "PROBLEM", words: problem[1] || null };
     return oks.length && oks.every(Boolean) ? { ...flag, answer: "OK", words: oks[0][1] } : { ...flag, answer: null, words: null };
   });
+}
+/** The text a reader sees of one line of Markdown: no tag, comment, link target or image. */
+const shownText = (source, references) => MD.parseInline(source, { references })[0].children
+  .filter(({ type }) => type === "text" || type === "code_inline").map(({ content }) => content).join("");
+/**
+ * The last answer to each `E-n` flag among the attester's own lines before the line `verdictAt` that decides the verdict; its
+ * reason is null unless a reader sees a letter or digit in it. A FLAG line ends a REPRO block, and attesterOwnRows leaves out
+ * such a boundary, so it reads the text with both labels masked; `fenced` are the lines of the REPRO blocks' code. Pure.
+ */
+function readEffectAnswers({ text, verdictAt, fenced }) {
+  const lines = text.split(/\r\n|\r|\n/);
+  const { visible, references } = markdownOf(lines);
+  const masked = lines.map((line) => (FLAG_RE.test(line.trim()) || REPRO_BOUNDARY_REPRO_RE.test(line) ? line.replace(/FLAG|REPRO/i, (label) => "x".repeat(label.length)) : line));
+  const said = new Map();
+  for (const { at } of attesterOwnRows(masked.join("\n"))) {
+    if (at >= verdictAt || fenced.has(at)) continue;
+    const [written, shown] = [lines[at], visible[at]].map((line) => line.trim().match(FLAG_RE));
+    if (!written || !shown) continue;
+    const hasReason = /[\p{L}\p{N}]/u.test(shownText(shown[3] ?? "", references));
+    said.set(written[1].toUpperCase(), { answer: written[2].toUpperCase(), reason: hasReason ? written[3].trim() : null });
+  }
+  return said;
 }
 const EARLIER_DIFF_LINES = 200;
 function earlierFlagEntry({ flag, diff, command }) {
@@ -4014,13 +4091,34 @@ export function registerImplTools(tools, H) {
       };
       return Object.hasOwn(s.repos ?? {}, alias) ? repoResolver(alias) : null;
     };
-    const dependencySetOf = (s, def, reviewTasks = null) => {
+    // A reader for one status call: the files of a repo that `paths` reach through imports at its integration head.
+    const importedFilesReader = (s) => {
+      const commits = new Map();
+      const readCommit = (id) => {
+        const repo = repoOf(s, id);
+        const ref = integrationHeadOrNull(s, id) ?? repo.base_sha;
+        return { repo: repo.path, ref, seedsOf: sourceFilesAt(repo.path, ref) };
+      };
+      return (id, paths) => {
+        try {
+          if (!commits.has(id)) commits.set(id, readCommit(id));
+          const { repo, ref, seedsOf } = commits.get(id);
+          return transitiveClosure({ repo, entryFiles: seedsOf(paths), ref }).files;
+        } catch {
+          return [];
+        }
+      };
+    };
+    const dependencySetOf = (s, def, reviewTasks, importedFiles) => {
       const ac = def.acceptance_criterion;
       const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac) || (isClosed(t) && reviewTasks?.counting.includes(t)));
       const entries = [];
+      const pathsByRepo = new Map();
       const add = (repo, p) => {
         const entry = repo ? `${repo}:${p}` : p;
-        if (!entries.includes(entry)) entries.push(entry);
+        if (entries.includes(entry)) return;
+        entries.push(entry);
+        pathsByRepo.set(repo, [...(pathsByRepo.get(repo) ?? []), p]);
       };
       const deps = def.dependencies ?? [];
       if (multi(s)) {
@@ -4047,6 +4145,7 @@ export function registerImplTools(tools, H) {
           for (const form of forms) add(mapped.repo, `${mapped.path}${form}`);
         }
       }
+      for (const [id, paths] of [...pathsByRepo]) for (const file of importedFiles(id, paths)) add(id, file);
       return entries;
     };
     const contractOracles = (s) => {
@@ -4083,8 +4182,9 @@ export function registerImplTools(tools, H) {
       const receipts = contractReceipts(s, receiptClaims);
       const holds = contractHolds(s);
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
+      const importedFiles = importedFilesReader(s);
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, def.verify === "review" ? reviewTasks[def.acceptance_criterion] : null) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, def.verify === "review" ? reviewTasks[def.acceptance_criterion] : null, importedFiles) })),
         merges,
         currentHead,
         reviewStates,
@@ -7212,6 +7312,7 @@ export function registerImplTools(tools, H) {
         const t = addTask(s, {
           title: n.title,
           plan_step: n.plan_step ? String(n.plan_step) : null,
+          declared_effects: effectsOfStep(s, n.plan_step),
           step_text: n.rationale,
           depends_on: [...new Set(n.depends_on ?? [])],
           ac_refs: n.ac_refs,
@@ -7334,6 +7435,26 @@ export function registerImplTools(tools, H) {
     frozen: Object.fromEntries(frozenReferencePaths(s)),
     corpus: (s.reference_oracles ?? []).map((o) => ({ ac: o.ac, dir: o.corpus })),
   });
+  // A scan that cannot run is a stated fact, never an error: only a step that declares `Effects:` stops on it.
+  const measureEffects = (s, { repo, base, head, declaredEffects = null, synthetic = false }) => {
+    const notMeasured = (reason) => ({ not_measured: reason });
+    if (H.git) return notMeasured("git is replaced in this process");
+    if (synthetic) return notMeasured(`${head} is no commit of the repository`);
+    if (!base || !head) return notMeasured(`no ${base ? "head" : "base"} commit to compare`);
+    try {
+      return scanEffectSurface({ repo: repoPath(s, repo), base, head, testGlobs: pathsFor(s, s.test_paths ?? [], repo), declaredEffects });
+    } catch (err) {
+      return notMeasured(String(err?.message ?? err).replace(/\s+/g, " ").trim());
+    }
+  };
+  const effectsOfStep = (s, step) => s.tasks.find((t) => t.source === "plan" && t.plan_step === String(step))?.declared_effects ?? null;
+  const effectTamper = (task, surface, approvedPaths) => {
+    if (!Array.isArray(task.declared_effects)) return [];
+    if (surface.not_measured) return [{ ac: null, cmd: "declared effects", exit: "effects-not-measured", reason: `the effects of this change could not be measured: ${surface.not_measured}` }];
+    return surface.undeclared_deps.filter(({ manifest }) => !approvedPaths.includes(manifest)).map((dep) => ({
+      ac: null, cmd: "declared effects (deps)", exit: "undeclared-deps", path: dep.manifest, reason: `${dep.manifest}: ${describeDependency(dep)}, and the step does not declare deps`,
+    }));
+  };
   const laneTestPaths = (s, lane) => pathsFor(s, s.test_paths ?? [], laneRepo(s, lane));
   const toolingLines = (s, lane) => {
     const out = [];
@@ -7388,6 +7509,13 @@ export function registerImplTools(tools, H) {
     out.push("## Plan step");
     out.push(task.step_text || task.title);
     out.push("");
+    if (Array.isArray(task.declared_effects)) {
+      const allowed = task.declared_effects;
+      out.push("## Declared effect boundary");
+      out.push(`Allowed effects: ${allowed.join(", ") || "none"}. The harness measures which effects (${EFFECT_KINDS.join(", ")}) the production code you change reaches, and the reviewer has to rule on every one outside this list.`);
+      if (!allowed.includes("deps")) out.push("A change to a package manifest's dependencies or to a lockfile fails the iteration unless the operator approved it for that file.");
+      out.push("");
+    }
     if (task.plan_guidance?.length) {
       out.push("## Return to the plan");
       // an answer the run's hold_policy gave (decision_ref "hold_policy ...") is the policy's, not the operator's words
@@ -7431,7 +7559,7 @@ export function registerImplTools(tools, H) {
         }
       out.push("The bound files are not yours to change. If this step cannot be done with them as approved (the rule would have to be weakened, the bounds or the broken configuration changed), say so in your final message and stop: do not edit them.");
     }
-    out.push("");
+    out.push("", `Inner loop: while you edit, run only the test files that \`node ${H.shq(path.join(SERVER_ROOT, "bin", "reachable-tests.mjs"))} --repo . --base ${H.shq(lane.start_from)}${laneTestPaths(s, lane).length ? ` --test-paths ${H.shq(JSON.stringify(laneTestPaths(s, lane)))}` : ""}\` prints, the ones your change reaches through imports. When it reports \`every test:\`, do not run them all: run the checks of this step and the test files you touched, and the wave merge runs the build's checks.`, "");
     if (LC.lifecycleOn(s)) out.push(...LC.testRules(laneProtected(s, lane)), "", ...COMMENTS_AND_SUPPRESSIONS);
     else {
       out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
@@ -7502,9 +7630,14 @@ export function registerImplTools(tools, H) {
         const baseValid = git(repo, ["cat-file", "-e", `${tamperBase}^{commit}`], { allowFail: true }) !== null;
         const SAFE_PATH_RE = /^[A-Za-z0-9._/@+-]+$/;
         for (const t of tamper) {
+          if (!t.path) {
+            out.push(`- ${t.reason}.`);
+            continue;
+          }
           // ls-tree checks the base tree entry directly (works for blobs, trees, symlinks, AND submodules/gitlinks
           // whose target commit may be absent from the superproject object database).
-          const added = /\bwas added$/.test(t.reason ?? "");
+          const isDependencyChange = t.exit === "undeclared-deps";
+          const added = isDependencyChange || /\bwas added$/.test(t.reason ?? "");
           const ls = baseValid ? git(repo, ["--literal-pathspecs", "ls-tree", tamperBase, "--", t.path], { allowFail: true }) : null;
           const isGitlink = Boolean(ls && /^160000\s+commit\s+/m.test(ls));
           const removeAdded = added && !ls;
@@ -7517,7 +7650,7 @@ export function registerImplTools(tools, H) {
             : isGitlink
               ? `Restore it: \`git ${lit}checkout ${qBase} -- ${qPath} && git ${lit}submodule update --force --checkout -- ${H.shq(t.path)}\``
               : `Restore it: \`git ${lit}checkout ${qBase} -- ${qPath}\``;
-          out.push(`- ${t.reason}. ${undo}. Check scripts and protected files are not yours to change.`);
+          out.push(`- ${t.reason}. ${undo}. ${isDependencyChange ? "A dependency change needs `deps` on the step's `Effects:` line, or the operator's approval of this file." : "Check scripts and protected files are not yours to change."}`);
         }
       }
       const flags = lane.facts?.iter === lastResult.iter ? lane.facts.integrity_flags : null;
@@ -8852,6 +8985,7 @@ export function registerImplTools(tools, H) {
         // the lane's cumulative change is judged against its effective wave/merge base, as the attester sees it
         "--diff-base", laneBase,
         ...(laneTestPaths(s, lane).length ? ["--test-paths", JSON.stringify(laneTestPaths(s, lane))] : []),
+        ...(Array.isArray(task.declared_effects) ? ["--declared-effects", task.declared_effects.join(",") || "none"] : []),
         // baseline: only a lane's first run from the wave base measures the checks pre-change
         ...(lane.iterations === 0 && !lane.conflict_branch && lane.start_from === laneBase && checks.length ? ["--baseline", "1"] : []),
       ];
@@ -8944,7 +9078,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration, and so does an iteration with no new commit (committed false and head_sha == base_sha) on a non-conflict lane that already has a diff (failing entry ac 'executor'), except one that corrected a twin file after an iteration that failed on twins alone, or that added a claim for a survivor after one that failed on mutation alone; the executor's exit code alone never fails it. In a build with twins: true, an iteration whose own checks passed gets a failing entry ac 'twin <pin>' for each owed twin that the check did not reject or that has no row to believe, and its container checks and container reproductions do not run. In a build with mutation: true, an iteration whose own checks and twins passed gets failing entries ac 'mutation' in the same way: one per small wrong change that no check noticed and no claim with a reason covers, one when too many changes timed out twice, one when the claims are refused, one when the checks did not pass again on the unchanged code, and one when the result has no mutation. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
+      "Record a finished iteration from <out_dir>/result.json. The tracker runs configured runtime checks automatically. For a manual claim, run_claim_check on the current lane target before recording. Failing checks and tamper stops (a check script or protected file changed) fail the iteration, and so does an iteration with no new commit (committed false and head_sha == base_sha) on a non-conflict lane that already has a diff (failing entry ac 'executor'), except one that corrected a twin file after an iteration that failed on twins alone, or that added a claim for a survivor after one that failed on mutation alone; the executor's exit code alone never fails it. In a build with twins: true, an iteration whose own checks passed gets a failing entry ac 'twin <pin>' for each owed twin that the check did not reject or that has no row to believe, and its container checks and container reproductions do not run. In a build with mutation: true, an iteration whose own checks and twins passed gets failing entries ac 'mutation' in the same way: one per small wrong change that no check noticed and no claim with a reason covers, one when too many changes timed out twice, one when the claims are refused, one when the checks did not pass again on the unchanged code, and one when the result has no mutation. A check script or protected file is exempt from the tamper stop only when the step text names it literally. When the step has an `Effects:` line without deps, each changed dependency or lockfile is a failing entry with exit 'undeclared-deps' unless approve_protected_edit allowed the file, and a diff whose effects cannot be measured is one with exit 'effects-not-measured'; without an `Effects:` line the effects are only recorded. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester. In a run whose reproductions are judged in the container (repro_container on) lane-iter never runs them on the host: the tracker runs them in the approved service first, and one that does not pass there holds back the lane's other container checks. A host reproduction run that could not start (exit 126/127, or its runtime refused, such as a PHPUnit that needs a newer PHP) is blocked, not failed: it is listed in repro_blocked and the lane and task return to routing with the reason (another iteration cannot make it run).",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -9014,6 +9148,9 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`lane ${preLane.id}: failed to compute authoritative git diff facts: ${err?.message ?? err}`);
         }
       }
+      const effectSurface = measureEffects(pre, {
+        repo: preLr, base: expectedDiffBase, head: r.head_sha, declaredEffects: preTask.declared_effects, synthetic: anc.synthetic,
+      });
       const jevPass = await integrityPass(pre, preLane, preTask, effResult, { jev: params.jev, skipReason: params.jev_skip_reason });
       const requiredCounterexamples = firstCaptures([
         ...taskCounterexamples(pre, preTask).all,
@@ -9094,10 +9231,15 @@ export function registerImplTools(tools, H) {
         check_inputs_modified: effResult.check_inputs_modified ?? [],
         test_files_changed: effResult.test_files_changed ?? { modified: [], deleted: [], added: [] },
         changed_files: (effResult.changed_files ?? []).length,
+        effect_surface: effectSurface,
       };
       const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
       const specRel = s.contract?.spec_path ? repoRelativeFile(s.contract.spec_path, repoPath(s, laneRepo(s, lane))) : null;
-      const tamper = tamperFailures(effResult, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path), specRel ? [specRel] : [], oracleTamperRules(s));
+      const approvedPaths = protectedEdits.map((edit) => edit.path);
+      const tamper = [
+        ...tamperFailures(effResult, task, laneProtected(s, lane), approvedPaths, specRel ? [specRel] : [], oracleTamperRules(s)),
+        ...effectTamper(task, effectSurface, approvedPaths),
+      ];
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -9159,6 +9301,7 @@ export function registerImplTools(tools, H) {
         executor_timed_out: r.executor_timed_out === true,
         all_passed: allPassed && !failing.length,
         head_sha: r.head_sha,
+        effect_surface: effectSurface,
         failing,
         ...(containerFailures.length ? { container_failures: containerFailures } : {}),
         ...(judgedTwins.length ? { twins: judgedTwins } : {}),
@@ -9375,10 +9518,15 @@ export function registerImplTools(tools, H) {
   // The flags an attester must answer, numbered J-1.. in a stable order (weakened first, then disabled), from the
   // lane's last recorded iteration (its integrity pass covers the lane's whole diff).
   // After them come the reproduction flags: an edit or deletion of a verified reproduction file that no attestation has answered.
-  const attestFlags = (lane, task) => {
+  // Last come the effects the step does not declare, numbered E-1.. by the scan.
+  const attestFlags = (lane, task, effectSurface) => {
     const fl = lane.facts?.integrity_flags;
     const rows = [...(fl?.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", ...x })), ...(fl?.test_disabled ?? []).map((x) => ({ kind: "test_disabled", ...x })), ...reproEditFlags(task)];
-    return rows.map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file, why: x.why, ...(x.repro ? { repro: x.repro, iter: x.iter, key: x.key, content_file: x.content_file } : {}) }));
+    const undeclared = Array.isArray(task.declared_effects) ? effectSurface.undeclared ?? [] : [];
+    return [
+      ...rows.map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file, why: x.why, ...(x.repro ? { repro: x.repro, iter: x.iter, key: x.key, content_file: x.content_file } : {}) })),
+      ...undeclared.map((x) => ({ id: x.id, kind: "undeclared_effect", effect: x.kind, file: x.file, line: x.line, why: x.why })),
+    ];
   };
 
   const originalChange = (s, flag) => {
@@ -9406,7 +9554,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_lane_attest = {
     description:
-      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <effective base>..<head> (wave base, or merge-base(wave base, head) when a returned task continued from an earlier wave's branch). Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). For each must-fail twin run on this head it shows the plan's wrong answer, the edits, the failing tests and the logs, and asks for a line `TWIN <pin>: OK|WRONG — reason`. For each small change that no check noticed and the executor claims as equivalent it shows both lines and the reason, and asks for a line `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE — reason`; a lane with such claims is refused when the attester's model is of the executor's model family or of an unknown one. Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag. When the lane changes a file on which another done or skipped task has an open test flag, and contains that flagged change, the prompt shows the flag by its full name with the original change and asks for a line `EARLIER <task>/<lane>/<flag>: OK|PROBLEM — reason`.",
+      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <effective base>..<head> (wave base, or merge-base(wave base, head) when a returned task continued from an earlier wave's branch). Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). The prompt shows the effect surface the harness measured on the lane's diff (changed production files, effects, dependency changes); when the step has an `Effects:` line, each effect outside it is one more flag E-n, answered like J-n but always with a reason. For each must-fail twin run on this head it shows the plan's wrong answer, the edits, the failing tests and the logs, and asks for a line `TWIN <pin>: OK|WRONG — reason`. For each small change that no check noticed and the executor claims as equivalent it shows both lines and the reason, and asks for a line `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE — reason`; a lane with such claims is refused when the attester's model is of the executor's model family or of an unknown one. Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag. When the lane changes a file on which another done or skipped task has an open test flag, and contains that flagged change, the prompt shows the flag by its full name with the original change and asks for a line `EARLIER <task>/<lane>/<flag>: OK|PROBLEM — reason`.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -9459,7 +9607,10 @@ export function registerImplTools(tools, H) {
       const staleIssue = divergentLaneIssue(s, lane);
       if (staleIssue) throw new ToolError(staleIssue.reason);
       const attestBase = effectiveDiffBase(repoPath(s, lr), wb, lane.last_head_sha);
-      const flags = attestFlags(lane, task);
+      const effectSurface = lane.facts?.effect_surface ?? measureEffects(s, { repo: lr, base: attestBase, head: lane.last_head_sha, declaredEffects: task.declared_effects });
+      const flags = attestFlags(lane, task, effectSurface);
+      const effectFlags = flags.filter((f) => f.kind === "undeclared_effect");
+      const testFlags = flags.filter((f) => f.kind !== "undeclared_effect");
       const earlier = earlierFlagsToAsk(s, lane, attestBase);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const planAdherence = s.plan_adherence === true;
@@ -9534,13 +9685,27 @@ export function registerImplTools(tools, H) {
         ...harnessFacts(task, lane, { monotonicGate: s.monotonic_gate === true }),
         ...TW.mustFailTwinsSection({ run: s, judged: judgedTwins, notRun: twinsNotRun, dir: twinsDir(s, lane), read: twinsRead, unanswered: twinReattest ?? [] }),
         ...MU.claimsSection({ claims, unanswered: claimReattest ?? [], unplainLine: prev?.unplain_line }),
-        ...(flags.length
+        formatEffectPromptSection(effectSurface, task.declared_effects),
+        ...(testFlags.length
           ? [
               "## Test-integrity flags (answer each one)",
               "Review these test edits against the plan.",
-              ...flags.map((f) => (f.repro ? reproFlagLine(f) : `- ${f.id}: ${f.kind === "test_disabled" ? "test likely skipped or disabled" : "assertion likely weakened or removed"} in \`${f.file}\` (${f.why})`)),
+              ...testFlags.map((f) => (f.repro ? reproFlagLine(f) : `- ${f.id}: ${f.kind === "test_disabled" ? "test likely skipped or disabled" : "assertion likely weakened or removed"} in \`${f.file}\` (${f.why})`)),
               "For every flag, write one line before the ATTEST line:",
               "`FLAG <id>: OK — <why the edit is legitimate (the step asks for it, the assertion is equivalent or stricter)>` or `FLAG <id>: PROBLEM — <what got weaker or switched off>`.",
+            ]
+          : []),
+        ...(effectFlags.length
+          ? [
+              "## Undeclared-effect flags (answer each one)",
+              "The harness found these effects outside the step's `Effects:` line. Read the changed lines of each file that reach the effect.",
+              ...effectFlags.map((f) => `- ${f.id}: ${f.effect} in \`${f.file}:${f.line}\` (${f.why})`),
+              "For every one, write one line before the ATTEST line, outside any code block, quote or REPRO block. The reason is required; an answer without it counts as unanswered:",
+              "`FLAG E-n: OK — <why the step needs this effect, or why the line does not reach it>` or `FLAG E-n: PROBLEM — <what the code reaches that the step does not allow>`.",
+            ]
+          : []),
+        ...(flags.length
+          ? [
               "A PROBLEM flag means the task is not FIXED.",
               ...(reattest ? [`Your previous attestation left ${reattest.join(", ")} unanswered: answer every flag this time.`] : []),
               "",
@@ -9694,7 +9859,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false. The `EARLIER <task>/<lane>/<flag>: OK|PROBLEM` lines are read only for the flags the prompt asked about and kept in the history row (earlier_flags, answer null when there is none); they change no verdict and are never asked for again. An OK counts only before the ATTEST line that decides the verdict and outside code, images, links and titles, and clears that flag once this lane has landed in a merge, unless its branch landed only through a conflict lane.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per flag the prompt listed; an undeclared-effect flag E-n counts as unanswered without a reason in visible words, and its line is read only before the ATTEST line and outside code blocks, quotes and REPRO blocks). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule; an undeclared-effect flag E-n left unanswered the second time does so on every run. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false. The `EARLIER <task>/<lane>/<flag>: OK|PROBLEM` lines are read only for the flags the prompt asked about and kept in the history row (earlier_flags, answer null when there is none); they change no verdict and are never asked for again. An OK counts only before the ATTEST line that decides the verdict and outside code, images, links and titles, and clears that flag once this lane has landed in a merge, unless its branch landed only through a conflict lane.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -9734,16 +9899,21 @@ export function registerImplTools(tools, H) {
         if (m && m[1].toUpperCase() === task.id) hit = m;
       }
       if (!hit) throw new ToolError(`no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
-      // one answer per test-integrity flag; the last line for an id wins
+      // one answer per flag; the last line for an id wins
       const said = new Map();
       for (const raw of scan.split("\n")) {
         const m = raw.trim().match(FLAG_RE);
         if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
       }
-      const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
+      const verdictAt = text.split(/\r\n|\r|\n/).findLastIndex((line, i) => !fenced.has(i) && line.trim() === hit.input);
+      const effectsSaid = readEffectAnswers({ text, verdictAt, fenced });
+      const answerTo = ({ id, kind }) => {
+        const given = (kind === "undeclared_effect" ? effectsSaid : said).get(id);
+        return given && (given.reason || kind !== "undeclared_effect") ? given : { answer: null, reason: null };
+      };
+      const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, ...answerTo(f) }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
       const ownLines = attesterOwnLines(text);
-      const verdictAt = text.split(/\r\n|\r|\n/).findLastIndex((line, i) => !fenced.has(i) && line.trim() === hit.input);
       const earlierFlags = readEarlierAnswers({ text, verdictAt, asked: lane.attest.earlier_flags ?? [] });
       const twinAnswers = TW.readTwinAnswers({ lines: ownLines, owed: TW.owedTwins(s, task), shown: lane.attest.twins });
       const unconfirmed = twinsUnconfirmed(s, lane, task, twinAnswers);
@@ -9832,6 +10002,12 @@ export function registerImplTools(tools, H) {
         stance = "PARTIAL";
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
+      const unansweredEffects = flags.filter((f) => !f.answer && f.kind === "undeclared_effect").map((f) => f.id);
+      if (stance === "FIXED" && unansweredEffects.length) {
+        stance = "PARTIAL";
+        contradiction = `recorded as PARTIAL: the verdict says FIXED but effect flag(s) ${unansweredEffects.join(", ")} were left without an answer and a reason on the second attestation of this head`;
+        evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
+      }
       if (hit[2].toUpperCase() === "FIXED" && (unconfirmed.length || unconfirmedClaims.length)) {
         const why = `recorded as PARTIAL: the verdict says FIXED but ${[...unconfirmed.map(TW.twinDoubt), ...unconfirmedClaims.map(MU.claimDoubt)].join("; ")}`;
         const attesterSays = evidence && !contradiction ? `attester: ${evidence}` : evidence;
@@ -9896,7 +10072,7 @@ export function registerImplTools(tools, H) {
         ts: lane.attest.recorded_at,
         snapshot: lane.attest.snapshot,
         ...attestExtra,
-        ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
+        ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, ...(f.kind === "undeclared_effect" ? { effect: f.effect, line: f.line } : {}), answer: f.answer, reason: f.reason })) } : {}),
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(earlierFlags.length ? { earlier_flags: earlierFlags } : {}),
         ...(twinAnswers.length ? { twin_answers: twinAnswers } : {}),
@@ -10551,6 +10727,7 @@ export function registerImplTools(tools, H) {
           title: `Resolve merge conflict from ${orig?.id ?? c.lane}: ${orig?.title ?? c.branch}`,
           plan_step: orig?.plan_step ?? null,
           step_text: `${conflictIntro}${orig?.step_text ?? ""}`,
+          declared_effects: orig?.declared_effects ?? null,
           ac_refs: orig?.ac_refs ?? [],
           local_checks: orig?.local_checks ?? [],
           attest_only: orig?.attest_only ?? true,
@@ -11085,6 +11262,28 @@ export function registerImplTools(tools, H) {
       })
       .join("\n");
 
+  // What the wave's merge changed in every repo, as one surface: in a workspace run each path carries its repo's alias.
+  const gateEffectSurface = (s, wave) => {
+    const surfaces = repoIds(s).map((id) => ({ id, surface: measureEffects(s, { repo: id, base: gateReviewBase(s, wave, id), head: mergedHead(s, wave, id) }) }));
+    if (!multi(s)) return surfaces[0].surface;
+    const unmeasured = surfaces.filter(({ surface }) => surface.not_measured);
+    if (unmeasured.length) return { not_measured: unmeasured.map(({ id, surface }) => `${id}: ${surface.not_measured}`).join("; ") };
+    const named = (key, name) => surfaces.flatMap(({ id, surface }) => surface[key].map((entry) => name(entry, (file) => `${id}: ${file}`)));
+    const ofFile = (entry, inRepo) => ({ ...entry, file: inRepo(entry.file) });
+    return {
+      base: Object.fromEntries(surfaces.map(({ id, surface }) => [id, surface.base])),
+      head: Object.fromEntries(surfaces.map(({ id, surface }) => [id, surface.head])),
+      files: named("files", (file, inRepo) => inRepo(file)),
+      unscanned_files: named("unscanned_files", (file, inRepo) => inRepo(file)),
+      effects: named("effects", ofFile),
+      new_deps: named("new_deps", (dep, inRepo) => ({ ...dep, manifest: inRepo(dep.manifest) })),
+      undeclared: [],
+      undeclared_deps: [],
+    };
+  };
+  // A wave has no `Effects:` line of its own, so the line that states one is left out.
+  const gateEffectSection = (surface) => formatEffectPromptSection(surface).replace(/^Declared effects: .*\n/m, "");
+
   const logsOf = (rows) => [...new Set((rows ?? []).map((row) => row.log).filter(Boolean))];
   const twinsOnHead = (lane) => lane.history.findLast((row) => row.head_sha === lane.last_head_sha)?.twins ?? [];
   const twinLogsOf = (twins) => twins.flatMap(({ log, control_log }) => [log, control_log]).filter(Boolean);
@@ -11114,7 +11313,7 @@ export function registerImplTools(tools, H) {
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). On a build that has it, cheat_list is the text for the {{CHEAT_LIST}} placeholder: the known ways a check passes falsely, each with the command that finds it on this head. (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested. Under review_policy adaptive-v1, a nonfinal wave that landed nothing still gets a full gate (why \"adaptive-v1: <reason>\") when its affected tasks have a merge conflict, an unresolved reproduction, a replan or a protected change; the integration boundary and final completion do not escalate an empty wave.",
+      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding), followed by the effect surface the harness measured on the wave's diff (also returned as effect_surface). On a build that has it, cheat_list is the text for the {{CHEAT_LIST}} placeholder: the known ways a check passes falsely, each with the command that finds it on this head. (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested. Under review_policy adaptive-v1, a nonfinal wave that landed nothing still gets a full gate (why \"adaptive-v1: <reason>\") when its affected tasks have a merge conflict, an unresolved reproduction, a replan or a protected change; the integration boundary and final completion do not escalate an empty wave.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -11130,6 +11329,7 @@ export function registerImplTools(tools, H) {
       const view = (gs, extra) => {
         const snapshot = gs.snapshots[String(gs.cycle)] ?? head;
         const carried = carriedFindings(s, gs, snapshot);
+        const effectSurface = gateEffectSurface(s, wave);
         // the vendored companion for each gate lane: the skill must use exactly these paths
         const satOut = new Set(wave.gate_scope?.sat_out ?? []);
         const roster = [...gateRoster(s)];
@@ -11158,7 +11358,8 @@ export function registerImplTools(tools, H) {
           gate_lanes: lanes,
           carried_findings: carried,
           pending_discoveries: pendingDiscoveries(s),
-          ac_list: gateAcList(s, wave), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
+          effect_surface: effectSurface,
+          ac_list: `${gateAcList(s, wave)}\n\n${gateEffectSection(effectSurface)}`, // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
           ...(s.cheat_list === true ? { cheat_list: gateCheatList(s, wave) } : {}),
           ...extra,
         };
@@ -11176,6 +11377,7 @@ export function registerImplTools(tools, H) {
         gate_scope: wave.gate_scope,
         gate_lanes: [],
         carried_findings: [],
+        effect_surface: gateEffectSurface(s, wave),
         no_review: true,
         note: `nothing to review: ${wave.gate_scope.why}. Run no gate lane; call record_wave_gate now: it records ${s.gate_run_id ? `the standing verdict of gate run ${s.gate_run_id} (its last cycle judged this head)` : "OPEN (no gate cycle has run and there is no finding)"}`,
         ...extra,
@@ -11616,6 +11818,7 @@ export function registerImplTools(tools, H) {
         const t = addTask(s, {
           title: `Gate findings ${ids.join(", ")}: ${b.title}`,
           plan_step: b.plan_step === undefined ? null : String(b.plan_step),
+          declared_effects: effectsOfStep(s, b.plan_step),
           step_text: [`Fix these ${ids.length} findings together; each one must be fixed.`, ...ids.map((id) => findingText(gs.findings.find((f) => f.id === id)))].join("\n\n---\n\n"),
           ac_refs: b.ac_refs ?? (s.reachability_rules === true ? uniq(ids.flatMap(findingAcs)) : []),
           ...(b.ac_refs !== undefined ? { ac_refs_explicit: true } : {}),
@@ -12905,7 +13108,7 @@ export function registerImplTools(tools, H) {
   };
 
   tools.approve_protected_edit = {
-    description: "Record an operator-approved protected file edit for one task and integration base.",
+    description: "Record an operator-approved protected file edit for one task and integration base. In a run with a step whose `Effects:` line lacks deps, a package manifest or lockfile can be approved too, also without protected paths.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "path", "base_sha"],
@@ -12924,7 +13127,9 @@ export function registerImplTools(tools, H) {
       const repo = taskRepo(s, task);
       if (!["pending", "returned"].includes(task.status)) throw new ToolError("protected edit approval requires a pending or returned task");
       if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) throw new ToolError("protected edit approval must name the current integration base");
-      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file)) && !frozenReferencePaths(s).has(file)) {
+      const stopsDependencyChanges = s.tasks.some(({ declared_effects: declared }) => Array.isArray(declared) && !declared.includes("deps"));
+      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file)) && !frozenReferencePaths(s).has(file) &&
+          !(stopsDependencyChanges && isManifestOrLockfile(file))) {
         throw new ToolError("path is outside the run's protected paths");
       }
       const edit = { path: file, base_sha: params.base_sha, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
@@ -13454,6 +13659,8 @@ export function registerImplTools(tools, H) {
     if (red) throw new ToolError(`lane ${lane.id}: the recorded iteration's check \`${red.cmd}\`${red.ac ? ` (${red.ac})` : ""} failed: ${hostFailure(red)}`);
     const tamper = (row.failing ?? []).find((f) => f.path);
     if (tamper) throw new ToolError(`lane ${lane.id}: the recorded iteration changed ${tamper.path} (${tamper.reason ?? "tamper stop"})`);
+    const unmeasured = (row.failing ?? []).find((f) => f.exit === "effects-not-measured");
+    if (unmeasured) throw new ToolError(`lane ${lane.id}: ${unmeasured.reason}; run the lane again`);
     const staleDivergent = divergentLaneIssue(s, lane);
     if (staleDivergent) throw new ToolError(staleDivergent.reason);
     const reproIds = new Set((task.repros ?? []).map((r) => r.id));
@@ -13561,7 +13768,7 @@ export function registerImplTools(tools, H) {
 
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead (with test_lifecycle on, a confirmed reproduction is such a one until the latest attempt of its landing merge has passed it). Also refuses landed_by / superseded_by when two proposed or verified reproductions that by_task would hold after the call have the same file and different contents: the refusal names both, and disposition_repro retires one of them. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence; or, with test_lifecycle on, a confirmed reproduction of the task has no pass on that head in the row, whoever judges it and whatever other checks passed. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges (with test_lifecycle on, only of the merge that lands it); every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. A test flag of the task that is open stays open and holds its contract clauses: open_flags lists each {name, kind, file, answer, words}, and accept_test_flags settles the ones the operator names. Returns {task_id, status, resolution, lane_id, kept_repros, filed, open_flags?, note}.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}; after on_base or waived it also keeps its reviewer's tests (handed.repros_not_handed lists their ids) and its filed notes. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Also refuses superseded_by a task whose lane is attesting when the hand-over brings a must-fail twin that was not run on that lane's head. Also refuses landed_by / superseded_by when a task it closes holds a confirmed or not yet judged reproduction that no merge runs and by_task is done, has a held lane or, unless the build judges reproductions in the container and has monotonic_gate, has a lane that is running, interrupted or attesting: the refusal names each test and what to do instead (with test_lifecycle on, a confirmed reproduction is such a one until the latest attempt of its landing merge has passed it). Also refuses landed_by / superseded_by when two proposed or verified reproductions that by_task would hold after the call have the same file and different contents: the refusal names both, and disposition_repro retires one of them. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop, effects that could not be measured though the step declares its effects, or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence; or, with test_lifecycle on, a confirmed reproduction of the task has no pass on that head in the row, whoever judges it and whatever other checks passed. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges (with test_lifecycle on, only of the merge that lands it); every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. A test flag of the task that is open stays open and holds its contract clauses: open_flags lists each {name, kind, file, answer, words}, and accept_test_flags settles the ones the operator names. Returns {task_id, status, resolution, lane_id, kept_repros, filed, open_flags?, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -13676,6 +13883,29 @@ export function registerImplTools(tools, H) {
   const preflightPolicyLine = (policy) =>
     `Preflight verification: ${policy.policy === "bypassed" ? `bypassed: ${String(policy.reason).replace(/\s*\n\s*/g, " ")}` : "qualified"}`;
 
+  const finalHead = (s, id) => (multi(s) ? s.final_heads?.[id] ?? s.integration_heads?.[id] : s.final_head ?? s.integration_head) ?? repoOf(s, id).base_sha;
+  // The history keeps every recorded answer; lane.attest holds only the latest review and counts here while it has no record.
+  const effectVerdictsOf = (lane) => {
+    const recorded = (lane.history ?? []).filter((row) => row.attest);
+    const unrecorded = lane.attest && !lane.attest.recorded_at ? [lane.attest] : [];
+    const verdicts = new Map();
+    for (const { snapshot, flags = [] } of [...recorded, ...unrecorded]) {
+      for (const { id, effect, file, line, answer = null, reason = null } of flags.filter((flag) => flag.kind === "undeclared_effect")) {
+        const verdict = { id, kind: effect, file, line, answer, reason };
+        const key = JSON.stringify(verdict);
+        const heads = verdicts.get(key)?.heads ?? [];
+        verdicts.set(key, { ...verdict, heads: uniqArr([...heads, snapshot]) });
+      }
+    }
+    const found = [...verdicts.values()];
+    const namesHeads = found.some(({ heads }) => heads.some((head) => head !== lane.attest?.snapshot));
+    return found.map(({ heads, ...verdict }) => ({ ...verdict, lane: namesHeads ? `${lane.id}@${heads.map((head) => head.slice(0, 10)).join(",")}` : lane.id }));
+  };
+  const effectVerdicts = (s, id) => s.lanes.filter((lane) => laneRepo(s, lane) === id).flatMap(effectVerdictsOf);
+  const effectReport = (s) => formatEffectReportSection(repoIds(s).map((id) => ({
+    repo: id, surface: measureEffects(s, { repo: id, base: repoOf(s, id).base_sha, head: finalHead(s, id) }), verdicts: effectVerdicts(s, id),
+  })));
+
   function writeReport(s, shipped) {
     const md = [];
     md.push(`# spec-ralph report: ${s.slug}`, "");
@@ -13692,10 +13922,11 @@ export function registerImplTools(tools, H) {
       md.push(`- workspace: ${s.workspace}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "", "| repo | path | integration branch | head | base |", "|---|---|---|---|---|");
       for (const id of repoIds(s)) {
         const r = repoOf(s, id);
-        md.push(`| ${id} | ${r.path} | \`${r.integration_branch}\` | ${s.final_heads?.[id] ?? s.integration_heads?.[id] ?? r.base_sha} | ${r.base_sha} |`);
+        md.push(`| ${id} | ${r.path} | \`${r.integration_branch}\` | ${finalHead(s, id)} | ${r.base_sha} |`);
       }
       md.push("");
-    } else md.push(`- repo: ${s.repo}`, `- integration branch: \`${s.integration_branch}\` @ ${s.final_head ?? s.integration_head ?? s.base_sha}`, `- base: ${s.base_sha}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "");
+    } else md.push(`- repo: ${s.repo}`, `- integration branch: \`${s.integration_branch}\` @ ${finalHead(s, SOLO)}`, `- base: ${s.base_sha}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "");
+    md.push(effectReport(s));
     if (shipped) {
       md.push(...pullRequestSection(s, shipped.questions), "");
       const open = didNotConvergeSection(s, shipped.items);

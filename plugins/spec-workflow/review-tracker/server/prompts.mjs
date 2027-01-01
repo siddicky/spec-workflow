@@ -169,10 +169,14 @@ export const SUPPRESSION_DEFECT =
 
 // Test discipline for executors: a build used to end with more test code than code, because every test a lane wrote stayed.
 export const CHECK_BUDGET_MIN = 5;
+/** Shared by the test rules of a build with and without the test lifecycle. */
+export const EDGE_FAKES_RULE =
+  "- Keep the filesystem, the network and wall-clock time (`fs`, `net`, `clock`) at the edges of a module, as injected parameters or interfaces. A unit test passes a deterministic in-memory fake for them: it does not sleep and calls no live endpoint. Never mock or stub the unit under test itself.";
 export const TEST_DISCIPLINE = [
   "## Test discipline",
   "- Commit only the tests the plan asks for (this step's pins, acceptance checks and must-fail twins), and beside them the fewest that show your change works. Before you add a test, extend or replace one that covers the same behaviour.",
   "- Write no test about another test, a test helper or a fault sweep, no near-copy of a pinned test, and none that pins wording, unless the plan names it.",
+  EDGE_FAKES_RULE,
   "- A test you write to explore, to debug or to prove one step is temporary. Keep it in a temp folder outside the repository and delete it before your turn ends. The harness commits every file you leave in the worktree, so also delete a temporary test that the runner could only load from there.",
   "- When this prompt says that the task has no automated check, add a test only if your change alters what the product does for a user or a caller. A refactoring, a rename, removed dead code, tooling, config, docs or text needs none: write `No test: <reason>` in your final message instead, which is the reason that the prompt asks for.",
   "- Run no test-the-tests pass and no mutation sweep of your own: the harness makes the small wrong changes. Trying one change or one wrong answer that this prompt lists, on the test it is about, is fine.",
@@ -201,6 +205,8 @@ const TEST_INTEGRITY = [
   "- a new test that only restates the change (a constant, a string, that a function was called) instead of checking behaviour;",
   "- a check script or fixture edited so that a check passes;",
   "- in any changed file, a checker suppression added so that a required check passes without enforcing its requirement: name the directive, the check and the behaviour it now accepts. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a finding.",
+  "- a mock or stub of the unit under test itself, so that the test judges the mock.",
+  "An in-memory fake passed in for an injected edge capability (`Clock`, `Fs`, `HttpClient`) is valid and encouraged, and is not a finding, when an edge or integration check covers the real wiring.",
 ];
 
 export const CHEAT_LIST_HEADING = "## Known ways a check passes falsely";

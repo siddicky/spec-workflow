@@ -17,6 +17,18 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.54.0 - a build measures what its code reaches (review-tracker 1.53.0)
+
+- **Effect surface.** After every try, the build scans the changed production lines for file, network, clock, environment, process and database operations, and lists which dependencies changed. It knows modules and calls by name, so it misses an effect behind a helper that the change only calls. The reviewers and the wave gate see the list, and the report has it under `## Effect surface`. It reads JavaScript, TypeScript, Python, Go, PHP and Rust, and names the changed files it cannot read.
+- **`Effects:` on a plan step.** Optional: `none`, or some of `fs, net, clock, env, process, db, deps`. A dependency or lockfile change that the step does not declare fails the try, unless you approve that file. Any other undeclared effect is a question that the reviewer has to answer with a reason. A step without the line is only measured. See [plan format](../../docs/plan-format.md#effects-optional).
+- **Pull request reviews.** `/spec-pr-review` adds the effects and dependency changes of the pull request to its review.
+- **The tests a change can reach.** `reachable-tests.mjs` follows the static imports of a repo and suggests the test files that a change can reach. When it detects a change that it cannot trace, it lists all the tests it finds and says why. It can miss tests that use computed imports, import through path aliases or rely on pytest fixtures. Lanes use it while they edit. Every merge still runs all of the build's checks.
+- **Evidence goes stale with an imported file.** A passing check stops counting when a later merge changes a file that its step's files import, also through other files.
+- **Whole-suite runs of five more runners are blocked in Claude lanes.** In a repo with more than 15 test files, `vitest`, `jest`, `pytest`, `phpunit` and `pest` need named test files or a test-name selector. `SPEC_RALPH_ALLOW_FULL_SUITE=1` allows a full run.
+- **Fakes at the edges.** Planners, executors and reviewers are told to pass files, network and time into a module, so that unit tests use in-memory fakes. The health audit lists new tests that really sleep 50 ms or more or call a live host.
+- **Open builds** get the measurement, the prompts and the import rule too. Their steps have no declared effects, so no effect check stops them. The import rule can make a passing check of a build with contracts out of date, and the build then waits for a new one before it can close as complete.
+- **Start a new session after the update.** The skills need review-tracker 1.53.0.
+
 ## 0.53.0 - a build says when it did not converge, and a pull request then needs your decision (review-tracker 1.52.0)
 
 - **Did not converge.** The report and the close result of a build that stopped at the wave cap or was aborted list what is still open. No pull request without your decision, which `record_ship_decision` stores with your words.

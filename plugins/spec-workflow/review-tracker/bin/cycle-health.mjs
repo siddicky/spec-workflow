@@ -82,6 +82,157 @@ function linesOf(changes, isTest) {
   return { code: total((file) => !isTest(file) && !NOT_WRITTEN_HERE.test(file)), tests: total(isTest) };
 }
 
+const MIN_SLEEP_MS = 50;
+const NUMBER = String.raw`(?<value>\d[\d_]*(?:\.\d*)?|\.\d+)`;
+const MS_PER = {
+  setTimeout: 1, "time.sleep": 1000, "asyncio.sleep": 1000, sleep: 1000, usleep: 0.001,
+  from_millis: 1, from_secs: 1000, from_micros: 0.001, Millisecond: 1, Second: 1000, Microsecond: 0.001,
+};
+const SECONDS_SLEEP = new RegExp(String.raw`(?<![\w$.>:-])(?<call>u?sleep)(?:\s*\(\s*|[ \t]+)${NUMBER}(?!\s*[*/]|[\d_.])`, "dg");
+
+const SCRIPT = {
+  tokens: /(?<comment>\/\/.*|\/\*[^]*?(?:\*\/|$))|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`[^`\\]*(?:\\[^][^`\\]*)*`|(?=\/)(?<=(?:^|[(,=:[!&|?{};\n]|\breturn)\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g,
+  sleep: /(?<![\w$.])(?:(?:globalThis|window|global|self)\.)?(?<call>setTimeout)\s*\(/dg,
+  delayArgument: 1,
+  http: /(?<![\w$.])(?:(?:globalThis|window|global|self)\.)?(?<call>fetch|axios\.\w+|https?\.get)\s*(?:<[^()]*>)?\s*\(/g,
+};
+const PYTHON = {
+  tokens: /(?<comment>#.*)|"""(?:\\[^]|[^\\])*?"""|'''(?:\\[^]|[^\\])*?'''|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'/g,
+  sleep: new RegExp(String.raw`(?<![\w.])(?<call>(?:time|asyncio)\.sleep)\s*\(\s*${NUMBER}\s*[,)]`, "dg"),
+  http: /(?<![\w.])(?<call>requests\.(?:get|post|put|patch|delete|head|options|request)|httpx\.\w+|urllib\.request\.\w+)\s*\(/g,
+};
+const PHP = { tokens: /(?<comment>\/\/.*|#(?!\[).*|\/\*[^]*?(?:\*\/|$))|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'/g, sleep: SECONDS_SLEEP };
+const RUBY = { tokens: /(?<comment>#.*)|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'/g, sleep: SECONDS_SLEEP };
+const SHELL = { tokens: /(?<comment>(?<![^\s;])#.*)|"(?:\\[^]|[^"\\\n])*"|'[^'\n]*'/g, sleep: SECONDS_SLEEP };
+const RUST = {
+  tokens: /(?<comment>\/\/.*|\/\*[^]*?(?:\*\/|$))|\br(?<hashes>#*)"[^]*?"\k<hashes>|"(?:\\[^]|[^"\\])*"|'(?:\\[^'\n]+|[^'\\\n])'/g,
+  sleep: new RegExp(String.raw`\b(?<call>thread::sleep)\s*\(\s*(?:\w+::)*Duration::(?<unit>from_(?:millis|secs|micros))\(\s*${NUMBER}\s*\)`, "dg"),
+};
+const GO = {
+  tokens: /(?<comment>\/\/.*|\/\*[^]*?(?:\*\/|$))|"(?:\\[^]|[^"\\\n])*"|`[^`]*`|'(?:\\[^'\n]+|[^'\\\n])'/g,
+  sleep: new RegExp(String.raw`(?<![\w.])(?<call>time\.Sleep)\s*\(\s*(?:${NUMBER}\s*\*\s*)?time\.(?<unit>Millisecond|Second|Microsecond)\s*\)`, "dg"),
+  http: /(?<![\w.])(?<call>http\.Get)\s*\(/g,
+};
+const SYNTAX_OF = {
+  ".js": SCRIPT, ".mjs": SCRIPT, ".cjs": SCRIPT, ".jsx": SCRIPT, ".ts": SCRIPT, ".mts": SCRIPT, ".cts": SCRIPT, ".tsx": SCRIPT,
+  ".py": PYTHON, ".php": PHP, ".rb": RUBY, ".sh": SHELL, ".bash": SHELL, ".zsh": SHELL, ".bats": SHELL, ".rs": RUST, ".go": GO,
+};
+
+const HAS_URL_SECOND = /^(?:requests\.request|httpx\.(?:request|stream))$/;
+const URL_LITERAL = /["'`]https?:\/\/([^\s"'`/?#\\]*)/;
+const HOST_NAME = /^(?:[\w-]+(?:\.[\w-]+)*|\[[\da-f:.]+\])$/i;
+const HOST_WITHOUT_NETWORK = /^(?:localhost|127\.0\.0\.1|\[::1\]|(?:.+\.)?(?:invalid|example))$/i;
+const GLOBAL_OBJECT = "(?:globalThis|window|global|self)";
+const NAME_LITERAL = /^(["'])[\w@.:/-]+\1$/;
+
+const blank = (text) => text.replace(/[^\r\n]/g, " ");
+const lineAt = (text, offset) => text.slice(0, offset).split("\n").length;
+
+function argumentRangesAfterParen(code, from) {
+  const found = [];
+  let [depth, start, at] = [0, from, from];
+  for (; at < code.length && depth >= 0; at++) {
+    if ("([{".includes(code[at])) depth++;
+    else if (")]}".includes(code[at])) depth--;
+    if (depth < 0 || (depth === 0 && code[at] === ",")) { found.push([start, at]); start = at + 1; }
+  }
+  return found;
+}
+
+function sleepsIn(code, { sleep, delayArgument }) {
+  return [...code.matchAll(sleep)].flatMap((found) => {
+    const { call, unit = call } = found.groups;
+    let { value = "1" } = found.groups;
+    let valueAt = found.indices.groups.value?.[0] ?? found.index;
+    if (delayArgument !== undefined) {
+      const [start, end] = argumentRangesAfterParen(code, found.index + found[0].length)[delayArgument] ?? [0, 0];
+      const literal = new RegExp(`^\\s*${NUMBER}\\s*$`, "d").exec(code.slice(start, end));
+      if (!literal) return [];
+      value = literal.groups.value;
+      valueAt = start + literal.indices.groups.value[0];
+    }
+    const ms = Number(value.replaceAll("_", "")) * MS_PER[unit];
+    return ms >= MIN_SLEEP_MS ? [{ kind: "sleep", at: found.index, valueAt, detail: `${call} ${Number(ms.toFixed(3))} ms` }] : [];
+  });
+}
+
+const TYPE_CAST = String.raw`(?:\s+as\s+[\w.]+)?`;
+const GIVES_REPLY = String.raw`\.(?:mock\.)?mock(?:Response|Resolved|Rejected|Return|Implementation)\w*\s*\(`;
+const HTTP_MOCK = new RegExp([
+  String.raw`(?<![\w$.])nock\s*\([^]*?\.reply\w*\s*\(`,
+  String.raw`["']msw/\w+["'][^]*?\bsetup(?:Server|Worker)\s*\(\s*[^\s)][^]*?\.(?:listen|start)\s*\(`,
+  String.raw`\.use\s*\(\s*(?:http|rest)\.\w+\s*\(`,
+  String.raw`\bhttpretty\.(?:activate\b|(?:enable|register_uri)\s*\()`,
+  String.raw`\.use_cassette\s*\(|@pytest\.mark\.vcr\b`,
+  String.raw`\bhttpmock\.Activate\s*\(|\bgock\.New\s*\(`,
+].join("|"));
+const TRANSPORT_MOCK = {
+  fetch: new RegExp([
+    String.raw`\b(?:const|let|var)\s+fetch\s*=(?!.*\b(?:require|import)\b)|\bfunction\s+fetch\b`,
+    String.raw`\bstubGlobal\s*\(\s*["']fetch["']\s*,`,
+    String.raw`\bfetchMock\.(?:mock(?:Global|Response\w*)?|enableMocks|any|once|get|post|put|patch|delete|head)\s*\(`,
+    String.raw`(?<![\w$.])fetch${TYPE_CAST}\)?${GIVES_REPLY}`,
+    String.raw`^(?=[^]*\bsetGlobalDispatcher\s*\()[^]*\bnew\s+MockAgent\s*\([^]*?\.intercept\s*\(`,
+  ].join("|")),
+  axios: /\bnew\s+\w*MockAdapter\s*\(\s*axios\b/,
+  http: /\bhttp\.Default(?:Transport|Client(?:\.Transport)?)\s*=(?!=)/,
+  requests: /\bresponses\.activate\b|\bRequestsMock\s*\(|\brequests_mock\.\w+\s*\(/,
+  httpx: /\bhttpx_mock\.add_\w+\s*\(|(?:@|\bwith\s+)respx\.mock\b|\brespx(?:_mock)?\.\w+\s*\(|\bMockTransport\s*\(/,
+};
+
+function replacementOf(call) {
+  const [transport, member] = [call.split(".")[0], call.split(".").at(-1)];
+  const owner = call === transport ? GLOBAL_OBJECT : call.slice(0, -member.length - 1).replaceAll(".", "\\.");
+  const target = String.raw`\(\s*${owner}${TYPE_CAST}\s*,\s*["']${member}["']\s*`;
+  return new RegExp([
+    String.raw`(?<![\w$.])${owner}\.${member}(?:\s*=(?!=|.*\b(?:require|import)\b)|${TYPE_CAST}\)?${GIVES_REPLY})`,
+    String.raw`\b(?:jest|vi|mock)\.(?:mock|doMock|module)\s*\(\s*["'](?:node:|[\w-]+-)?${transport}["']`,
+    String.raw`\bmock\.method\s*${target},`,
+    String.raw`\bstub\s*(?:${target}\)|\(\s*${owner}\s*\))`,
+    String.raw`\b(?:spyOn|method)\s*${target}\)\s*(?:${GIVES_REPLY}|\.and\.(?!callThrough))`,
+    String.raw`(?<![\w$])(?<spy>[\w$]+)\s*=\s*[\w.]+\.(?:spyOn|method)\s*${target}\)[^]*?(?<![\w$.])\k<spy>${GIVES_REPLY}`,
+    String.raw`\b(?:patch(?:\.object)?|setattr)\s*\(\s*["']?(?:[\w.]+\.)?${owner}(?:\.${member}\b|\.\w+\.\w|(?:\.\w+\s*,\s*["']\w|\s*,\s*["']${member}["']))`,
+  ].join("|"));
+}
+
+const isMocked = (setup, call) => [HTTP_MOCK, TRANSPORT_MOCK[call.split(".")[0]], replacementOf(call)].some((registers) => registers?.test(setup));
+
+function liveCallsIn({ source, code, setup }, { http }) {
+  return (http ? [...code.matchAll(http)] : []).flatMap((found) => {
+    const { call } = found.groups;
+    const [start, end] = argumentRangesAfterParen(code, found.index + found[0].length)[HAS_URL_SECOND.test(call) ? 1 : 0] ?? [0, 0];
+    const url = URL_LITERAL.exec(source.slice(start, end));
+    const host = url?.[1].replace(/^.*@/, "").replace(/:[^\]]*$/, "") ?? "";
+    if (!HOST_NAME.test(host) || HOST_WITHOUT_NETWORK.test(host) || isMocked(setup, call)) return [];
+    return [{ kind: "network", at: found.index, valueAt: start + url.index, detail: `${call} to ${host}` }];
+  });
+}
+
+function addedLinesOf(repo, from, to, file) {
+  const diff = git(repo.dir, ["diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=0", "--inter-hunk-context=0", from, to, "--", `:(literal)${file}`]);
+  return new Set([...diff.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)]
+    .flatMap(([, start, count = "1"]) => Array.from({ length: Number(count) }, (_, i) => Number(start) + i)));
+}
+
+/** The real waits of 50 ms or more and the live HTTP calls on lines that the tests gained from `from` to `to`: [{repo, file, line, kind, detail}]. */
+export function slowTestHazardsOf(repo, from, to, isTest) {
+  return changesOf(repo, from, to).filter(({ file, status, added }) => status !== "D" && added && isTest(file) && SYNTAX_OF[path.extname(file)]).flatMap(({ file }) => {
+    const syntax = SYNTAX_OF[path.extname(file)];
+    const text = orNull(() => git(repo.dir, ["show", `${to}:${file}`])) ?? "";
+    const textWith = (isKept) => text.replace(syntax.tokens, (...match) => {
+      const [token, { comment }] = [match[0], match.at(-1)];
+      if (comment !== undefined) return blank(token);
+      return isKept(token) ? token : token[0] + blank(token.slice(1, -1)) + token.at(-1);
+    });
+    const views = { source: textWith(() => true), code: textWith(() => false), setup: textWith((token) => NAME_LITERAL.test(token)) };
+    const addedLines = addedLinesOf(repo, from, to, file);
+    return [...sleepsIn(views.code, syntax), ...liveCallsIn(views, syntax)].sort((a, b) => a.at - b.at).flatMap(({ kind, at, valueAt, detail }) => {
+      const line = [lineAt(text, at), lineAt(text, valueAt)].find((n) => addedLines.has(n));
+      return line === undefined ? [] : [{ repo: repo.alias ?? null, file, line, kind, detail }];
+    });
+  });
+}
+
 const lastRecorded = (lane) => (lane.history ?? []).findLast((row) => row.result_path && row.head_sha === lane.last_head_sha) ?? (lane.history ?? []).findLast((row) => row.result_path);
 
 // Which tests failed on each wrong answer and each small wrong change, from the whole report of the run and not from the shortened list.
@@ -238,6 +389,7 @@ export function collect(run, { wave: asked, all = false, processes = processesOf
     lanes, tests, groups, check_times: checkTimes, leftovers, processes,
     temporary_names: repos.flatMap((repo) => changes.get(repo).filter(({ file, status }) => status === "A" && LOOKS_TEMPORARY.test(file) && !NOT_WRITTEN_HERE.test(file)).map(({ file }) => file)),
     check_files: checks,
+    test_hazards: repos.flatMap((repo) => slowTestHazardsOf(repo, repo.from, repo.to, repo.isTest)),
   };
 }
 
@@ -287,6 +439,7 @@ export function renderEvidence(e) {
     ...e.leftovers.map((name) => `The folder worktrees/${name} belongs to no lane at work.`),
     ...(landed.length ? [`Reviewers' tests to delete, their fixes have landed: ${landed.join(", ")}.`] : []),
     ...e.temporary_names.map((file) => `${file} was committed and is named like a temporary file.`),
+    ...e.test_hazards.map(({ repo, file, line, detail }) => `${repo ? `${repo}: ` : ""}${file}:${line} adds a real wall-clock sleep or live network call in a test (${detail}); inject a fake clock or transport at the edge`),
     ...e.lanes.filter(({ outside }) => outside.length).map(({ id, task, outside }) => `${id} (${task}) changed files its step does not name: ${outside.slice(0, 12).join(", ")}${outside.length > 12 ? ` and ${outside.length - 12} more` : ""}.`),
   ];
   return [

@@ -190,6 +190,7 @@ Numbered top-level items. Each step becomes one build task.
 | `Depends on: step 2, step 4` | The task starts only once those steps have merged. `none`, `n/a` and ranges (`steps 3-5`) parse. An unknown step or a cycle makes the build refuse the plan. |
 | `Builds on: ...` | Every step has one: the backticked repo-relative paths of the existing code the step relies on (line ranges or symbols may follow in parentheses), or `Builds on: nothing (new)`. A cited path must be in the base commit's tree, or be in the `Files:` of a step this one depends on (directly or through others); a file that exists only in your working directory, or only in the `Files:` of an unrelated step, does not count, and the build refuses the plan naming the step and the path. A step with no `Builds on:` line is a warning. The paths are not files the step edits, so they never keep two steps out of one wave. In a multi-repo plan the path is checked in the step's own repo. The base commit is the tip of the recipe's `base_branch` (the checked-out commit when the repo has no recipe file); the preview prints which commit it checked. `/spec-ralplan` does not offer a plan for approval while the preview shows a `Builds on:` warning or problem. |
 | `Files: ...` | Backticked paths the step creates or edits (bullet lines of paths below it count too). Two tasks that declare the same file never run in the same wave. |
+| `Effects: ...` | Optional. What the step's production code may newly reach: `none`, or a subset of `fs, net, clock, env, process, db, deps`. See [Effects](#effects-optional). |
 | `Repo: <alias>` | Multi-repo plans only: the one repo this step changes. See [Multi-repo builds](multi-repo.md). |
 
 `Product files:` is optional. A plan needs it when the repo's own product is a program that runs tests and a check runs tests through it. Under `hold_policy` `always_back` and `auto_policy` the build accepts a plan deviation when the task would close without the deviation, the reviewer's `DEFECT-FILES:` line is a usable file list, every file on it is test or helper code, and nothing the tracker measured speaks against the close (rule 5 under "Hold policy" in the [tracker README](../plugins/spec-workflow/review-tracker/README.md)). The build takes a script that a check runs its tests through for a helper unless the plan names it here.
@@ -200,6 +201,25 @@ Numbered top-level items. Each step becomes one build task.
 
 A plan with no `Depends on` line at all, or a step that declares no file, is allowed with a warning: routing falls back to plan order and cannot keep overlapping steps apart.
 
+### Effects (optional)
+
+A step may declare what its production code newly reaches, on one `Effects:` line:
+
+| Name | Covers |
+|---|---|
+| `none` | Nothing below: the step is pure. Stands alone. |
+| `fs` | Files and folders |
+| `net` | Network calls |
+| `clock` | Wall-clock time, timers and sleeps |
+| `env` | Environment variables |
+| `process` | Child processes |
+| `db` | Databases |
+| `deps` | Dependencies in a manifest, and every lockfile edit |
+
+Every lockfile edit counts as `deps`, a version bump included. A release-bump step that declares `Effects:` therefore lists `deps`, even when it adds no dependency.
+
+A step without the line declares nothing, which is not the same as `Effects: none`.
+
 ### Splitting a large step
 
 State the step's `Acceptance condition:` and `Falsifying example:`. For a failure-handling step, add the `Failure invariant:` and a `Failure sweep:` with a backticked command. The sweep must account for every operation where a failure can violate the invariant and include a successful control.
@@ -207,6 +227,7 @@ State the step's `Acceptance condition:` and `Falsifying example:`. For a failur
 A step becomes one task, and a task has one acceptance decision. The attester judges the whole diff, so when one behaviour is wrong the whole task is rejected, and no coherent part can finish while another still needs repair. Split a step by behaviour that can be verified independently:
 
 - **Separate acceptance decisions.** Give each behaviour its own step, its own AC check and its own pins. For a messaging inbox that could be client compatibility (the generated client matches its lock file and existing callers still type-check), the request lifecycle (sign-out and disabling make late responses harmless) and thread arrival and scroll behaviour. Each can be accepted, or sent back, without the others. Prefer one delivering step per AC: that check runs in the task's lane after every iteration, while an AC that several steps deliver is only a merge check, and runs once all of them have landed.
+- **Functional core, edge shell.** Put a computation or rule in a core step with `Effects: none`, and the adapters that touch the world in a shell step that depends on it (for example `Effects: fs, clock`). The adapter boundary passes `fs`, `net` and `clock` into the core as injected parameters. Unit tests of the core pass deterministic in-memory fakes for those edge capabilities (`Clock`, `Fs`, `HttpClient`), and an edge or integration check covers the real wiring. Mocking or stubbing the unit under test itself is not such a fake and stays a defect. The steps behind a `## Reference oracles` bullet stay pure, with `Effects: none`.
 - **A single writer for shared state code.** One step lists the shared store or reducer in `Files:`, and the steps that use it `Depends on` that step.
 - **One integrated scenario before accepting the feature.** The last step depends on the others and delivers an AC whose check runs one scenario across them (an end-to-end or browser test), so the feature is accepted on the combination as well as on the parts.
 

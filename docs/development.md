@@ -27,6 +27,8 @@ plugins/spec-workflow/
       run-records.mjs                 plugin version, and the copies of build records in the state folder
       ship-record.mjs                 what did not converge, owner questions, report sections of the ship decision (pure)
       failure-tables.mjs              the money line of a plan's Stakes and its failure tables (pure)
+      effect-surface.mjs              what changed production code reaches, changed dependencies, a step's `Effects:` line
+      reachability.mjs                import graph of a repo: the tests a change can reach, the files an entry imports
       orchestration.mjs               replan signal, next_actions, report sections (pure)
       ready-time.mjs                  ready-work timing arithmetic (pure)
       jev-integrity.mjs               optional TypeSafe test-edit flags
@@ -39,6 +41,8 @@ plugins/spec-workflow/
       check-delta.mjs                 failure signatures, baseline delta
       contract-check.mjs              contracts, pin wrong answers and failure tables of a spec or plan
       migration-check.mjs             new migration numbers against other long-lived branches
+      effect-surface.mjs              the effect surface of a range of commits, as a table or JSON
+      reachable-tests.mjs             the test files that a change can reach through imports
       ready-time.mjs                  read-only ready-time summary of a tracker file
       cycle-health.mjs                read-only evidence for the health audit of a wave, and the prune calls
       dispatch.mjs                    the unattended dispatcher
@@ -67,7 +71,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 
 `zsh plugins/spec-workflow/review-tracker/test/run-all.sh` is a thin wrapper around `node --test` that sets `SPEC_ROUTING=off`, unsets `TYPESAFE_API_KEY`, defaults to `--test-concurrency=8` (override with `RT_TEST_CONCURRENCY=<n>`), and forwards any named test files so a full suite run completes in ~14s (~7s for the 16 non-E2E files; 0.1–4.5s per single unit file).
 
-**Agent lane rule:** Subagents and Claude lanes must run only the explicit named test files their change touches (for example `node --test plugins/spec-workflow/review-tracker/test/workspace.test.mjs` or `zsh plugins/spec-workflow/review-tracker/test/run-all.sh workspace.test.mjs`). The `no-test-run` PreToolUse hook (`companions/_shared/no-test-run.mjs` behind `no-test-run.sh`) blocks bare `run-all.sh`, bare `node --test`, directories, globs, missing paths, substitutions, and listing more than half of a test directory (or more than `MAX_FILES`).
+**Agent lane rule:** Subagents and Claude lanes must run only the explicit named test files their change touches (for example `node --test plugins/spec-workflow/review-tracker/test/workspace.test.mjs` or `zsh plugins/spec-workflow/review-tracker/test/run-all.sh workspace.test.mjs`). The `no-test-run` PreToolUse hook (`companions/_shared/no-test-run.mjs` behind `no-test-run.sh`) blocks bare `run-all.sh`, bare `node --test`, directories, globs, missing paths, substitutions, and listing more than half of a test directory (or more than `MAX_FILES`). In a repo with more than `MAX_FILES` test files it also blocks `vitest`, `jest`, `pytest`, `phpunit` and `pest` without named test files or a test-name selector. `node plugins/spec-workflow/review-tracker/bin/reachable-tests.mjs --repo .` prints the test files that your change can reach.
 
 | File | Covers |
 |---|---|
@@ -84,6 +88,14 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `build-loop-plan-adherence-e2e.test.mjs` | `plan_adherence` hold, `auto: true` refusal, and `answer_plan_hold` resolution |
 | `build-loop-governance-e2e.test.mjs` | Shared-file conflict serialization, uncommitted executor work, and `reset_lane` |
 | `no-test-run-hook.test.mjs` | `no-test-run.mjs` / `no-test-run.sh` PreToolUse hook rules and exit codes |
+| `no-test-run-multi-runner.test.mjs` | The same hook for `vitest`, `jest`, `pytest`, `phpunit` and `pest`: bare runs behind launchers, named files, selectors, small repos, the override |
+| `no-test-run-launcher-boundary.test.mjs` | The hook counts no test files outside the worktree that a launcher's directory names |
+| `no-test-run-nested-launcher-boundary.test.mjs` | The hook follows no link out of a nested checkout |
+| `effect-surface.test.mjs` | `effect-surface.mjs`: imports and calls of each language on the changed lines, dependency and lockfile changes, what gives no effect, the command, undeclared effects |
+| `build-effect-surface.test.mjs` | A build with `Effects:` lines: the parsed plan, undeclared dependencies and their approval, `FLAG E-n`, a scan that cannot run, the prompts, the report, a workspace build, the command of `/spec-pr-review` |
+| `f031-effects-prose.test.mjs` | An `Effects:` line without a word in it stays step text and gives a warning |
+| `reachability.test.mjs` | `reachability.mjs` and `reachable-tests.mjs`: import forms, changed exports, when every test is listed, imported files in a clause's dependency set |
+| `edge-fakes-and-health.test.mjs` | The rule on fakes at the edges in prompts and planning docs, and the added test lines that `cycle-health.mjs` reports as real sleeps or live calls |
 | `check-delta.test.mjs` | Zero-test/ANSI/Vitest/TAP checks, failure signatures, `repro-evidence.mjs`, `repro-container.mjs` |
 | `orchestration-and-timing.test.mjs` | `orchestration.mjs`, `ready-time.mjs`, `decider.mjs`, `rex.mjs` |
 | `routing-and-models.test.mjs` | `model-config.mjs`, `router-schema.mjs`, `router.mjs` (offline fake), `routing-derive.mjs`, `spec-settings.mjs` |
@@ -95,7 +107,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `plan-citation-verdict.test.mjs` | FIXED, PARTIAL and NOT-FIXED from a plan line on a finding with no pin: `attest`, `record_result`, the gate, and how long a FIXED counts |
 | `plan-citation-adoption.test.mjs` | `adjudicate` ADOPTED from a plan line on a finding whose every report is marked `coverage` |
 | `plan-citation-prompt.test.mjs` | What the attest prompt and `next_action` ask for on a finding with no pin |
-| `plan-citation-docs.test.mjs` | The plan-citation rule in the skill, the tracker README and the `attest` description, the known-issues rows, version agreement, unchanged dependencies |
+| `plan-citation-docs.test.mjs` | The plan-citation rule in the skill, the tracker README and the `attest` description, the known-issues rows, version agreement, the capability that the skills require, no drift of the four guards on the tracker's code, unchanged dependencies |
 | `oracle-headings.test.mjs` | A plan with a second "Reference oracles" heading is refused |
 | `oracle-unread-lines.test.mjs` | Every oracle declaration that the section's reader does not get is reported; comments, fences and table rows are not |
 | `oracle-unread-repro-template-prefix.test.mjs` | Unread declarations beside template attributes whose value holds `<!--`, and a field name split by a tag |

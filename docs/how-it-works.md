@@ -50,7 +50,7 @@ route ──▶ lanes run in parallel ──▶ attest ──▶ merge ──▶
 ```
 
 - **Route.** Plain rules pick the wave's tasks, with no model call: repair tasks first, then plan order. A task waits until every step it depends on has merged, two tasks that declare the same file never share a wave, and `max_lanes` caps the wave.
-- **Lanes.** Each task gets a git worktree on its own branch. The executor iterates: write, then the harness runs the task's checks. When all pass, an attester reviews the change. A rejection feeds the next iteration (see [When a reviewer rejects a task](#when-a-reviewer-rejects-a-task)).
+- **Lanes.** Each task gets a git worktree on its own branch. The executor iterates: write, then the harness runs the task's checks. When all pass, an attester reviews the change. A rejection feeds the next iteration (see [When a reviewer rejects a task](#when-a-reviewer-rejects-a-task)). While the executor edits, it is told to run only the test files that `bin/reachable-tests.mjs` finds through the imports of the changed files. When that program reports `every test:`, the executor is told not to run them all, but the checks of its step and the test files it touched. Every merge still runs all checks of the build that are due; a check of a step that has not landed yet waits for it.
 - **Merge.** Done branches merge into the integration branch, and the merged result runs the Verification commands and each AC's merge check.
 - **Gate.** Review lanes look at the merged diff. A small or test-only wave gets the verify lane alone; a large one, one with conflicts, or one touching a protected file gets every gate lane. Must-fix findings become tasks for the next wave.
 - **Finish.** The run is `complete` only when every task is done, nothing changed after the last merge, every deferred check has run, and the last gate is open. Otherwise it ends at its wave cap, or is aborted.
@@ -101,9 +101,10 @@ Passing checks prove only as much as the checks do. Three layers work on that:
    - Each lane's checks first run on the wave base. A check that already passes there is named to the executor and the attester, and a check marked [new] that passes on the original base is recorded as potential plan-defect residue. Existing-behavior regression checks may pass there. A `[new]` test check that passes there only because the test files it names do not exist yet (the runner skipped them) is marked vacuous: it fails until they exist, and it is recorded as a plan defect with the missing files.
    - Every iteration's diff is scanned for changed test files and for files the checks read.
    - Editing a check's own script, or a file under `## Protected paths`, without the plan step naming it, fails the iteration.
+   - Every iteration's diff is scanned for what its production code reaches (files, network, clock, environment, processes, databases) and for changed dependencies. This effect surface is shown to the attester and the gate lanes, and the report has the one of the whole build. When the plan step has an [`Effects:` line](plan-format.md#effects-optional), a dependency change outside it fails the iteration, unless the operator approved that file. Any other effect outside it is a flag.
    - Repo-wide Verification commands are baselined before wave 1. A failing command whose failure lines all match the baseline is pre-existing; only new failure lines become a fix task.
    - An AC's merge check runs only once every task that delivers it has landed.
-2. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. Without one, a deterministic heuristic reads the same hunks (assertions removed or loosened, skip markers added) and its flags say `heuristic:`; `create_impl_run` reports which applies. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED.
+2. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. Without one, a deterministic heuristic reads the same hunks (assertions removed or loosened, skip markers added) and its flags say `heuristic:`; `create_impl_run` reports which applies. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED. An undeclared effect is a flag too (`E-n` beside the `J-n` of the test edits), and its answer needs a reason.
 3. **Model judges, given the facts.** Attester and gate prompts carry the harness facts and are built from skeletons the tracker hands out; the tracker refuses a prompt that drops the skeleton or leaves a placeholder.
 
 ## The guard stage
@@ -128,6 +129,8 @@ The bundled MCP server keeps all state on disk and decides what is allowed next.
 
 - `bin/lane-iter.mjs`: one execute-then-check iteration in a lane's worktree.
 - `bin/wave-merge.mjs`: merges a wave's branches and runs the checks on the merged head.
+
+Two read-only programs look at a repo and can be run by hand: `bin/effect-surface.mjs` (what a range of commits reaches, and its dependency changes; `/spec-pr-review` uses it too) and `bin/reachable-tests.mjs` (the tests that a change can reach). `effect-surface.test.mjs` and `reachability.test.mjs` test them, and `build-effect-surface.test.mjs` tests a build whose plan has `Effects:` lines. `no-test-run-multi-runner.test.mjs` covers the hook that blocks whole-suite runs of other test runners in a large repo, and `edge-fakes-and-health.test.mjs` covers the rule on fakes at the edges and the report of added tests that really sleep or make live calls.
 
 Two more programs read the tracker's state: `bin/ready-time.mjs` (read-only ready-time summary of a tracker file) and `bin/dispatch.mjs` (the unattended dispatcher, with `bin/decider.mjs` holding its decider command and prompt).
 

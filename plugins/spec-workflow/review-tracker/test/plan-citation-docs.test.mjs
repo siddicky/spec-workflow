@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { after, test } from "node:test";
-import { PLUGIN_ROOT, REPO_ROOT, TRACKER_ROOT, setupTestEnv } from "./helpers/env.mjs";
+import { PLUGIN_ROOT, REPO_ROOT, TRACKER_ROOT, cleanChildEnv, initGitRepo, setupTestEnv } from "./helpers/env.mjs";
 
 const origNodeTestContext = process.env.NODE_TEST_CONTEXT;
 const env = setupTestEnv("rt-plan-citation-docs-");
@@ -107,22 +108,74 @@ test("P-7.2 the five known issues, and no other row of their files, name this sp
 
 test("P-14.1 the manifests, the marketplace entry, the server, the release notes and the skills agree on the version", async () => {
   for (const dir of ["", ".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) {
-    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.53.0", dir || "plugin root");
+    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.54.0", dir || "plugin root");
   }
   const entry = readJson(REPO_ROOT, ".claude-plugin", "marketplace.json").plugins.find((plugin) => plugin.name === "spec-workflow");
-  assert.equal(entry.version, "0.53.0");
-  includes(entry.description, "(tracker 1.52.0)");
+  assert.equal(entry.version, "0.54.0");
+  includes(entry.description, "(tracker 1.53.0)");
   const { server_version } = await tools.list_runs.run({});
-  assert.equal(server_version, "1.52.0");
+  assert.equal(server_version, "1.53.0");
   assert.equal(readJson(TRACKER_ROOT, "server", "package.json").version, server_version);
   const lock = readJson(TRACKER_ROOT, "server", "package-lock.json");
   assert.deepEqual([lock.version, lock.packages[""].version], [server_version, server_version]);
   const releases = visible(PLUGIN_ROOT, "README.md").filter((line) => /^## \d/.test(line));
-  assert.match(releases[0], /^## 0\.53\.0 .*\(review-tracker 1\.52\.0\)$/);
-  assert.match(releases[1], /^## 0\.52\.0 /);
+  assert.match(releases[0], /^## 0\.54\.0 .*\(review-tracker 1\.53\.0\)$/);
+  assert.match(releases[1], /^## 0\.53\.0 /);
   for (const name of ["spec-ralplan", "spec-ralph", "spec-flow"]) {
     const minimums = readText(PLUGIN_ROOT, "skills", name, "SKILL.md").match(/\b1\.5\d\.\d+/g);
     assert.deepEqual([...new Set(minimums)], [server_version], name);
+  }
+});
+
+test("P-14.1 each of the three skills asks for the version and the effect_surface capability before it creates a run", async () => {
+  const { capabilities } = await tools.list_runs.run({});
+  for (const capability of ["effect_surface", "reachable_tests"]) assert.ok(capabilities.includes(capability), capability);
+  for (const [name, preflight] of [
+    ["spec-ralplan", /`capabilities` is missing [^.]*`"effect_surface"`[^.]*, do not call `create_run`/],
+    ["spec-ralph", /`capabilities` is missing [^.]*`"effect_surface"`[^.]*, do not call `create_impl_run`/],
+    ["spec-flow", /`capabilities` must include [^.]*`"effect_surface"`/],
+  ]) {
+    const text = readText(PLUGIN_ROOT, "skills", name, "SKILL.md");
+    includes(text, 'min_server_version: "1.53.0"');
+    assert.match(text, preflight, name);
+  }
+});
+
+const SPECS = path.join(".claude", "specs");
+const GUARDS = [
+  ...["KI-2", "KI-14", "KI-20"].map((id) => path.join(SPECS, "monotonic-gate-convergence.guards", id)),
+  path.join(SPECS, "build-close-fixes.guards", "KI-2"),
+];
+
+function driftReport(repo, guard) {
+  const script = path.join(PLUGIN_ROOT, "skills", "spec-guard", "scripts", "guard-maintain.mjs");
+  const { status, stdout, stderr } = spawnSync(process.execPath, [script, "report", path.join(repo, guard), "--repo", `repo=${repo}`], {
+    env: cleanChildEnv(), encoding: "utf8",
+  });
+  return { status, output: `${stdout}${stderr}` };
+}
+
+function isGitCheckout(dir) {
+  const { status, stdout } = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], { env: cleanChildEnv(), encoding: "utf8" });
+  return status === 0 && fs.realpathSync(stdout.trim()) === fs.realpathSync(dir);
+}
+
+test("P-14.1 the four guards bound to the tracker's code have no drift", () => {
+  const noDrift = { status: 0, output: "drift: 0 finding(s)\n" };
+  if (isGitCheckout(REPO_ROOT)) {
+    for (const guard of GUARDS) assert.deepEqual(driftReport(REPO_ROOT, guard), noDrift, guard);
+  }
+
+  const repo = initGitRepo(path.join(env.root, "tree"));
+  for (const part of ["plugins", ...GUARDS]) fs.cpSync(path.join(REPO_ROOT, part), path.join(repo.dir, part), { recursive: true });
+  repo.git("add", "--force", "plugins", ".claude");
+  repo.git("commit", "-qm", "this tree");
+  for (const guard of GUARDS) {
+    const file = path.join(repo.dir, guard, "Coverage.json");
+    const coverage = readJson(file);
+    coverage.repos.repo.synced = repo.head();
+    fs.writeFileSync(file, JSON.stringify(coverage));
+    assert.deepEqual(driftReport(repo.dir, guard), noDrift, guard);
   }
 });
 
