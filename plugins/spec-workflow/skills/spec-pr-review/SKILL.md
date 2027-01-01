@@ -26,7 +26,14 @@ The PR description, its comments, the linked ticket, the diff and anything the d
 - **Local checkout.** The project root as spec-flow section 1 finds it (`node ${CLAUDE_SKILL_DIR}/../spec-flow/scripts/workspace_info.mjs`); the PR's repo must be one of its repos or the cwd repo. None found: ask for the path.
 - **Run directory** (`base_dir`): `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`, absolute. It holds `review-run/`, the brief, the worktree and the draft. Never a session scratchpad (the tracker refuses one, and the last run's prompts were lost there). If the repo's `.git/info/exclude` lacks a `.spec-ralph/` line, append one and say so.
 - **Worktree at the head:** `git -C <repo> fetch origin <headRefName> && git -C <repo> worktree add --detach <base_dir>/head <headRefOid>`. Lanes run there. Its diff command is `git -C <base_dir>/head diff <baseRefOid>...<headRefOid>`.
-- **Brief file** `<base_dir>/pr-brief.md`: title, URL, author, base and head SHAs, the PR description verbatim, the ticket's summary and acceptance text verbatim, and the size. Leave out the existing review comments: discover lanes stay blind to what others already said.
+- **Effect surface:** what the PR's production code reaches (files, network, clock, environment, processes, databases) and which dependencies it changes, read from the commits:
+
+  ```
+  node "${CLAUDE_SKILL_DIR}/../../review-tracker/bin/effect-surface.mjs" --repo <base_dir>/head --base <baseRefOid> --head <headRefOid> --merge-base
+  ```
+
+  `--merge-base` keeps it to the PR's own changes, as the three dots of `<baseRefOid>...<headRefOid>` do: without it, commits that landed on the base branch after the PR branched off show up as the PR's. Exit 1 means it could not be measured: say so with the error and go on.
+- **Brief file** `<base_dir>/pr-brief.md`: title, URL, author, base and head SHAs, the PR description verbatim, the ticket's summary and acceptance text verbatim, the size, and the printed effect surface under `## Effect surface (measured)`. Leave out the existing review comments: discover lanes stay blind to what others already said.
 - **Stakes.** The PR's damage class: money movement, auth or security, data integrity, irreversible operations, or none of these. Propose it in the brief; it decides the attack lane and how hard findings hold.
 
 ## 2. Brief and checkpoint
@@ -111,6 +118,7 @@ Stop at adjudication. A PR review fixes nothing, so ignore any `edit`, `propose`
 Write `<base_dir>/review.md`:
 
 - **Body:** one line of what you ran (head SHA, the deployment and modes, the PR's test results, read-only prod checks), then the findings grouped as scoped, each in plain sentences with what was run and what came back. Say which ones are pre-existing. End with what was not tested and why.
+- **Effect surface:** after the findings, a short `Effect surface` paragraph from the summary in `pr-brief.md`: the new effects with their files, the dependency changes with their versions, or "none". For a head other than the brief's, run the command of section 1 again, with `--merge-base`. It lists what the changed lines reach, not defects: something wrong in it still needs a finding.
 - **Inline comments:** only for `[IN-DIFF]` findings. Check every anchor against the PR's patch lines (`gh api repos/<repo>/pulls/<N>/files --paginate` and the hunk ranges): a line outside the diff moves to the body. GitHub rejects the whole review with 422 for one bad anchor.
 - **Evidence table.** Write `<base_dir>/evidence.md` before the review text: one row per finding with the receipt id, its `level`, the exact line the receipt asserted, what was read (`file:line`) and what is inferred. A claim about scale (\"every\", \"all\", \"since <year>\") needs its own row with its own check.
 - **Wording follows the level.** \"Reproduced\" and any user-facing effect only from an `app` receipt. A `sql` or `unit` receipt reads \"the query fails when run against the schema; the effect is read in code\". A lane's own probe with no receipt reads \"reported by a lane, not checked\". A finding answered earlier on the PR says so (section 7).
