@@ -26,15 +26,17 @@ export function recordFields(stateDir, runId) {
 
 /**
  * Copies a run's tracker file, and its report when the report's `run:` line names the run, under the state folder.
- * A failed copy leaves the earlier one in place. Returns null, or the error text.
+ * `report` is the report's file, or its content as a Buffer. A failed copy leaves the earlier pair in place.
+ * Returns null, or the error text.
  */
 export function keepRecord({ stateDir, run, report }) {
-  const staged = [];
+  const temporaries = [];
   const stage = (file, data) => {
     const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-    staged.push({ temporary, file });
+    temporaries.push(temporary);
     fs.writeFileSync(temporary, data, { mode: 0o600 });
     fs.chmodSync(temporary, 0o600);
+    return temporary;
   };
   try {
     const tracker = recordPath(stateDir, run.run_id);
@@ -42,14 +44,28 @@ export function keepRecord({ stateDir, run, report }) {
     fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
     fs.chmodSync(folder, 0o700);
     const snapshot = fs.readFileSync(run.tracker_file);
-    const text = fs.existsSync(report) ? fs.readFileSync(report) : null;
-    if (text?.toString().match(/^- run: (\S+)/m)?.[1] === run.run_id) stage(path.join(folder, "report.md"), text);
-    stage(tracker, snapshot);
-    for (const { temporary, file } of staged) fs.renameSync(temporary, file);
+    const text = Buffer.isBuffer(report) ? report : fs.existsSync(report) ? fs.readFileSync(report) : null;
+    const own = text?.toString().match(/^- run: (\S+)/m)?.[1] === run.run_id;
+    const reportCopy = path.join(folder, "report.md");
+    const nextReport = own ? stage(reportCopy, text) : null;
+    const earlierReport = own && fs.statSync(reportCopy, { throwIfNoEntry: false })?.isFile() ? stage(reportCopy, fs.readFileSync(reportCopy)) : null;
+    const nextTracker = stage(tracker, snapshot);
+    if (nextReport) fs.renameSync(nextReport, reportCopy);
+    try {
+      fs.renameSync(nextTracker, tracker);
+    } catch (err) {
+      if (earlierReport) fs.renameSync(earlierReport, reportCopy);
+      else if (nextReport) fs.rmSync(reportCopy, { force: true });
+      throw err;
+    }
     return null;
   } catch (err) {
     return err.message;
   } finally {
-    for (const { temporary } of staged) fs.rmSync(temporary, { force: true });
+    for (const temporary of temporaries) {
+      try {
+        fs.rmSync(temporary, { force: true });
+      } catch {}
+    }
   }
 }
