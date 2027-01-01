@@ -95,7 +95,7 @@ import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs"; import { staticReceipt } from "../bin/check-delta.mjs";
 import { registerImplTools, planRepos, planRuntimePins, visibleLines } from "./impl.mjs"; import { pluginVersion, recordFields } from "./run-records.mjs";
-import { reviewSkeleton, skeletonProblems, SKELETON_STAGES, stageProblems, effortError } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
+import { reviewSkeleton, skeletonProblems, SKELETON_STAGES, stageProblems, effortError, FIX_QUESTION } from "./prompts.mjs"; import { resolveModelForEffort } from "./model-config.mjs";
 import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
@@ -1147,11 +1147,17 @@ function cycleSkeletons(state) {
 const fixLocked = (state, cycle = state.cycle) => state.monotonic_gate === true && Boolean(state.fix_lock_cycles?.[String(cycle)]);
 function skeletonFor(state, role, lens, lane) {
   const stage = state.skeleton_stage ?? "ralplan";
-  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, fixOnly: state.monotonic_gate === true && stage === "gate" && fixLocked(state), planAdherence: state.plan_adherence === true, cheatList: state.cheat_list === true });
+  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n), reachability: state.reachability_rules === true, monotonicGate: state.monotonic_gate === true, fixOnly: state.monotonic_gate === true && stage === "gate" && fixLocked(state), planAdherence: state.plan_adherence === true, cheatList: state.cheat_list === true, defectLenses: state.defect_lenses === true });
 }
 
 const isGateOfCheatListBuild = ({ gate_for: build, skeleton_stage: stage }) =>
   stage === "gate" && build !== undefined && loadRun(build, { kind: "implement" }).cheat_list === true;
+
+function runHasDefectLenses(stage, build) {
+  if (stage !== "gate") return stage === "ralplan";
+  if (build === undefined) return false;
+  try { return loadRun(build, { kind: "implement" }).defect_lenses === true; } catch { return false; }
+}
 
 // Every skeleton handed out is also written to <base_dir>/review-run/<run_id>/c<N>/skeletons/<lane>.md, so the caller
 // copies the file into the lane's prompt instead of re-typing several KB from a tool result (a mistyped sentinel or
@@ -2011,6 +2017,7 @@ tools.create_run = {
         ...(params.monotonic_gate === true ? { monotonic_gate: true } : {}),
         ...(params.plan_adherence === true ? { plan_adherence: true } : {}),
         ...(params.cheat_list === true ? { cheat_list: true } : {}),
+        ...(runHasDefectLenses(skeletonStage, params.gate_for) ? { defect_lenses: true } : {}),
         revision: 0,
         lanes,
         findings: carried ? carried.findings : [],
@@ -2793,6 +2800,8 @@ function renderAuxPrompt(state, kind, findings, planFile) {
   const onReceipts = findings.filter((f) => !pinned.has(f.id) && !judgedOnPlan(f)).map((f) => f.id);
   if (kind === "attest" && state.runtime && onReceipts.length)
     out.push((onReceipts.length < findings.length ? `For ${onReceipts.join(", ")}: ` : "") + "This run has a deployment: a CONFIRM, REFUTE or FIXED line counts only when its evidence cites the E- id of an OrbStack receipt (run_claim_check) on the current review target, verbatim. CANNOT-VERIFY needs none.");
+  if (kind === "attest" && state.defect_lenses === true && findings.some((f) => G.defectOf(state, f.id).disposition === "ADOPTED"))
+    out.push(`For each adopted finding: ${FIX_QUESTION} Such a fix is PARTIAL.`);
   for (const f of findings) {
     const d = G.defectOf(state, f.id);
     const fix = d.disposition === "ADOPTED";
