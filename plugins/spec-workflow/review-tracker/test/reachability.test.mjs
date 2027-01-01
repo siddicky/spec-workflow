@@ -143,6 +143,7 @@ const IMPORT_FORMS = [
   form("a.js", 'import("./m.js");', ["m.js"]),
   form("a.js", 'import("./m.js", { with: {} });', ["m.js"]),
   form("a.js", 'const m = require( "./m.js" );', ["m.js"]),
+  form("a.js", 'module.exports = { ...require("./m.js") };\nconst all = [...require("./n.js"), ...(await import("./o.js")), ...import("./p.js")];', ["m.js", "n.js", "o.js", "p.js"]),
   form("a.ts", 'import type { M } from "./m.js";', ["m.ts"]),
   form("a.ts", 'import m = require("./m.js");', ["m.ts"]),
   form("a.js", 'import "./m.js?v=1";\nimport "./n.js#x";', ["m.js", "n.js"]),
@@ -412,7 +413,7 @@ const FALLBACKS = [
   ["tox.ini", "", RUNNER], ["tsconfig.json", "{}", RUNNER], ["tsconfig.build.json", "{}", RUNNER], ["phpunit.xml", "", RUNNER], ["phpunit.xml.dist", "", RUNNER],
   ["test/helpers/env.mjs", "", HELPER], ["cypress/support/commands.js", "", HELPER], ["py/conftest.py", "", HELPER], ["src/setupTests.ts", "", HELPER],
   ["src/literal.js", "await import('./cart.js');\n", RUN_TIME], ["src/computed.js", "await import(name);\n", RUN_TIME],
-  ["src/template.js", "await import(`./cart.js`);\n", RUN_TIME], ["src/joined.js", "require('./cart' + ext);\n", RUN_TIME],
+  ["src/template.js", "await import(`./cart.js`);\n", RUN_TIME], ["src/spread.js", "module.exports = { ...require(name) };\n", RUN_TIME], ["src/joined.js", "require('./cart' + ext);\n", RUN_TIME],
   ["src/escaped.js", 'import "./c\\x61rt.js";\n', RUN_TIME], ["src/computed.php", "<?php require $name;\n", RUN_TIME],
   ["src/one.py", "import_module(name)\n", RUN_TIME], ["src/two.py", "__import__(name)\n", RUN_TIME],
   ["src/made-static.js", "await import(name);\n", WAS_RUN_TIME, ""], ["src/deleted.js", "await import('./cart.js');\n", WAS_RUN_TIME, null],
@@ -424,16 +425,28 @@ const BOUNDED = [
   ["spec/cart_spec.rb", "", ["spec/cart_spec.rb"]],
   ["checks/run.sh", "", ["checks/run.sh"]],
 ];
+const NAMED_TESTS = [
+  "named/ATest.php", "named/__tests__/a.js", "named/__tests__/b.mts", "named/__tests__/c.cjs", "named/__tests__/d.tsx", "named/__tests__/deep/total.js", "named/a.spec.ts", "named/a.test.mjs",
+  "named/a_test.go", "named/a_test.py", "named/a_test.rs", "named/test_a.py", "named/tests/a.rs",
+];
+const RUST_TESTS = { "named/tests/deep/inside.rs": "#[test]\nfn holds() {}\n", "named/tests/deep/later.rs": "#[tokio::test]\nasync fn holds() {}\n" };
+const NO_TESTS = {
+  ".claude/specs/test/trial.mjs": "", ".claude/specs/evidence/demo.test.mjs": "", "named/fixtures/sample.test.mjs": "", "named/__fixtures__/sample.test.mjs": "",
+  "named/__tests__/__snapshots__/cart.test.js.snap": "", "named/__tests__/data.json": "{}", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
+  "named/test/help.go": "", "named/tests/build.py": "", "named/tests/deep/mod.rs": "pub fn latest() {}\n", "node_modules/dep/tests/inside.rs": "#[test]\nfn holds() {}\n",
+  "src/inside.rs": "#[test]\nfn holds() {}\n",
+};
 const TEST_GLOBS = ["checks/**"];
 const mixed = newRepo({
   ...Object.fromEntries([...FALLBACKS, ...BOUNDED].map(([file, text]) => [file, text])),
   "src/cart.js": "", "test/cart.test.js": 'import "../src/cart.js";\n', "node_modules/dep/test/dep.test.js": "", "test/run.out": "",
+  "checks/fixtures/price.json": "{}", "checks/price.mjs": "", ...Object.fromEntries(NAMED_TESTS.map((file) => [file, ""])), ...RUST_TESTS, ...NO_TESTS,
 });
 for (const [file, , , now] of FALLBACKS) {
   if (now === null) fs.rmSync(path.join(mixed.dir, file));
   else if (now !== undefined) write(path.join(mixed.dir, file), now);
 }
-const ALL_TESTS = ["checks/run.sh", "spec/cart_spec.rb", "test/cart.test.js", "test/helpers/env.mjs"];
+const ALL_TESTS = ["checks/fixtures/price.json", "checks/price.mjs", "checks/run.sh", ...NAMED_TESTS, ...Object.keys(RUST_TESTS), "spec/cart_spec.rb", "test/cart.test.js"];
 
 for (const [file, , reason] of FALLBACKS) {
   test(`P-5.3 a change of ${file} runs every test`, () => {
@@ -461,6 +474,7 @@ test("P-5.3 a change of a file with static imports alone, a document or a test o
 
 const CLOSURES = [
   { entry: "whole.js", files: ["cart.js", "helper.js", "whole.js"], reason: null },
+  { entry: "spread.cjs", files: ["helper.js", "spread.cjs"], reason: null },
   { entry: "lazy.js", files: ["helper.js", "lazy.js"], reason: null },
   { entry: "cycle.js", files: ["cycle.js", "other.js"], reason: null },
   { entry: "computed.js", files: ["cart.js", "computed.js", "helper.js"], reason: /^computed\.js loads a file whose name is computed$/ },
@@ -481,7 +495,7 @@ const CLOSURES = [
 ];
 const closing = newRepo({
   "whole.js": 'import "node:fs";\nimport "acorn";\nimport "./cart.js";\n', "cart.js": 'require("./helper.js");\n', "helper.js": "",
-  "lazy.js": 'await import("./helper.js");\n', "cycle.js": 'import "./other.js";\n', "other.js": 'import "./cycle.js";\n',
+  "spread.cjs": 'module.exports = { ...require("./helper.js") };\n', "lazy.js": 'await import("./helper.js");\n', "cycle.js": 'import "./other.js";\n', "other.js": 'import "./cycle.js";\n',
   "computed.js": 'import "./cart.js";\nawait import(name);\n', "missing.js": 'import "./gone.js";\n', "alias.js": 'import "#cart";\n', "rooted.js": 'import "/cart.js";\n',
   "data.js": 'import "./data.json";\n', "data.json": "{}", "pkg/__init__.py": "", "missing.py": "import pkg.gone\n", "relative.py": "from .gone import x\n", "external.py": "import os.path\n",
   "go.mod": "module ex.com/m\n", "missing.go": 'package m\nimport "ex.com/m/gone"\n', ...COMPOSER, "missing.php": "<?php\nuse App\\Gone;\n", "unloaded.php": "<?php\nrequire 'gone.php';\n",
@@ -628,7 +642,8 @@ test("P-5.4 a later edit of an indirectly imported helper invalidates what a che
   const { prompts, ran } = await landWave(run, steps, [1, 2, 3, 4, 5]);
   assert.deepEqual(ran, passed(5));
   const startedFrom = read(run.state_file).lanes[0].start_from;
-  assert.ok(prompts[0].split("\n").some((line) => line.includes("bin/reachable-tests.mjs") && line.includes(`--repo . --base '${startedFrom}'`)), prompts[0]);
+  const innerLoop = prompts[0].split("\n").find((line) => line.includes("bin/reachable-tests.mjs") && line.includes(`--repo . --base '${startedFrom}'`));
+  assert.match(innerLoop ?? prompts[0], /`every test:`, do not run them all: run the checks of this step and the test files you touched\b/);
 
   assert.deepEqual((await landWave(run, steps, [6])).ran, passed(6));
   const unrelated = await standing(run);

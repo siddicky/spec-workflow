@@ -27,8 +27,8 @@ function makeRepo(name, files) {
   return dir;
 }
 
-const runHook = (command, cwd, env = {}) =>
-  spawnSync("/bin/sh", [path.join(HOOK_DIR, "no-test-run.sh"), process.execPath, path.join(HOOK_DIR, "no-test-run.mjs")], {
+const runHook = (command, cwd, env = {}, hookDir = HOOK_DIR) =>
+  spawnSync("/bin/sh", [path.join(HOOK_DIR, "no-test-run.sh"), process.execPath, path.join(hookDir, "no-test-run.mjs")], {
     input: JSON.stringify({ tool_name: "Bash", cwd, tool_input: { command } }),
     encoding: "utf8",
     env: cleanChildEnv(env),
@@ -73,6 +73,20 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     const ran = runHook(command, layouts[1]);
     assert.equal(ran.status, 2, command);
     assert.ok(ran.stderr.includes(REACHABLE_TESTS), ran.stderr);
+  }
+  const git = spawnSync("git", ["init", "-q", layouts[1]], { encoding: "utf8", env: cleanChildEnv() });
+  assert.equal(git.status, 0, git.stderr);
+  const spacedHookDir = path.join(T.root, "Plugin Cache/companions/_shared");
+  fs.mkdirSync(spacedHookDir, { recursive: true });
+  fs.copyFileSync(path.join(HOOK_DIR, "no-test-run.mjs"), path.join(spacedHookDir, "no-test-run.mjs"));
+  fs.symlinkSync(path.resolve(HOOK_DIR, "../../bin"), path.resolve(spacedHookDir, "../../bin"));
+  for (const hookDir of [HOOK_DIR, spacedHookDir]) {
+    const { stderr } = runHook("jest", layouts[1], {}, hookDir);
+    assert.ok(stderr.includes(path.resolve(hookDir, "../../bin/reachable-tests.mjs")), stderr);
+    const [, advised, ...rest] = stderr.split("`");
+    assert.equal(rest.length, 1, stderr);
+    const listed = spawnSync(advised, { shell: true, cwd: layouts[1], encoding: "utf8", env: cleanChildEnv() });
+    assert.equal(listed.status, 0, listed.stderr);
   }
 
   const launchers = [
