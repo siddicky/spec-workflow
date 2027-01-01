@@ -182,6 +182,9 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     "jest linked/cart.js",
     "jest --root=__tests__ cart.js",
     "jest -- __tests__/cart.js",
+    "jest --ci -- __tests__/cart.js",
+    "node node_modules/.bin/jest __tests__/cart.js",
+    "python3 -m pytest -k tax",
     "jest __tests__/cart.js > /tmp/out-$(date +%s).log",
     "vitest -t 'adds the tax'",
     "jest --testNamePattern=tax",
@@ -239,6 +242,7 @@ test("P-6.3: targeted runs, small repositories, the override and the existing ru
     for (const command of ["vitest", "npx jest", "pytest", "pytest tests", "python -m pytest", "vendor/bin/phpunit", "./vendor/bin/pest"]) assertAllowed(command, cwd);
   assert.equal(runHook("pytest", small).status, 0);
   assertAllowed("cd ../four-tests && pytest", large);
+  assertBlocked("jest ../fifteen-tests/test/t1.test.js", large, REACHABLE_TESTS);
 
   for (const command of ["node --test", "node --test test", "node --test test/*.test.js", "zsh run-all.sh", "zsh run-all.sh $(ls)", "echo `node --test test/t1.test.js`"])
     assertBlocked(command, large);
