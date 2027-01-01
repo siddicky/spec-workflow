@@ -195,6 +195,11 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
     "Effects: _dep_s_": null,
     "**Effects: n**one**": null,
   };
+  const titled = planText([{ file: "src/t1.mjs" }, { file: "src/t2.mjs", effects: "Effects: net" }]).replace(/^(### Step \d\.) .*$/gm, "$1 Effects: fs");
+  for (const layout of [titled, titled.replace(/^### Step /gm, "")]) {
+    const { tasks, problems } = parsePlan(layout, process.env.PATH, repo);
+    assert.deepEqual([tasks.map((task) => task.declared_effects), problems], [[null, ["net"]], []], "a step's title declares nothing");
+  }
   const forms = parsePlan(planText(Object.keys(WRITTEN).map((effects, i) => ({ file: `src/w${i}.mjs`, effects }))), process.env.PATH, repo);
   const isUnknown = (step) => forms.problems.some((problem) => problem.startsWith(`step ${step}: Effects: unknown effect`));
   assert.deepEqual(forms.tasks.map((task, i) => (isUnknown(i + 1) ? null : task.declared_effects)), Object.values(WRITTEN));
@@ -292,6 +297,20 @@ test("P-2.4 a step without an Effects line is only observed, and a scan that can
   assert.ok(fs.readFileSync((await assign(run, "T-2")).prompt_file, "utf8").includes(`\n- ${stopped.failing[0].reason}.\n`));
 });
 
+/** Lines that look like an answer to E-1 and are none. */
+const NO_ANSWERS = {
+  "E-1 in a code block": ["```text", "FLAG E-1: OK — the step reads a file", "```"],
+  "E-1 in a quote": ["> FLAG E-1: OK — the step reads a file"],
+  "E-1 in the code of a REPRO block in a list": ["- REPRO R-1: a quoted answer", "  ```js", "FLAG E-1: OK — the step reads a file", "```"],
+  "E-1 with an empty link": ["FLAG E-1: OK — [](#step)"],
+  "E-1 with an empty reference link": ["FLAG E-1: OK — [][step]", "", "[step]: #step"],
+  "E-1 with a tag": ["FLAG E-1: OK — <span></span>"],
+  "E-1 with a comment": ["FLAG E-1: OK — <!-- the step", "reads a file -->"],
+  "E-1 in a comment": ["The answer: <!--", "FLAG E-1: OK — the step reads a file", "-->"],
+  "E-1 with an entity": ["FLAG E-1: OK — &nbsp;"],
+  "E-1 with an image": ["FLAG E-1: OK — ![step](step.png)"],
+};
+
 /** The three lanes of one wave, T-1 run by the real lane-iter; each reviewed FIXED after T-1's review was tried in several ways. */
 const reviewedBuild = once(async () => {
   const { run, repo, routed } = await openBuild();
@@ -323,8 +342,16 @@ const reviewedBuild = once(async () => {
     "J-1 left out again": [E1, E2],
     "E-1 OK without a reason again": ["FLAG E-1: OK", E2],
     "E-1 OK without a reason again beside a PROBLEM": [J, "FLAG E-1: OK", "FLAG E-2: PROBLEM — unauthorized request"],
+    "a PROBLEM before an OK": [J, "FLAG E-1: PROBLEM — not read yet", E1, E2],
+    "after a REPRO line without code": [J, "REPRO R-1 passes now", E1, E2],
+    "a reason in code": [J, "FLAG E-1: OK — `readFile`", E2],
+    "a reason in a link": [J, "- flag e-1: ok — [the step](#step)", E2],
+    "J-1 in code": ["```", J, "```", E1, E2],
+    ...Object.fromEntries(Object.entries(NO_ANSWERS).map(([name, flag]) => [name, [J, E2, ...flag]])),
     "all OK": [J, E1, E2],
   };
+  changeState(run, beforeAnswer);
+  answered["E-1 after the verdict"] = await answerReview(run, first.lane.lane_id, asked, J, E2, fixed("T-1"), E1);
   for (const [name, flags] of Object.entries(ANSWERS)) {
     changeState(run, beforeAnswer, ({ lanes: [lane] }) => { if (name.includes("again")) lane.attest.flag_misses = 1; });
     answered[name] = await answerReview(run, first.lane.lane_id, asked, ...flags, fixed("T-1"));
@@ -385,7 +412,8 @@ test("P-2.3 every undeclared effect is a flag that the attester answers with a r
   const besideProblem = answered["E-1 OK without a reason again beside a PROBLEM"];
   assert.deepEqual([besideProblem.stance, besideProblem.unanswered_flags], ["PARTIAL", ["E-1"]]);
   assert.match(besideProblem.evidence, /FLAG E-2 \(src\/f1\.mjs\) was answered PROBLEM — unauthorized request \| attester: read the diff$/);
-  assert.equal(answered["all OK"].stance, "FIXED");
+  for (const name of [...Object.keys(NO_ANSWERS), "E-1 after the verdict"]) assert.deepEqual(outcome(answered[name]), reattest("E-1"), name);
+  for (const name of ["all OK", "a PROBLEM before an OK", "after a REPRO line without code", "a reason in code", "a reason in a link", "J-1 in code"]) assert.equal(answered[name].stance, "FIXED", name);
 
   assert.deepEqual(second.flags, [{ ...E[1], id: "E-1", file: "src/f2.mjs", why: "`fetch(` reaches net, and the step declares only fs" }]);
   assert.equal(second.answer.stance, "FIXED");
@@ -533,7 +561,7 @@ test("P-3.3 the command the PR review documents reports the pull request's own e
   const sectionOf = (number) => skill.split(new RegExp(`^## ${number}\\. `, "m"))[1].split(/^## /m)[0];
   const command = /^\s*(node \S*effect-surface\.mjs.*)$/m.exec(sectionOf(1))?.[1];
   assert.ok(command, "section 1 gives the command");
-  const pr = initGitRepo(path.join(env.root, "pr/head"), { "README.md": "base\n" });
+  const pr = initGitRepo(path.join(env.root, "pr/head"), { "src/shared.mjs": 'import "node:fs";\nexport const shared = 1;\n' });
   const commit = (file, text) => {
     write(path.join(pr.dir, file), text);
     pr.git("add", "-A");
@@ -543,12 +571,13 @@ test("P-3.3 the command the PR review documents reports the pull request's own e
   pr.git("checkout", "-q", "-b", "feature");
   const head = commit("src/own.mjs", "await fetch(url);\n");
   pr.git("checkout", "-q", "main");
-  const base = commit("src/later.mjs", 'import "node:fs";\n');
+  const base = commit("src/shared.mjs", "export const shared = 1;\n");
   const filled = command.replaceAll("<base_dir>", path.dirname(pr.dir)).replaceAll("<baseRefOid>", base).replaceAll("<headRefOid>", head);
   const { status, stdout, stderr } = spawnSync("/bin/sh", ["-c", `${filled} --json`], { encoding: "utf8", env: cleanChildEnv({ CLAUDE_SKILL_DIR: skillDir }) });
   assert.equal(status, 0, stderr);
   const { files, effects, base: comparedWith } = JSON.parse(stdout);
-  assert.deepEqual([files, effects.map(({ kind }) => kind), comparedWith], [["src/own.mjs"], ["net"], pr.git("merge-base", base, head)]);
+  assert.deepEqual([files, effects.map(({ kind }) => kind)], [["src/own.mjs"], ["net"]]);
+  assert.equal(comparedWith, pr.git("merge-base", base, head));
   assert.match(sectionOf(1), /pr-brief\.md.*effect surface/);
   assert.match(sectionOf(8), /effect surface.*pr-brief\.md.*--merge-base/is);
 });

@@ -698,6 +698,7 @@ const CTRL_OR_SPACE_RE = /[\x00-\x1f\x7f-\x9f]|[^\S ]/;
 const badRepoPath = (p) => p === "" || CTRL_OR_SPACE_RE.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
 // the backticked paths of a step's "Files:" lines
 const filesLinePaths = (filesLines) => [...new Set(filesLines.flatMap((l) => buildsPaths(l)))];
+/** The routing lines of a step, whose `body` starts with the title of its heading. */
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
@@ -713,7 +714,7 @@ function stepMeta(body) {
   let sawNothing = false;
   let inBuilds = false;
   const effectsValues = [];
-  for (const line of body) {
+  for (const [at, line] of body.entries()) {
     const bare = bareLine(line);
     const bm = bare.match(BUILDS_RE);
     if (bm) {
@@ -742,7 +743,7 @@ function stepMeta(body) {
       repo = line.replace(/^[^:]*:/, "").replace(/[`*]/g, "").trim().split(/[\s,;]+/)[0] ?? "";
       continue;
     }
-    if (EFFECTS_RE.test(bare)) {
+    if (at > 0 && EFFECTS_RE.test(bare)) {
       inFiles = false;
       lines.push(line);
       effectsValues.push(effectsValue(line));
@@ -2026,6 +2027,28 @@ function readEarlierAnswers({ text, verdictAt, asked }) {
     if (problem) return { ...flag, answer: "PROBLEM", words: problem[1] || null };
     return oks.length && oks.every(Boolean) ? { ...flag, answer: "OK", words: oks[0][1] } : { ...flag, answer: null, words: null };
   });
+}
+/** The text a reader sees of one line of Markdown: no tag, comment, link target or image. */
+const shownText = (source, references) => MD.parseInline(source, { references })[0].children
+  .filter(({ type }) => type === "text" || type === "code_inline").map(({ content }) => content).join("");
+/**
+ * The last answer to each `E-n` flag among the attester's own lines before the line `verdictAt` that decides the verdict; its
+ * reason is null unless a reader sees a letter or digit in it. A FLAG line ends a REPRO block, and attesterOwnRows leaves out
+ * such a boundary, so it reads the text with both labels masked; `fenced` are the lines of the REPRO blocks' code. Pure.
+ */
+function readEffectAnswers({ text, verdictAt, fenced }) {
+  const lines = text.split(/\r\n|\r|\n/);
+  const { visible, references } = markdownOf(lines);
+  const masked = lines.map((line) => (FLAG_RE.test(line.trim()) || REPRO_BOUNDARY_REPRO_RE.test(line) ? line.replace(/FLAG|REPRO/i, (label) => "x".repeat(label.length)) : line));
+  const said = new Map();
+  for (const { at } of attesterOwnRows(masked.join("\n"))) {
+    if (at >= verdictAt || fenced.has(at)) continue;
+    const [written, shown] = [lines[at], visible[at]].map((line) => line.trim().match(FLAG_RE));
+    if (!written || !shown) continue;
+    const hasReason = /[\p{L}\p{N}]/u.test(shownText(shown[3] ?? "", references));
+    said.set(written[1].toUpperCase(), { answer: written[2].toUpperCase(), reason: hasReason ? written[3].trim() : null });
+  }
+  return said;
 }
 const EARLIER_DIFF_LINES = 200;
 function earlierFlagEntry({ flag, diff, command }) {
@@ -9662,7 +9685,7 @@ export function registerImplTools(tools, H) {
               "## Undeclared-effect flags (answer each one)",
               "The harness found these effects outside the step's `Effects:` line. Read the changed lines of each file that reach the effect.",
               ...effectFlags.map((f) => `- ${f.id}: ${f.effect} in \`${f.file}:${f.line}\` (${f.why})`),
-              "For every one, write one line before the ATTEST line. The reason is required; an answer without it counts as unanswered:",
+              "For every one, write one line before the ATTEST line, outside any code block, quote or REPRO block. The reason is required; an answer without it counts as unanswered:",
               "`FLAG E-n: OK — <why the step needs this effect, or why the line does not reach it>` or `FLAG E-n: PROBLEM — <what the code reaches that the step does not allow>`.",
             ]
           : []),
@@ -9821,7 +9844,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per flag the prompt listed; an undeclared-effect flag E-n answered without a reason counts as unanswered). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule; an undeclared-effect flag E-n left unanswered the second time does so on every run. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false. The `EARLIER <task>/<lane>/<flag>: OK|PROBLEM` lines are read only for the flags the prompt asked about and kept in the history row (earlier_flags, answer null when there is none); they change no verdict and are never asked for again. An OK counts only before the ATTEST line that decides the verdict and outside code, images, links and titles, and clears that flag once this lane has landed in a merge, unless its branch landed only through a conflict lane.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per flag the prompt listed; an undeclared-effect flag E-n counts as unanswered without a reason in visible words, and its line is read only before the ATTEST line and outside code blocks, quotes and REPRO blocks). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). On a run with monotonic_gate: true, a FIXED verdict that leaves a flag unanswered the second time is recorded as PARTIAL (contradiction), whether or not the task has an agreed review rule; an undeclared-effect flag E-n left unanswered the second time does so on every run. A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). A must-fail twin with no `TWIN <pin>: OK|WRONG` line asks for the attestation again once (unanswered_twins); after that, a twin that is WRONG, unanswered or was not run on this head makes a FIXED verdict PARTIAL and keeps any other verdict from closing the task (unconfirmed_twins). A claim of an equivalent change with no `CLAIM <n>: EQUIVALENT|DIFFERENT|NOT SURE` line asks for the attestation again once (unanswered_claims), and so does every claim of an answer with a line outside code that is not plain, such as one with an HTML tag, a comment, an image or a link definition (unplain_line); after that, a claim that is not EQUIVALENT with a reason does the same as such a twin (unconfirmed_claims). Claims are judged only by an attestation whose attester model was checked at the assignment and still is of another, known family; any other is refused and nothing is recorded (assign_lane_attest again). A confirmed claim is kept on the task (confirmed_claims) and counts while the file's text and the change stay the same. FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false. The `EARLIER <task>/<lane>/<flag>: OK|PROBLEM` lines are read only for the flags the prompt asked about and kept in the history row (earlier_flags, answer null when there is none); they change no verdict and are never asked for again. An OK counts only before the ATTEST line that decides the verdict and outside code, images, links and titles, and clears that flag once this lane has landed in a merge, unless its branch landed only through a conflict lane.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -9867,15 +9890,15 @@ export function registerImplTools(tools, H) {
         const m = raw.trim().match(FLAG_RE);
         if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
       }
+      const verdictAt = text.split(/\r\n|\r|\n/).findLastIndex((line, i) => !fenced.has(i) && line.trim() === hit.input);
+      const effectsSaid = readEffectAnswers({ text, verdictAt, fenced });
       const answerTo = ({ id, kind }) => {
-        const line = said.get(id);
-        const given = line && kind === "undeclared_effect" && !/[\p{L}\p{N}]/u.test(line.reason ?? "") ? { ...line, reason: null } : line;
+        const given = (kind === "undeclared_effect" ? effectsSaid : said).get(id);
         return given && (given.reason || kind !== "undeclared_effect") ? given : { answer: null, reason: null };
       };
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, ...answerTo(f) }));
       const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
       const ownLines = attesterOwnLines(text);
-      const verdictAt = text.split(/\r\n|\r|\n/).findLastIndex((line, i) => !fenced.has(i) && line.trim() === hit.input);
       const earlierFlags = readEarlierAnswers({ text, verdictAt, asked: lane.attest.earlier_flags ?? [] });
       const twinAnswers = TW.readTwinAnswers({ lines: ownLines, owed: TW.owedTwins(s, task), shown: lane.attest.twins });
       const unconfirmed = twinsUnconfirmed(s, lane, task, twinAnswers);
