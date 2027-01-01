@@ -220,6 +220,12 @@ test("P-5.1 without a head, what is committed, staged, unstaged, new or deleted 
   assert.equal(runCli("--repo", dir, "--base", base, "--head", "HEAD").stdout, lines(["test/committed.test.js"]));
   const onlyNamed = JSON.parse(runCli("--repo", dir, "--changed", "src/unstaged.js", "--json").stdout);
   assert.deepEqual(onlyNamed.direct, ["test/new.test.js", "test/unstaged.test.js"]);
+  process.env.GIT_DIR = path.join(polyglot.dir, ".git");
+  try {
+    assert.deepEqual(reachableTests({ repo: dir, base }), found, "the caller's GIT_DIR names another repository");
+  } finally {
+    delete process.env.GIT_DIR;
+  }
   assert.deepEqual(reachableTests({ repo: dir, changedFiles: [] }).tests, []);
 
   git("rm", "-q", "test/same.test.js");
@@ -287,6 +293,7 @@ const EXPORTS = [
   ["const f = (a) => a;\nexport const g = f;", ["val:g"]],
   ["export const s = \"x\"\nconst hidden = 1, other = 2", ["val:s"]],
   ["export const { a, b: c, d: { e = 1 }, ...rest } = x, [g, , h = 2] = y;", ["val:a", "val:c", "val:e", "val:g", "val:h", "val:rest"]],
+  ["class C {}\nexport let z;\nexport const { length } = (a) => a;", ["val:length", "val:z"]],
   ["export class C { m(a) {} }", ["cls:C"]],
   ["function f(a) {}\nclass C {}\nconst v = 1;\nexport { f, C as D, v as \"a-b\", unknown };", ["cls:D", "fn:f:1", "val:a-b", "val:unknown"]],
   ["export { a as b, c, default as d } from \"./m\";", ["re:b:./m", "re:c:./m", "re:d:./m"]],
@@ -435,6 +442,7 @@ const CLOSURES = [
   { entry: "cycle.js", files: ["cycle.js", "other.js"], reason: null },
   { entry: "computed.js", files: ["cart.js", "computed.js", "helper.js"], reason: /^computed\.js loads a file whose name is computed$/ },
   { entry: "missing.js", files: ["missing.js"], reason: /^missing\.js imports \.\/gone\.js, which is no file of the repository$/ },
+  { entry: "link.js", files: ["link.js"], reason: /^link\.js imports gone\.js, which is no file of the repository$/ },
   { entry: "alias.js", files: ["alias.js"], reason: /^alias\.js imports #cart,/ },
   { entry: "rooted.js", files: ["rooted.js"], reason: /^rooted\.js imports \/cart\.js,/ },
   { entry: "data.js", files: ["data.js", "data.json"], reason: /^data\.json is in a language whose imports are not read$/ },
@@ -456,6 +464,9 @@ const closing = newRepo({
   "go.mod": "module ex.com/m\n", "missing.go": 'package m\nimport "ex.com/m/gone"\n', ...COMPOSER, "missing.php": "<?php\nuse App\\Gone;\n", "unloaded.php": "<?php\nrequire 'gone.php';\n",
   "missing.rs": "mod gone;\n", "loose.rs": "use crate::gone;\n",
 });
+fs.symlinkSync("gone.js", path.join(closing.dir, "link.js"));
+closing.git("add", "link.js");
+closing.git("commit", "-qm", "link");
 
 test("P-5.4 a closure holds every file found, and says why it may not be complete", () => {
   for (const ref of [null, "HEAD"]) {
