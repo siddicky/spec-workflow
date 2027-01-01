@@ -26,7 +26,7 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 - **Evidence goes stale with an imported file.** A passing check stops counting when a later merge changes a file that its step's files import, also through other files.
 - **Whole-suite runs of five more runners are blocked in Claude lanes.** In a repo with more than 15 test files, `vitest`, `jest`, `pytest`, `phpunit` and `pest` need named test files or a test-name selector. `SPEC_RALPH_ALLOW_FULL_SUITE=1` allows a full run.
 - **Fakes at the edges.** Planners, executors and reviewers are told to pass files, network and time into a module, so that unit tests use in-memory fakes. The health audit lists new tests that really sleep 50 ms or more or call a live host.
-- **Open builds** get the measurement, the prompts and the import rule too. Their steps have no declared effects, so nothing new stops them.
+- **Open builds** get the measurement, the prompts and the import rule too. Their steps have no declared effects, so no effect check stops them. The import rule can make a passing check of a build with contracts out of date, and the build then waits for a new one before it can close as complete.
 - **Start a new session after the update.** The skills need review-tracker 1.53.0.
 
 ## 0.53.0 - a build says when it did not converge, and a pull request then needs your decision (review-tracker 1.52.0)
