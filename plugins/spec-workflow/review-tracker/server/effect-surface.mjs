@@ -319,9 +319,23 @@ const matchesAtWords = (words, code, pattern, withStrings) => [...code.matchAll(
 
 const SCRIPT_MODULE_WORD = /(?<![\w$.#])(?:import|export)\b/g;
 const SCRIPT_MODULE_STATEMENT = /(?:import\b(?!\s*[.(])|export\b(?=\s*(?:type\s*)?[*{]))([^;"'`()=]*?)(?:\bfrom\s*|(?<=\bimport\s*))(["'])([^"'\n]*)\2/dy;
-const SCRIPT_LOADER = /(?<![\w$.#]|\btypeof\s+)(?:require|import|process\.getBuiltinModule)\s*\(/g;
+const SCRIPT_LOADER = /(?<![\w$#]|(?<!\.\.)\.|\btypeof\s+)(?:require|import|process\.getBuiltinModule)\s*\(/g;
 const SCRIPT_MODULE_CALL = /([\w.]+)\s*\(\s*(["'`])([^"'`\n$]*)\2\s*[,)](\s*\.\s*[A-Z])?/dy;
 const TYPE_ONLY_CLAUSE = /^\s*(?:type(?:\s+[\w$]|\s*[{*])|\{\s*(?:type\s[^,{}]*(?:,\s*|(?=\})))+\}\s*$)/;
+
+const MEMBER_READ = /\s*(?:\??\.\s*([\w$]*)|\[)/y;
+const DESTRUCTURED_INTO = /(?<=\{((?:[^{}]|\{[^{}]*\})*)\}\s*=\s*)/y;
+const ENV_KEY = /(?:^|,)\s*env\s*(?=[,:=]|$)/;
+
+function readsEnvOfRequire(code, { 0: call, index }) {
+  if (!call.endsWith(")")) return false;
+  MEMBER_READ.lastIndex = index + call.length;
+  const member = MEMBER_READ.exec(code);
+  if (member) return member[1] === "env";
+  DESTRUCTURED_INTO.lastIndex = index;
+  const keys = DESTRUCTURED_INTO.exec(code)?.[1].replace(/\{[^{}]*\}/g, "");
+  return ENV_KEY.test(keys ?? "");
+}
 
 function scriptImports(code, withStrings) {
   const nameOf = (specifier) => specifier.replace(/^(?:node|bun):/, "");
@@ -333,7 +347,12 @@ function scriptImports(code, withStrings) {
     }));
   const calls = matchesAtWords(SCRIPT_LOADER, code, SCRIPT_MODULE_CALL, withStrings)
     .filter(({ 1: loader, 4: exportedType }) => loader !== "import" || !exportedType)
-    .map((found) => ({ name: nameOf(found[3]), at: found.indices[3][0], shown: found[3] }));
+    .map((found) => {
+      const name = nameOf(found[3]);
+      const at = found.indices[3][0];
+      const readsEnv = found[1] === "require" && readsEnvOfRequire(code, found);
+      return { name, at, shown: found[3], members: readsEnv ? [{ name: `${name}.env`, at, shown: found[3] }] : [] };
+    });
   return [...statements, ...calls];
 }
 
@@ -408,7 +427,7 @@ const exactly = (...names) => new RegExp(`^${either(...names)}$`);
 const rustPaths = (...names) => named("::", ...names);
 const phpNames = (...names) => new RegExp(`^${either(...names)}(?:\\\\|$)`, "i");
 
-const SCRIPT_BARE = String.raw`(?<![\w$.#]|\bfunction\s+|\bfunction\s*\*\s*)(?:(?:globalThis|window|self|global)\s*\??\.\s*)?`;
+const SCRIPT_BARE = String.raw`(?<![\w$#]|(?<!\.\.)\.|\bfunction\s+|\bfunction\s*\*\s*)(?:(?:globalThis|window|self|global)\s*\??\.\s*)?`;
 const SCRIPT_ANY = String.raw`(?<![\w$#]|\bfunction\s+|\bfunction\s*\*\s*)`;
 const SCRIPT_CALL = String.raw`\s*(?:\?\.\s*)?\(`;
 const SCRIPT_DOT = String.raw`\s*\??\.\s*`;
@@ -434,7 +453,7 @@ const SCRIPT = {
     ),
     net: calls(
       `${SCRIPT_BARE}fetch${SCRIPT_CALL}`,
-      String.raw`(?<![\w$.#])(?:globalThis|window|self|global)${SCRIPT_DOT}fetch\b`,
+      String.raw`(?<![\w$#]|(?<!\.\.)\.)(?:globalThis|window|self|global)${SCRIPT_DOT}fetch\b`,
       String.raw`${SCRIPT_BARE}axios(?:${SCRIPT_DOT}\w+)?${SCRIPT_CALL}`,
       String.raw`${SCRIPT_BARE}https?${SCRIPT_DOT}(?:get|request|createServer)${SCRIPT_CALL}`,
       String.raw`${SCRIPT_BARE}net${SCRIPT_DOT}(?:connect|createConnection|createServer)${SCRIPT_CALL}`,

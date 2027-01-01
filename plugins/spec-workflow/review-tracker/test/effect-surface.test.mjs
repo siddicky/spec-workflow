@@ -52,6 +52,15 @@ const SOURCES = {
     ["export const got = await fetch(url);", "net", "fetch("],
     ["export const fresh = new Date();", "clock", "new Date()"],
     ['const dns = require("node:dns");', "net", "node:dns"],
+    ["export const copy = { ...process.env };", "env", "process.env"],
+    ["export const parts = [...fetch(url)];", "net", "fetch("],
+    ['export const files = { ...require("fs") };', "fs", "fs"],
+    ["export const own = [obj.fetch(url), obj?.fetch(url), this.process.env];"],
+    ['const { env } = require("node:process");', "env", "node:process"],
+    ['const { env: e = {} } = require("process");', "env", "process"],
+    ['const home = require("node:process").env.HOME;', "env", "node:process"],
+    ['const { argv: env } = require("process");'],
+    ['const { env: other } = require("process").versions;'],
   ],
   "src/b.ts": [
     ['import fs, { type Stats } from "fs";', "fs", "fs"],
@@ -62,6 +71,7 @@ const SOURCES = {
     ['import { execFileSync } from "node:child_process";', "process", "node:child_process"],
     ['import pg from "pg";', "db", "pg"],
     ['import { env } from "node:process";', "env", "node:process"],
+    ["export const all = (): string[] => [...globalThis.fetch(url)];", "net", "globalThis.fetch("],
   ],
   "src/c.py": [
     ["import json, subprocess", "process", "subprocess"],
