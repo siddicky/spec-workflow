@@ -44,8 +44,8 @@ Iterate == /\ laneStatus = "checking"
            /\ assigned' = FALSE
            /\ needsReattest' = FALSE
            /\ UNCHANGED <<taskStatus, misses, reviewRule, lastUnanswered, repeatMiss>>
-           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9172 "lane.status = "attesting";"
-           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9619 "lane.attest = {" (assign_lane_attest: no iteration resets it)
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9197 "lane.status = "attesting";"
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9650 "lane.attest = {" (assign_lane_attest: no iteration resets it)
 
 \* assign_lane_attest: a re-attestation on the same head carries the miss count. It is also taken while
 \* an attestation is in flight, and replaces that one. The new one has no re-attest mark, so a second
@@ -55,10 +55,10 @@ AssignAttest == /\ laneStatus = "attesting"
                 /\ misses' = IF needsReattest THEN 1 ELSE 0
                 /\ needsReattest' = FALSE
                 /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>
-                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9397 "if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);"
-                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9439 "const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;"
-                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9619 "lane.attest = {"
-                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9638 "flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest || twinReattest || claimReattest ? prev.flag_misses ?? 0 : 0,"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9422 "if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9464 "const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9650 "lane.attest = {"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9669 "flag_misses: reattest ? prev.flag_misses ?? 1 : planReattest || twinReattest || claimReattest ? prev.flag_misses ?? 0 : 0,"
 
 \* The first unanswered miss on a head: nothing is recorded, re-attest.
 FirstMiss(v) == /\ laneStatus = "attesting"
@@ -70,7 +70,7 @@ FirstMiss(v) == /\ laneStatus = "attesting"
                 /\ needsReattest' = TRUE
                 /\ misses' = 1
                 /\ UNCHANGED <<iter, laneStatus, taskStatus, flagged, reviewRule, lastUnanswered, repeatMiss>>
-                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9736 "const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);"
+                \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9767 "const flagReattest = unanswered.length > 0 && !(lane.attest.flag_misses >= 1);"
 
 \* record_lane_attest records the verdict. converges: the PARTIAL meets the notes-only or
 \* unconfirmed-PARTIAL conditions this model does not track (notes filed, repro classes).
@@ -93,13 +93,13 @@ Record(v, a, converges) ==
      /\ taskStatus' = IF closes THEN "done" ELSE taskStatus
      /\ laneStatus' = IF closes THEN "done" ELSE IF iter >= MaxIter THEN "returned" ELSE "checking"
      /\ UNCHANGED <<iter, flagged, misses, needsReattest, reviewRule>>
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9791 "if (stance === "FIXED" && unanswered.length && (task.review_rule || s.monotonic_gate === true)) {"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9798 "if (stance === "FIXED" && problems.length) {"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9905 "const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9918 "const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9967 "if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9969 "task.status = "done";"
-     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9977 "} else if (lane.iterations >= s.lane_iter_cap) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9822 "if (stance === "FIXED" && unanswered.length && (task.review_rule || s.monotonic_gate === true)) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9829 "if (stance === "FIXED" && problems.length) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9936 "const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9949 "const unconfirmedPartial = !notesOnly && monotonicContainer && lane.attest.stance === "PARTIAL" && !contradiction && !problems.length &&"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9998 "if (lane.attest.stance === "FIXED" || notesOnly || unconfirmedPartial) {"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10000 "task.status = "done";"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10008 "} else if (lane.iterations >= s.lane_iter_cap) {"
 
 \* A finished lane stays finished. The stutter is gated on the terminal state.
 Done == /\ laneStatus \in {"done", "returned"} /\ UNCHANGED vars

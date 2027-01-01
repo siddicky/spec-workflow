@@ -46,8 +46,8 @@ MustFix(r) == Reps(r) # {} /\ ~Capped(r)
 \* No adjudication is modeled, so a must-fix defect is unadjudicated, and that holds the gate.
 Gate == IF \E r \in Roots : MustFix(r) THEN "HELD" ELSE "OPEN"
 \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:572 "const unadjudicated = mustFix.filter((d) => d.disposition === null);"
-\* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:833 "if (h.unadjudicated.length) {"
-\* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:965 "out.gate = out.reasons.length === 0 ? "OPEN" : "HELD";"
+\* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:834 "if (h.unadjudicated.length) {"
+\* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:966 "out.gate = out.reasons.length === 0 ? "OPEN" : "HELD";"
 
 Init == /\ findings = [f \in Findings |-> [ex |-> FALSE, cyc |-> 0, cls |-> "hardening", into |-> 0, st |-> NoSettle]]
         /\ reports = {}
@@ -65,7 +65,7 @@ NewFinding(f, k) ==
   /\ reports' = reports \cup {[seq |-> seq + 1, on |-> f, kind |-> "original", cyc |-> cycle, cls |-> k]}
   /\ seq' = seq + 1
   /\ UNCHANGED <<cycle, gated, intoSettled, settledOut>>
-  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4272 "cycle_added: cycleAdded,"
+  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4283 "cycle_added: cycleAdded,"
   \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:268 "push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true, ...kinds(m) });"
 
 \* ledger_add as a duplicate of f: an independent re-report on the live root of f, in the current
@@ -75,8 +75,8 @@ ReReport(f, k) ==
   /\ reports' = reports \cup {[seq |-> seq + 1, on |-> Root(f), kind |-> "re-report", cyc |-> cycle, cls |-> k]}
   /\ seq' = seq + 1
   /\ UNCHANGED <<findings, cycle, gated, intoSettled, settledOut>>
-  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4226 "const orig = liveFinding(state, params.duplicate_of);"
-  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4236 "G.recordReport(state, orig, {"
+  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4237 "const orig = liveFinding(state, params.duplicate_of);"
+  \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:4247 "G.recordReport(state, orig, {"
   \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:270 "if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false, ...kinds(r) });"
 
 \* link_duplicate f into the live root of g, before or after the cycle's wave gate: f must be unmerged
@@ -91,7 +91,7 @@ Link(f, g) ==
      /\ intoSettled' = (intoSettled \/ laterProd(f, findings[o].st))
      /\ settledOut' = (settledOut \/ laterProd(o, findings[f].st))
      /\ UNCHANGED <<reports, seq, cycle, gated>>
-     \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:5504 "if (f.merged_into) throw new ToolError(`${f.id} is already merged into ${f.merged_into}`);"
+     \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:5515 "if (f.merged_into) throw new ToolError(`${f.id} is already merged into ${f.merged_into}`);"
      \* mirrors: plugins/spec-workflow/review-tracker/server/gate-model.mjs:183 "f.merged_into = into.id;"
 
 \* record_wave_gate settles every capped defect that no settlement covers: on its root, with the
@@ -103,11 +103,11 @@ WaveGate ==
        THEN [findings[f] EXCEPT !.st = [has |-> TRUE, c |-> cycle, keys |-> {x.seq : x \in Reps(f)}]]
        ELSE findings[f]]
   /\ UNCHANGED <<reports, seq, cycle, intoSettled, settledOut>>
-  \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:11377 "if (!d.capped_settled) d.root.capped_settled = { cycle: gs.cycle, reason: d.capped_reason, settled_at: H.nowIso(), wave: wave.n, settled_report_keys: d.reports.map(GM.reportKey) };"
+  \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:11418 "if (!d.capped_settled) d.root.capped_settled = { cycle: gs.cycle, reason: d.capped_reason, settled_at: H.nowIso(), wave: wave.n, settled_report_keys: d.reports.map(GM.reportKey) };"
 
 NextCycle == /\ gated /\ cycle = 1 /\ cycle' = 2 /\ gated' = FALSE
              /\ UNCHANGED <<findings, reports, seq, intoSettled, settledOut>>
-             \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:1314 "state.cycle += 1;"
+             \* mirrors: plugins/spec-workflow/review-tracker/server/review-tracker.mjs:1321 "state.cycle += 1;"
 
 \* The run ends after cycle 2's gate. The stutter is gated on that terminal state.
 Done == /\ gated /\ cycle = 2 /\ UNCHANGED vars
