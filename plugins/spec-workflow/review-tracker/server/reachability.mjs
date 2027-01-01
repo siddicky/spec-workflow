@@ -664,13 +664,13 @@ const SCRIPT_TEST_MARK = /\.(?:test|spec)(?=\.)/g;
 const isTestName = (name) => SCRIPT_TEST_NAME.test(name) || TEST_PATH_RE.test(name.replace(SCRIPT_TEST_MARK, ""));
 
 /**
- * A matcher for the repository's own files that a test runner takes by their name, or that a glob names. A helper, a
- * fixture or a snapshot beside the tests is none. A Rust file in a test folder is one when it holds tests.
+ * A matcher for the repository's own files that a test runner takes by their name, or that a glob names, and for
+ * Rust files that hold tests. A helper, a fixture or a snapshot beside the tests is none.
  */
 function testFileMatcher(testGlobs) {
   const globs = testGlobs.map(globToRe);
   const isConventional = (file, holdsRustTests) =>
-    isTestName(basename(file)) || IN_RUNNER_FOLDER.test(file) || (holdsRustTests && TEST_PATH_RE.test(file));
+    isTestName(basename(file)) || IN_RUNNER_FOLDER.test(file) || holdsRustTests;
   return (file, { holdsRustTests = false } = {}) => !INSTALLED_PACKAGE.test(file)
     && (globs.some((glob) => glob.test(file)) || (!IN_FIXTURE_OR_DOT_FOLDER.test(file) && isConventional(file, holdsRustTests)));
 }

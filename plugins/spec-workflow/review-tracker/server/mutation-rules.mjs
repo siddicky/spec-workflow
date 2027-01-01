@@ -318,8 +318,9 @@ class ScriptReader {
   }
 
   #read(at) {
+    const startsInErasedBody = this.#frame.isErased;
     const end = this.#readToken(at);
-    return this.#isErased ? this.#hide(at, end, ERASED) : end;
+    return startsInErasedBody || this.#isErased ? this.#hide(at, end, ERASED) : end;
   }
 
   #readToken(at) {

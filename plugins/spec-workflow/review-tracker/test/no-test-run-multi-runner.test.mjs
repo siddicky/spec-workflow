@@ -74,18 +74,21 @@ test("P-6.1: a bare run of the five runners is blocked in a repository with 16 t
     assert.equal(ran.status, 2, command);
     assert.ok(ran.stderr.includes(REACHABLE_TESTS), ran.stderr);
   }
-  const git = spawnSync("git", ["init", "-q", layouts[1]], { encoding: "utf8", env: cleanChildEnv() });
-  assert.equal(git.status, 0, git.stderr);
+  const spacedRepo = makeRepo("shop api", numbered(16, (i) => `test/t${i}.test.js`));
+  for (const dir of [layouts[1], spacedRepo]) {
+    const git = spawnSync("git", ["init", "-q", dir], { encoding: "utf8", env: cleanChildEnv() });
+    assert.equal(git.status, 0, git.stderr);
+  }
   const spacedHookDir = path.join(T.root, "Plugin Cache/companions/_shared");
   fs.mkdirSync(spacedHookDir, { recursive: true });
   fs.copyFileSync(path.join(HOOK_DIR, "no-test-run.mjs"), path.join(spacedHookDir, "no-test-run.mjs"));
   fs.symlinkSync(path.resolve(HOOK_DIR, "../../bin"), path.resolve(spacedHookDir, "../../bin"));
-  for (const hookDir of [HOOK_DIR, spacedHookDir]) {
-    const { stderr } = runHook("jest", layouts[1], {}, hookDir);
+  for (const [hookDir, command, cwd] of [[HOOK_DIR, "jest", layouts[1]], [spacedHookDir, "jest", layouts[1]], [HOOK_DIR, "cd 'shop api' && jest", T.root]]) {
+    const { stderr } = runHook(command, cwd, {}, hookDir);
     assert.ok(stderr.includes(path.resolve(hookDir, "../../bin/reachable-tests.mjs")), stderr);
     const [, advised, ...rest] = stderr.split("`");
     assert.equal(rest.length, 1, stderr);
-    const listed = spawnSync(advised, { shell: true, cwd: layouts[1], encoding: "utf8", env: cleanChildEnv() });
+    const listed = spawnSync(advised, { shell: true, cwd, encoding: "utf8", env: cleanChildEnv() });
     assert.equal(listed.status, 0, listed.stderr);
   }
 
