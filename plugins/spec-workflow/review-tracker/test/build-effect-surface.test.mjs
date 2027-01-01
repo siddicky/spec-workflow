@@ -211,6 +211,26 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
   const forms = parsePlan(planText(Object.keys(WRITTEN).map((effects, i) => ({ file: `src/w${i}.mjs`, effects }))), process.env.PATH, repo);
   const isUnknown = (step) => forms.problems.some((problem) => problem.startsWith(`step ${step}: Effects: unknown effect`));
   assert.deepEqual(forms.tasks.map((task, i) => (isUnknown(i + 1) ? null : task.declared_effects)), Object.values(WRITTEN));
+
+  const prose = planText([
+    { file: "src/p1.mjs", body: filler, below: ["- Effects: while any change is blocked, `close` refuses"] },
+    { file: "src/p2.mjs", effects: "**Effects:**", below: ["- `src/unlisted.mjs`"] },
+    { file: "src/p3.mjs", effects: "Effects: fs", below: ["Effects: the reader sees the new file"] },
+    { file: "src/p4.mjs", effects: "Effects: filesystem" },
+  ]);
+  const prosePlan = path.join(repo, "prose.plan.md");
+  write(prosePlan, prose);
+  const parsedProse = parsePlan(prose, process.env.PATH, repo);
+  assert.doesNotMatch(parsedProse.tasks[0].step_text, /while any change/, "a prose line past the cut is not kept");
+  assert.deepEqual(parsedProse.tasks[1].files_line, ["src/p2.mjs"], "a prose line ends the Files list as any text line does");
+  for (const { tasks, problems, warnings } of [parsedProse, previewOf(prosePlan, repo)]) {
+    assert.deepEqual(tasks.map((task) => task.declared_effects), [null, null, ["fs"], []]);
+    assert.deepEqual(problems.filter((problem) => /effect/i.test(problem)), ['step 4: Effects: unknown effect "filesystem": use none, or some of fs, net, clock, env, process, db, deps']);
+    const read = warnings.filter((warning) => /effects/i.test(warning));
+    assert.deepEqual(read.map((warning) => warning.match(/^step \d+: /)?.[0]), ["step 1: ", "step 2: ", "step 3: "]);
+    ["- Effects: while any change is blocked", "**Effects:**", "Effects: the reader sees"].forEach((start, i) => assert.ok(read[i].includes(start), read[i]));
+    for (const warning of read) assert.match(warning, /read as text.*Effects: none/);
+  }
 });
 
 test("P-2.2 an undeclared dependency change stops the iteration on git's facts, and an approval of the file lets it through", async () => {
