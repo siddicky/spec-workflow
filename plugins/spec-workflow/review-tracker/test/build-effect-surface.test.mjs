@@ -37,13 +37,14 @@ const planText = (steps, { repos = false, extra = [] } = {}) => lines(
   ...(repos ? ["## Repos", "", ...steps.map(({ repo }) => `- \`${repo}\` the ${repo} repo`), ""] : []),
   "## Steps",
   "",
-  ...steps.flatMap(({ effects, repo, file, dependsOn = "none", body = [] }, i) => [
+  ...steps.flatMap(({ effects, repo, file, dependsOn = "none", body = [], below = [] }, i) => [
     `### Step ${i + 1}. Step ${i + 1}`,
     `Depends on: ${dependsOn}`,
     ...(repo ? [`Repo: ${repo}`] : []),
     `Files: \`${file}\``,
     ...body,
     ...(effects === undefined ? [] : [effects]),
+    ...below,
     "",
   ]),
   "## AC trace table",
@@ -156,7 +157,7 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
   const beforeBody = "Step 4\nDepends on: none\nFiles: `src/f4.mjs`\n";
   const filledToTheLimit = "a".repeat(STEP_CLIP - beforeBody.length);
   const text = planText([
-    { file: "src/f1.mjs", effects: "Effects: none" },
+    { file: "src/f1.mjs", effects: "Effects: none", below: ["- `src/unlisted.mjs`"] },
     { file: "src/f2.mjs", effects: "- **Effects:** `fs`, clock", body: filler },
     { file: "src/f3.mjs", effects: "Effects: env, teleport" },
     { file: "src/f4.mjs", body: [filledToTheLimit, "past the limit"] },
@@ -177,6 +178,7 @@ test("P-2.1 a plan's Effects lines become each task's declared effects, a wrong 
     assert.deepEqual(warnings.filter((warning) => /effects/.test(warning)).map((warning) => warning.split(",")[0]), ["step 6: declares the effects net and delivers AC-6"]);
     assert.deepEqual(tasks[6].depends_on, ["T-1", "T-5"]);
   }
+  assert.deepEqual(parsed.tasks[0].files_line, ["src/f1.mjs"], "a path below the Effects line is not one of the step's Files");
   assert.equal(parsed.tasks[3].step_text, `${beforeBody}${filledToTheLimit}`);
   assert.match(preview.tasks[3].clipped, new RegExp(`^step text cut at ${STEP_CLIP} chars`));
   assert.equal(preview.tasks[0].clipped, undefined);
@@ -467,12 +469,13 @@ test("P-3.2 the report states the effect surface between the run's own lines and
   changeState(run, gated, (state) => {
     state.base_sha = unreadable;
     state.lanes[0].attest = JSON.parse(beforeAnswer).lanes[0].attest;
+    delete state.lanes.at(-1).attest;
   });
   const [, , notMeasured, ...flags] = sectionFrom(await reportOf(run, "aborted"), "## Effect surface").split("\n");
   assert.match(notMeasured, new RegExp(`^- not measured: .*${unreadable}`));
   assert.deepEqual(flags, [
     ...ANSWERED.slice(0, 2), "- FLAG L-1/E-1 fs `src/f1.mjs:1`: UNANSWERED", "- FLAG L-1/E-2 net `src/f1.mjs:2`: UNANSWERED", ...ANSWERED.slice(2),
-  ], "a review without a record, in a report that cannot measure the build");
+  ], "a review without a record and a lane without a review, in a report that cannot measure the build");
 });
 
 test("P-3.2 a build of two repos that changed the same path reports each repo's own effects, dependencies and answers", async () => {
