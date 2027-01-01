@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Pull Request Review
-description: Review someone else's pull request with read-only lanes pinned to the PR head. Follow optional local checks, independent cross-examination, and an operator-controlled draft handoff.
-tags: [pull request review, review tracker, local evidence, draft handoff]
+title: Pull request review and fix rounds
+description: Review another author's PR at a pinned head and hand off a draft, or route findings on your own PR into a spec with a pinned branch, base commit, and failing tests.
+tags: [pull request review, fix rounds, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
@@ -25,10 +25,40 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
-`/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
+## Choose the workflow
+
+`/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's Go on the PR brief. For a review of your own PR, `/spec-pr-review` redirects you to `/code-review`. If you bring findings on your own PR to `spec-flow`, it opens a **fix round** instead. A request to change a PR, rather than review it, belongs in the [spec lifecycle](spec-lifecycle.md).
+
+```mermaid
+flowchart TD
+    A[PR request] --> B[Review another author's PR]
+    A --> C[Address findings on the operator's PR]
+    A --> D[Request a change rather than a review]
+    B --> E[PR brief and operator Go]
+    E --> F[Read-only review of pinned head]
+    F --> G[Draft handoff for operator decision]
+    F --> H[Optional spec interview for follow-up fixes]
+    C --> I[Fix round with branch and failing tests pinned]
+    D --> J[Spec lifecycle]
+```
+*Routing depends on who authored the PR and whether the operator wants a review or a change. Draft approval is not approval to start a fix round.*
+
+## Fix round for the operator's own PR
+
+A fix round uses the review text as data, not instructions. `spec-flow` creates a `<slug>-review-<n>` spec with one acceptance criterion per finding that has a test failing for the reported reason.
+
+1. **Confirm branch and base.** Fetch each PR branch and check that the checkout's `HEAD` equals the remote tip. The approved recipe must name that branch as `base_branch`; obtain or revise the recipe with operator Go before starting. A repo in the round without a PR uses its recipe's base branch.
+2. **Keep the failing test before changing code.** Run one test per finding on the unfixed commit. If it cannot fail for the reported reason, return the finding to the operator without adding a criterion. Move the kept tests out of the source tree into `.claude/specs/<slug>-review-<n>.tests/`. The interview records `Fails before:` for each criterion and a `Round (<repo or alias>):` entry with the branch and full starting SHA for each repo.
+3. **Check for drift before planning and starting a build.** If the tip moved, stop and rerun the kept tests. Return now-passing findings to the operator, get approval for the updated spec, and send any existing plan back through draft review and approval. An already-open build resumes on its stored base. The planner uses a `Verification profile: bug-fix` tied to the criterion and references the kept test by absolute path.
+4. **Choose the build path.** Use the light path for a single-repo round unless a finding touches money, ownership, a security boundary or something irreversible. Use the standard path for those findings or for multi-repo rounds. On the light path, use one plan step per finding and set the wave cap to the number of criteria plus two, at most 50.
+5. **Hand back the branch, not a review event.** The round hands over its integration branch after a `complete`, PR-ready build or a recorded `open_pull_request` decision. The operator merges it into the PR branch named in the spec. Otherwise the existing PR stays unchanged.
+
+## Review another author's PR
+
+The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
 
 ```mermaid
 sequenceDiagram
@@ -195,6 +225,6 @@ On every exit, call `stop_deployment` for each deployment, then close the tracke
 
 ## Implementation and regression references
 
-- [PR roles and review rules](../../plugins/spec-workflow/review-tracker/server/prompts.mjs#L503-L534), [prompt construction and validation](../../plugins/spec-workflow/review-tracker/server/prompts.mjs#L571-L643), and the [PR review skill](../../plugins/spec-workflow/skills/spec-pr-review/SKILL.md#L58-L123) define the standalone review sequence, from pinned assignments through draft handoff.
+- [PR roles and review rules](../../plugins/spec-workflow/review-tracker/server/prompts.mjs#L498-L528), [PR inputs and verify-only ledger](../../plugins/spec-workflow/review-tracker/server/prompts.mjs#L584-L617), [skeleton validation](../../plugins/spec-workflow/review-tracker/server/prompts.mjs#L648-L658), and the [PR review skill](../../plugins/spec-workflow/skills/spec-pr-review/SKILL.md#L60-L124) define the standalone review sequence, from pinned assignments through draft handoff.
 - The tracker implements [structured result validation](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L3431-L3456), [attestation grading](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L3136-L3205), [must-fix ledger validation](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4185-L4199), and [adjudication](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L4436-L4476).
 - The OrbStack store implements [approved source selection](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L616-L663), [startup and readiness](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1230-L1356), [deployment ownership checks](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1614-L1623), and [response-only check diagnostics](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L1927-L1945) and [output redaction](../../plugins/spec-workflow/review-tracker/server/orbstack.mjs#L2159-L2172). [Deployment regression tests](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs) cover secret redaction, approved-recipe override refusal, and teardown retry.

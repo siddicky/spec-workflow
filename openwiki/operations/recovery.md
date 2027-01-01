@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Recovery and Known Limits
+title: Recovering held and interrupted runs
 description: Diagnose stalled, paused, or unverified runs from tracker state and worker evidence. Distinguish stale verdicts, invalid plans, failed checks, and operator holds from failures a retry can resolve.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-1332e69e0f042bbcb7f49fb1
     resource: repo://.claude/specs/harness-realign.known-issues.md
@@ -69,6 +69,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/ready-time.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-eac998be69c6cc7ebc5a01d3
+    resource: repo://plugins/spec-workflow/review-tracker/server/ship-record.mjs
   - id: openwiki-source-5f65cecad6c2d6409248f953
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-cleanup.mjs
   - id: openwiki-source-511f40d7bc72a563f579b310
@@ -95,7 +97,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -109,7 +111,7 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and the active `server_version`. Plugin **0.52.0** bundles tracker **1.51.0**. The stage 2 and 3 skills require tracker **1.51.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.51.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. Plugin **0.53.0** bundles tracker **1.52.0**. The stage 2 and 3 skills require tracker **1.52.0 or later**, including light and workspace runs. `spec-flow` also requires `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger`, and `ship_decision` in `list_runs.capabilities`. If the version is missing or too low, or any required capability is missing, it reports a blocker and withholds Go even under `--auto`. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.52.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. The current plan-review and build skills also request `reachability_rules: true` and check that a fresh creation echoes it. If it does not, stop before assigning workers and check the tracker version again. `spec-ralph` additionally requires the `plan_adherence` capability and checks that fresh builds echo both `monotonic_gate: true` and `plan_adherence: true`. When a hold policy is set or saved, `spec-ralph` also checks for `hold_policy`, and for `hold_timeout` when the policy is `ask_timeout` or `always_back`. Resume keeps the saved settings; it does not opt an older run into new rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Treat resume notes as snapshots, not instructions.** Recording a wave gate writes `resume-wave-<n>.json` in the run output directory. On a mid-wave takeover, call `write_impl_resume_note {run_id}` to regenerate `resume-current.json`. Before launching or recording anything, reconcile the note with live `impl_status`, the linked gate's `next_action`, the owner of `dispatch.lock`, and current attempt IDs. A note does not transfer ownership or make an old result current.
 
@@ -218,7 +220,10 @@ If an ADOPTED finding's fix landed and was verified in an earlier cycle but has 
 
 ```mermaid
 flowchart TD
-    Status["Read tracker status and assigned artifacts"] --> Triage{"Which operation needs recovery?"}
+    Status["Read tracker status and assigned artifacts"] --> Closed{"Run closed?"}
+    Closed -->|Yes| Outcome["Read the close outcome and report"]
+    Outcome -->|Build did not converge| Decision["Review unfinished work and get the operator's PR decision"]
+    Closed -->|No| Triage{"Which operation needs recovery?"}
     Triage -->|Lane plan deviation| Policy{"Saved hold policy?"}
     Policy -->|Ask or ask timeout| Held["Check the hold and follow the operator or timeout path"]
     Policy -->|Always back or auto policy| Rule{"Rule 5 qualifies?"}
@@ -293,6 +298,16 @@ Pause, reset, retry, abort and cleanup are different operations: none grants mis
 **A verification repair may list several commands.** When no same-wave retry is pending, merge recording can group unowned failures into one repair if the commands ran in the same repo and have equivalent, complete failure signatures (including supported TAP evidence). Refused baseline comparisons, non-runs, timeouts and truncated evidence do not justify grouping. Fix the shared cause but run every command retained in the repair; one command passing does not settle the others. Checks waiting for unlanded producers are deferred, not grouped as repairs.
 
 **If merge recording itself is still running, poll it rather than reassigning the merge.** `record_wave_merge` can return `pending: true` with a `job_id` while the tracker collects runtime proof. `impl_status.merge_recording` shows the active job; call `record_wave_merge` again for the same run on the same tracker until it completes. `async: true` returns without waiting; `wait_sec` bounds the wait in that call, not the verification job. Dispatch waits when it sees active merge recording.
+
+## Read a closed build before deciding whether to ship
+
+A pause or hold leaves a run open. A successful `close_impl_run` is terminal for ordinary recovery: don't dispatch another worker or retry verification on that closed run. `complete` requires the tracker’s completion checks; `wave_cap` requires reaching the cap and having no lanes in flight; `aborted` stops recorded running lanes. Closing does not push anything. The remote-only reopening path below is a specific exception, not a general resume command.
+
+For builds with `ship_decision`, a non-complete close returns `not_converged` and writes **Did not converge** in the report. Read it for open tasks, failed or deferred checks, merge conflicts or errors, missing merge or gate verdict, unresolved gate findings, and unsettled contract clauses. The snapshot uses the latest recorded merge, including archived evidence when a retry has not yet recorded a replacement. This is a handoff of unfinished work, not approval to ship.
+
+Read `owner_questions` and `pull_request.decision_needed` separately. A non-complete close needs an explicit operator decision even if there are no owner questions; a complete build can still have questions about marked known issues or unfiled hold-policy issues. These questions do not hold the build open. Once the build is closed, record the operator's `open_pull_request` or `no_pull_request` with `record_ship_decision {run_id, decision, by, reason, answers}`. Each answer names `known_issue_id`, `ships`, `by`, and the owner's `words`. An `open_pull_request` decision is refused if an open marked issue lacks a latest `ships: true` answer or a hold-policy issue has not been filed. The tracker keeps earlier decisions and updates the report's **Pull request** section; it never opens, pushes, or merges a PR. Older builds without `ship_decision` keep their saved rules. See [The decision on a pull request](../../docs/how-it-works.md#the-decision-on-a-pull-request) and the [close report rules](../../plugins/spec-workflow/review-tracker/server/ship-record.mjs#L33-L105).
+
+If a later build has replaced the checkout's report, use `list_runs.record_path` to find this run's private copy under `records/<run_id>/` in the tracker state directory. The tracker copies the record at creation, after recorded wave merges, at close, and after a ship decision.
 
 ## Remote holds and cleanup
 

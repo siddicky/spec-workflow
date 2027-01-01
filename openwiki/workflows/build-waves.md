@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Build Waves
+title: Build waves and close gates
 description: How Spec Ralph takes an approved plan through environment preflight, isolated worktree lanes, plan-adherence holds, and merged verification to a local branch and a revision-bound proof report.
 tags: [spec-workflow, build-waves, verification, local-deployment]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -39,13 +39,15 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/plan-hold-test-code.test.mjs
   - id: openwiki-source-388c3eedaf6b592d0e041bf9
     resource: repo://plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs
+  - id: openwiki-source-d19fb44d91b4d5e68d723d3f
+    resource: repo://plugins/spec-workflow/review-tracker/test/ship-record.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-fce4728ddc5e02abc2e2e380
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 `/spec-ralph` takes an approved plan and hands back a **local integration branch**, not a publication. The [Spec Ralph skill](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md) drives the loop; the [tracker](../architecture/tracker-runtime.md) owns the task, lane, wave, and gate state. An assignment prepares files and returns a command. Launching the command produces an artifact; the matching `record_*` call validates it and advances tracker state. A worker exiting successfully is not itself an acceptance verdict.
@@ -158,13 +160,17 @@ sequenceDiagram
         T-->>O: Refuse complete and report blockers
     else Close accepted
         T-->>O: Local branch and report
+        opt Operator decision needed after close
+            O->>T: Record ship decision and owner answers
+            T-->>O: Update the report without publishing
+        end
     end
 ```
 *Figure: Tracker record calls validate lane, merge, and gate evidence before the orchestrator can proceed to the next wave or close.*
 
 ## Before opening a build
 
-Start from a plan marked `APPROVED by user`, with no tracked checkout changes. Pass the operator's login `PATH` as `path_env` so command resolution and the workers use the same environment. The skill checks `list_runs.server_version` and passes `min_server_version: "1.51.0"` for new builds. The approved plan is hash-locked; a changed plan is not a way to change an open run. See [Plan Review](plan-review.md) for plan approval and [Spec Lifecycle](spec-lifecycle.md) for the build checkpoint.
+Start from a plan marked `APPROVED by user`, with no tracked checkout changes. Pass the operator's login `PATH` as `path_env` so command resolution and the workers use the same environment. The skill checks `list_runs.server_version` and passes `min_server_version: "1.52.0"` for new builds. The approved plan is hash-locked; a changed plan is not a way to change an open run. See [Plan Review](plan-review.md) for plan approval and [Spec Lifecycle](spec-lifecycle.md) for the build checkpoint.
 
 1. **Approve each repo's recipe outside the build.** For a hand-written `<repo>/.spec-ralph/environment.json`, the operator runs the exact command the tracker prints. [approve-environment.mjs](../../plugins/spec-workflow/review-tracker/bin/approve-environment.mjs) prints what will run, requires terminal input and the first eight SHA-256 characters, and records approval for the full hash. This is an operator checkpoint, not authentication of the typist or a trial of the environment. Alternatively, [/spec-environment](../../plugins/spec-workflow/skills/spec-environment/SKILL.md) shows the recipe to the operator before writing it and uses `check-environment.mjs --trial --expect <sha8> --approve` to approve the exact recipe hash after a full trial pass. Neither path grants a build preflight pass. The build neither edits nor approves recipes. See [Approved Environments](../architecture/approved-environments.md) for the recipe and approval model. Each checkout's `HEAD` must be at the tip of its recipe's `base_branch`. Setup commands, ignored secret files, tool probes, and the inline Compose model come from the recipe; `setup_cmds`, `runtime.recipe`, and `runtime.compose_file` are not overrides. A changed recipe needs fresh approval. To use the new hash, start a fresh build rather than resuming one pinned to the old hash.
 2. **Define the local proof at creation.** [`newRulesProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5517) enforces the recipe and reason rules; [`runtimeProblems` and `requiredClaims`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5737-L5786) define and validate the coverage set. Supply `runtime.checks`, `runtime.manual_checks`, or an operator-provided `unprovable` reason for **every** acceptance criterion (AC), pin, approved Verification command, and plan step with no local check of its own (use its task ID). That includes a step with no AC and one covered only by a shared AC delivered by several steps. Rules 2 enforces coverage even without the coverage flag. The tracker rejects an automatic check paired with a structured manual procedure for the same claim. It also accepts legacy nonempty text procedures, which are exempt from that overlap validation. A Verification item marked `[manual:name]` must have a manual procedure and cannot have an automatic check or use `unprovable` in place of the procedure. For other eligible claims, an `unprovable` reason excludes both check types and removes the receipt obligation; pass the operator's words unchanged and never invent a reason to unblock a run.
@@ -329,7 +335,7 @@ For the original-base route, use `start_deployment` with the **build run ID** an
 
 See [Build Evidence](build-evidence.md) for how the tracker classifies proof. The checks below determine whether the workflow can close.
 
-[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6769-L6837) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. An earlier test-edit flag can still block a required contract clause at close even when the merge and gate passed; accepting the task is not a ruling on the flag. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
+[`completeBlockers`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6842-L6914) serves both `impl_status` and `close_impl_run outcome=complete`. `earlyCompleteBlocker` catches publication holds and missing or outdated verification; `mainCompleteBlockers` checks the recorded merge, gate, and current integration state. A held lane also blocks completion as an in-flight lane. An earlier test-edit flag can still block a required contract clause at close even when the merge and gate passed; accepting the task is not a ruling on the flag. The latest wave must have a recorded, passing merge without conflicts, errors or deferred checks, and its gate must be `OPEN`. Open tasks, in-flight lanes, unresolved publication holds, or changes to obligations after merge assignment also block completion. The tracker revalidates the merge revision and check environments. Each Verification obligation must be verified or waived. Outside proposal-gate mode, a deferred finding linked as a known issue also blocks completion if its matching row is absent from the known-issues file on the merged revision.
 
 **Completion rechecks proof, not just the merge's passing status.** It takes the latest qualifying receipt per required claim on the current merged revision and requires that receipt to be verified. Qualifying receipts must match the merged target and source and use the recipe approved now and pinned at creation. A later blocked or contradicted receipt for that claim on the same target and source supersedes an earlier verified one. The same guard revalidates **every claim recorded in the latest wave's merge evidence**, including claims outside the original plan coverage set. `record_wave_gate` also rechecks the evidence for a passing merge. For attended user-visible changes the skill calls for a QA pass on the merge worktree before close; the unattended path reports that interactive QA was not run.
 
@@ -337,6 +343,14 @@ Close returns the branch `spec-ralph/<slug>-<run8>/integration` and its head (on
 
 <!-- openwiki: broken internal link [../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs] file "../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs" does not exist. Fix the href or restore the target, then delete this comment. -->
 For `rules: 2`, `proofSection` opens the report immediately after the title. **Not shown locally** lists all operator-given reasons separately (`none` if there are no reasons). If any Verification obligation is waived, the section also lists the verified Verification obligations separately. The **Criterion / Proof / Revision** table has one row per AC in plan order. It uses receipt IDs and the revision from the **last recorded merge** (all repo aliases and heads for a workspace), overlaid with any final manual receipts saved at successful close. It does not look up live receipts or fall back to an earlier wave's success. An excused AC shows `not shown locally: <reason>`; an AC without a recorded receipt reads `no proof recorded`. Both show `-` for the revision. Legacy reports omit `## Proof`. [proof-report.test.mjs](../../plugins/spec-workflow/review-tracker/test/proof-report.test.mjs) covers two-wave, workspace, excused, aborted, and legacy reports.
+
+### Close is not a ship decision
+
+`complete` certifies convergence. `wave_cap` requires the current wave to reach the saved cap and no lane to be in flight. `aborted` can stop a build before convergence and terminates running lane processes. A pause leaves the build open; it is not an abort. All close outcomes hand off local state without publishing.
+
+For builds with `ship_decision: true`, before **any** close, file each `plan_hold_known_issues` entry once in the known-issues file, linking its `PH-n` and build ID. Mark the Trigger of new money, compliance, or trust and safety issues with the appropriate owner mark. The mark does not stop implementation. After `wave_cap` or `aborted`, report `not_converged`, `owner_questions`, and `pull_request.why`. **Did not converge** names outstanding work such as open tasks, failed checks from the latest merge, open findings, and unfulfilled contract clauses. It is not a report of every historical failure. See the [ship-record tests](../../plugins/spec-workflow/review-tracker/test/ship-record.test.mjs#L104-L147).
+
+When `pull_request.decision_needed` is true, an attended session asks the operator and records their answer with `record_ship_decision` on the closed run. An unattended session leaves that decision to the operator. The tool records `open_pull_request` or `no_pull_request` with the decision maker and reason, plus any owner answers (`known_issue_id`, `ships`, `by`, `words`). To record `open_pull_request`, each marked issue needing an answer must have a latest `ships: true` answer, and hold-policy issues must be filed. The latest decision and latest answer per issue count; previous entries remain in history. This updates the report's **Pull request** section and does not open a PR, push, merge, or turn an unconverged close into `complete`. Earlier builds without `ship_decision` keep their original close rules.
 
 ### Build receipts and verification-map credit are separate
 

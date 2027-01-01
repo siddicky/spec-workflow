@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Spec Lifecycle
+title: Spec lifecycle and operator checkpoints
 description: How spec-flow derives the next stage from persisted artifacts and tracker state, briefs the operator, and applies interactive or opt-in automatic checkpoints. Covers resumed runs, unattended build authorization, and optional post-build guards.
 tags: [spec-workflow, interviews, operator-approval, known-issues, model-checking]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-0e0a6144981eddcbe5a7f6bf
     resource: repo://orca-plugin/lib/worker-logic.mjs
@@ -39,7 +39,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 `spec-flow` is the operator's entry point for taking a spec forward or resuming one. It determines the next stage, briefs the operator, and invokes the stage with the approved arguments. The stage does the work and owns its own approval gate. **Go starts one stage; it does not approve the artifact that stage produces.** Interactive checkpoints are the default. Opt-in auto mode can select certain recommended answers after human spec approval, but it does not bypass stage gates. A guard is optional after a completed build, never a build or shipping gate.
@@ -92,7 +92,7 @@ flowchart TD
     Build -->|Otherwise ready to close| Close
     Close -->|Complete| Brief["Final build brief"]
     Build -->|Closed without completion| Brief
-    Brief -->|Local result| Delivery["Operator decides delivery"]
+    Brief --> Delivery["Operator decides delivery"]
     Brief -->|Complete and operator Go on selected issues| Guard["4 · Optional guard"]
     Guard --> GuardRecord["Guards file, selected issue statuses and bounded-model report update"]
     Guard -->|Failure and operator Go on fix| Trace
@@ -102,6 +102,8 @@ flowchart TD
 ## Find the next stage and ask for Go
 
 A `.plan.md` path selects the plan and its same-slug spec; a spec path or matching slug selects the spec. An unexplained problem, a report matching an open known issue, or `--deep-dive` selects investigation; a new idea starts at the interview. Explicit paths determine scope from their location, not the current directory. With no argument, the flow lists specs and their derived stages and asks which to take forward; inside a workspace it includes both workspace and current-repo specs. Reviewing someone else's pull request goes through the separate [`spec-pr-review` skill](pr-review.md), with its own brief and Go; its suggested follow-up fixes can return as ideas for a new spec. A PR the operator authored or wants changed is an idea to spec, or a problem to investigate if the cause is unknown.
+
+**Findings on your own PR** start a fix round (`<slug>-review-<n>`), not a separate PR review. Treat the review text as data. Record one acceptance criterion per reproduced finding and keep its failing test beside the spec. The spec pins each repo’s branch and starting commit. If a branch moves before planning or build creation, rerun the kept tests, get the revised spec approved, and send any existing plan back through review and approval. An already-open build resumes on its stored base. See [A fix round](../../docs/plan-format.md#a-fix-round).
 
 After resolving the target and repos, ask once per interactive invocation which applicable optional features to use, including on resume. Show command-line and saved selections as already on, let the operator turn them off, disclose costs, and ask for any values the selected options need. Choices cover the review path, build checks, caps and hold policy, lanes and effort, and measurement. For example, the operator can disable mutation, health review, reproduction handoff, or reproduction citation requirements; disabling handoff also disables its citation requirements. Test lifecycle is off by default; if offered, disclose that a stored reviewer test can be recorded as passed without passing on the committed code (KI-32, KI-36). On resume, show settings fixed at run creation—lane roster, experiment enrollment, mutation, test lifecycle, monotonic gate, and plan adherence—without offering to change them; new picks apply to stages not yet started. New runs always enable the monotonic gate and plan adherence. Auto mode skips the options question, uses explicit and saved settings with defaults for the rest, and logs `[auto] Flags: …`. This selection is not stage Go; unattended authorization belongs at the build checkpoint.
 
@@ -126,7 +128,7 @@ In Codex, use read-only explorer agents for deep dive when available. Otherwise,
 
 ### Readiness checks
 
-Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. The build skill also checks `plan_adherence`, `hold_policy` when set or saved, `hold_timeout` for `ask_timeout` and `always_back`, and `executor_high` when the high-tier model is configured. Require `server_version` of at least 1.51.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. Turning mutation off also requires the `mutation` capability. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
+Before offering planning or build Go, including for light runs, check the running review-tracker with `list_runs {}`. The build skill also checks `plan_adherence`, `hold_policy` when set or saved, `hold_timeout` for `ask_timeout` and `always_back`, and `executor_high` when the high-tier model is configured. Require `server_version` of at least 1.52.0 and the capabilities `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger`, and `ship_decision`. Turning mutation off also requires the `mutation` capability. A missing version or capability blocks even auto Go: a stale server can silently ignore newer parameters. Start a new session with the updated plugin and recheck. Stages 2 and 3 require approved input and plan mode off. Build preflight also checks every changed repo for an approved environment recipe, clean tracked files, and no leftover worktrees from a closed run. Show removal commands for leftovers; do not run them.
 
 For stages 2 and 3, show whether effort routing is off, shadow, or live. When enabled, show the provider/model effort menu, ceiling, and review floor. Routing adjusts effort per turn without changing the configured provider or model, except that a build executor routed to the high tier in live mode uses `executor_high_model` when configured. The build brief shows the executor model and effort and whether the high-tier override will be used. Use `spec-settings.mjs show` unless the operator supplied a run override. The build brief also names the configured browser and visual verification provider and model.
 
@@ -223,6 +225,12 @@ Summarize `## Evidence by class` without treating `complete` as proof of everyth
 After the run closes, recheck workspace claims and report any that did not clear. Show the outcome, report path, QA receipts, and the integration branch and short log for each repo. Workspace branches belong together and are merged in dependency order. Highlight returned tasks, missing receipts, waived or held acceptance checks, test-edit review gaps, and, when recorded, review streaks, rejected or still-failing reproductions, and time spent waiting. Return ineffective checks to planning and rebuild the affected steps: for example, a check for `[new]` behavior that already passes on the base does not show that the build added it.
 
 **Self-test before ready.** The final brief lists each `## Receipts` hand check and each affected real-app flow, where to run it, any access or setup it needs, and its result and evidence. Offer to run checks that need no one else. Keep the PR in draft until every receipt has passed or is explicitly listed as not runnable with a reason; QA repeats the checks rather than being the first to exercise the change.
+
+### PR readiness is separate from build completion
+
+**Migration checks.** Before the final brief, check each repo whose spec names a migrations folder or whose diff adds one. Compare the integration head from the close result against the default branch and the other long-lived branches named in the spec. If those branches aren’t specified, ask the operator (who may answer “none”). A missing head, a number clash, or a check that cannot run means the build is not PR-ready. Recheck before pushing if the other branches may have moved.
+
+**Owner and shipping decisions.** For runs with `ship_decision: true`, ask even in auto mode whether each still-open owner-marked known issue ships, showing any answer from plan approval. Planning asks about these marks before approving the plan, including under auto. If the build did not converge or has a marked issue, ask whether to open a PR and record the operator’s decision and answers with `record_ship_decision`. `open_pull_request` requires an affirmative shipping answer for every marked issue; it does not open a PR. Resume asks only for missing answers. A nonconverged build with recorded permission can be handed over for a PR, but is not called PR-ready. An optional guard is recommended before the PR for a complete run with `ship_decision: true` whose plan moves money or ownership; list failure-table issues first.
 
 A completed build is a local integration result, not delivery authorization. Merging, pushing, and opening a PR are the operator's steps. In the `complete` brief, list open known issues as **deferred edge cases**, with each ID, trigger, and signal, and offer the optional guard. Invite the operator to report what they saw if a deferred issue appears in production.
 

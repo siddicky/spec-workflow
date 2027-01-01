@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:1524a619714ba30270e12327fac0ae36e0ef92981680f3fce5609f68ad0eda8b",
+  "pageVersion": "sha256:7dbff3daf2e442c75fc7d384453aca3351ffb6c4d179bc5174d12c4846d4e956",
   "claims": [
     {
       "id": "claim_6e7dd13deea5421d9e9012986886eb29",
       "statement": "After a build closes complete, spec-flow lists open known issues as deferred edge cases with ID, trigger, and signal and offers spec-guard. Listing an issue does not schedule it: this optional stage starts only on direct operator request or Go through spec-flow, checks only operator-selected issues, and is never a build or shipping gate.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L252-L252",
-          "version": "repo-lines-v1:sha256:85eb092806fc30b22cc2c2e25ae0db0dfb2953c23fd925a9f133067893664b18:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODVlYjA5MjgwNmZjMzBiMjJjYzJjMmUyNWFlMGRiMGRmYjI5NTNjMjNmZDkyNWE5ZjEzMzA2Nzg5MzY2NGIxOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODVlYjA5MjgwNmZjMzBiMjJjYzJjMmUyNWFlMGRiMGRmYjI5NTNjMjNmZDkyNWE5ZjEzMzA2Nzg5MzY2NGIxOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZmYTIwN2VhMGQzZjJlY2VlNzYzNTY0YTVkMDE4YmQzYjg2YTFlYjE0ZWJjYWI0YjE0YjhlMGM3MTA4MTVkMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTgxNDczZWI3NTU1ZWIzMzIxOWQyOTM1MTU2MzExNGRmZDljMTVhNWUyMjkxNWNkMWY1NjEzMzlhNWZkMTI5MiJ9"
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L288-L288",
+          "version": "repo-lines-v1:sha256:f70aad9194bad5db85cd2ebd3ca1eb240746f1e15f4c8f94a518482aeca1feea:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjcwYWFkOTE5NGJhZDVkYjg1Y2QyZWJkM2NhMWViMjQwNzQ2ZjFlMTVmNGM4Zjk0YTUxODQ4MmFlY2ExZmVlYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjcwYWFkOTE5NGJhZDVkYjg1Y2QyZWJkM2NhMWViMjQwNzQ2ZjFlMTVmNGM4Zjk0YTUxODQ4MmFlY2ExZmVlYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZmYTIwN2VhMGQzZjJlY2VlNzYzNTY0YTVkMDE4YmQzYjg2YTFlYjE0ZWJjYWI0YjE0YjhlMGM3MTA4MTVkMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTgxNDczZWI3NTU1ZWIzMzIxOWQyOTM1MTU2MzExNGRmZDljMTVhNWUyMjkxNWNkMWY1NjEzMzlhNWZkMTI5MiJ9"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L10-L20",
-          "version": "repo-lines-v1:sha256:ce2aec38c4297bff7aa931ba976b3e87554c395e6f71aa9c804041b59d6a6e9a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2MDMxYjRkYTM2ZGM2Y2M0NTQ0Mjg0MTBiMjQwMDJjMzYxOGFkYTNlMTE5ODExMzlkYmVmN2FlMTk2YzNkODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5Yzg4MGYzYTgxMTE5NjI3MzJmMDQ1ZGM0MjIwZjQzMjg0NTlkNTc3MjM3NzJiZTAzODUwNjljZTY1ZmQzMTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyODYwYzdlMDdhNzZjOGI3MzE1N2UwMzU1YjM0MjVjNzZlODNkZmFiMzA5ZmVkMjlhZDAzY2EwMTc1ZGE4ZDkifQ"
+          "version": "repo-lines-v1:sha256:ce2aec38c4297bff7aa931ba976b3e87554c395e6f71aa9c804041b59d6a6e9a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2MDMxYjRkYTM2ZGM2Y2M0NTQ0Mjg0MTBiMjQwMDJjMzYxOGFkYTNlMTE5ODExMzlkYmVmN2FlMTk2YzNkODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5Yzg4MGYzYTgxMTE5NjI3MzJmMDQ1ZGM0MjIwZjQzMjg0NTlkNTc3MjM3NzJiZTAzODUwNjljZTY1ZmQzMTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmN2YzYzBjN2RkYTM5OWU5YTU2MDBhMzlkYjY4Y2I0MmIxZWFhMjhlMjBmYzBjMzljNjVhYzNkN2UwMGE0MjYifQ"
         }
       ]
     },
@@ -157,7 +157,7 @@
       "statement": "Pass sets guarded without closing the known issue; failure sets guard failed and offers a fix through spec-flow on Go; blocked demotes guarded, while stale replaces guarded, guard blocked or guard stale and points to maintenance.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md#L119-L119",
+          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md#L122-L122",
           "version": "repo-lines-v1:sha256:5b5e0a9535d768e1088045a43e6d423c0815d8f107d92b1dfc4821aaf72748c4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI1ZTBhOTUzNWQ3NjhlMTA4ODA0NWE0M2U2ZDQyM2MwODE1ZDhmMTA3ZDkyYjFkZmM0ODIxYWFmNzI3NDhjNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI1ZTBhOTUzNWQ3NjhlMTA4ODA0NWE0M2U2ZDQyM2MwODE1ZDhmMTA3ZDkyYjFkZmM0ODIxYWFmNzI3NDhjNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGYyOTRmODFmNGM4YTNkZDMxNmE0MTcwMzdkNDljNGUwYzJjMTkwNWE2ZjhkOTk4YWM1ODgzYWE0ZjI2NTUxOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWU4ZmVkMWNmZDdlNDM0ZmI5ZjY2MTIxMzI3NTc0MjQ4ODE5NDIyY2EwMmU4NTlkOGVjOWYwY2M5ZjI1M2M5NiJ9"
         },
         {
@@ -185,7 +185,7 @@
       "statement": "The tracker rejects new build plans with marked property pins, a Property files section, or selected build check commands naming tlc-check.sh, directing property checks to spec-guard. It does not inspect prose or the bodies of project commands.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5499-L5572",
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5501-L5574",
           "version": "repo-lines-v1:sha256:db1d3891441873dc31557cd888b9686821a7d6f9c474f0a08a9eae35e9974355:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2M2M1ZjgyOTk0ODFiZWU5ZTgxMjU0ZjE0ZGQ1OGVmNjNmMTBjYjA3NWQxODM3MDA1ZmU2NDNlYmI1MmE1YjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwMWViY2I5YmI4MDJjNTIxOGVkZjMyOGVjMTc1MTRlYjMyZDU0ZWRlOWJmNTY5MTkwZDFjNTQ5NzczZmE0ZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJhMGZjMWJjNjJhNjc4OGI2MDc1YzU5M2UyZmU3N2VjNjdlM2FjZDAxZTU2ZjM1NmZkZTAyZTg2OTc1NzY2ZmUifQ"
         }
       ]
@@ -294,19 +294,19 @@
     },
     {
       "id": "claim_20a8a49a6a0246fe85c08ec1efd5b586",
-      "statement": "KI-20 retains its original failure and lists attempt 20261230T223304Z-001 as the current bounded pass at da9022e24db0. The recorder did not run a counterexample replay; the historical local reproduction is a separate investigation.",
+      "statement": "KI-20 retains its original failure and lists attempt 20270101T024838Z-001 as the current bounded pass at c5babc2c3240. The recorder did not run a counterexample replay; the historical local reproduction is a separate investigation.",
       "evidence": [
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence-ki-20.trace.md#L4-L20",
           "version": "repo-lines-v1:sha256:8b977b4a40c6a770d384dc1472436cb233760befbccbaa9f2c9ccc1025d29f66:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkMDBmMTJjODU4NWI5ZjdkMTBlMjNmZTMzYTY2MWM5M2MxYjQ0MGY3ZWJkYmMwYjI4NDljZGM3MDhiYTg2ZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzNmM2MmNhN2NhNzEyZTMyYmY1NzY1MTgwMDNjZWZlOTUxYjU3ODFlZjNjMTU5YjY3NGE3M2Y0OGQ2YWJhZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFhY2FlNDM5MDAzNTUyOWNkN2EzMjQ4M2IxN2I1NGEyMmY1NWQ5YzBhNzBjNmFlZTkwNTUzZjU0MzIyMmJlZmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1MzgyOGE1OGE1N2RmMzdkMTZlYTQ1MzEwMWVmMTBjMTkzNWRiNTc4YThkZGRjZWY3YTYxZWVhOTQ0NjlhMWQifQ"
         },
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L14-L32",
-          "version": "repo-lines-v1:sha256:975089f7aab073cc3db81604c09269282c8c0900aab505fe5333361646b31bf1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdlM2U2ZmU1NTYyOTU1MDEwYTUxMTdkMWIwMjEyMDIzY2JmY2Q0MmVjY2FmZjg2NDM0ZjNiNjU2YWIzODMxNDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE5Y2JhOThlNGY5OTQxYTMzMTY0MGY2ZjU4ZGVkZjJjYjVjMjZkNTM2OTg3ODg1MjhhMDFjMzBkMWI2MDNkZWYifQ"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.evidence/KI-20/20270101T024838Z-001/result.json#L1-L16",
+          "version": "repo-lines-v1:sha256:5b01e39577427744550912a3d5d44a5c045346f751518e53259458f35bdcb723:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyMzExNjE5ZmRlMzEwNjU0MGM0Nzk2ZDZjNzNmM2QzZmFhMDI3Y2YxYWE2MjYyNTJlMmI1ZWRkYzQyZGM2ZGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhOGFiMjY1NDAyMzRjZGFhZWQ4OWE0YTI1YzIxMGIzZmNkNzI0YTNiOTA3ZmQ3OTFkNjRmNDVhOWQyOTkxNTcifQ"
         },
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L43-L49",
-          "version": "repo-lines-v1:sha256:b5238846dad885c73b96df588f13a210e55c405681adbabbe68039740c866985:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTA2ZDY4NjMxMDgxYzllZjU1NTJiYjdlMWZmZjU1MWI2MmMxOWRjN2E0NWNjMDhmNjhjNDkxOThjMDJhNjM1OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmUyNmMwZGFlY2Y1NGIyNWIwMTgzZDc3ZTdjODljNjllOWY3Y2YxYWUwZjRhM2ExM2Q1ZjY3NmFjYzdmYzE2NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTJiZjQ4OTNkNGI1ZjM1ZjYzOTdhOTJlODQ2YjI0NWU5NDVmZjBmMmE4OTIyMjgxODZiZjU5YTdmNmViZTcyNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2I5Nzc1YjA3ZDJmYjI4YzRkMjMyY2FlMDM0N2NjYTJmY2Q0YWNjYzQ1YWNkYTdmNWZjNTBmNDI0Mjc0ZDAzNCJ9"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L14-L48",
+          "version": "repo-lines-v1:sha256:a4d2db7d7b36878d1d7a738db059eee1fe2a2468f5141ba4937b0569aa5213dc:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3YmYxNmE5M2QyMjVjYWM2MDhjNzAyMTdjN2ZjZmI0NDY5ZTgwYjg0YzNjZjMwNDMwNTRiYjM3OThjZDhmOGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjExZDRmZTFjNjM2OWM1ODU5NGUxODYwMGQ0YzJkMDNhYzk0ODMwODgyYmIzY2IwYjk0YWVhNWRkNWE4ZmE4MmYifQ"
         }
       ]
     },
@@ -564,7 +564,7 @@
         },
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence.known-issues.md#L28-L28",
-          "version": "repo-lines-v1:sha256:61c525bd3cd17ad13ec7e815494ac46854866d19570023c771439a5573376c16:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjFjNTI1YmQzY2QxN2FkMTNlYzdlODE1NDk0YWM0Njg1NDg2NmQxOTU3MDAyM2M3NzE0MzlhNTU3MzM3NmMxNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjFjNTI1YmQzY2QxN2FkMTNlYzdlODE1NDk0YWM0Njg1NDg2NmQxOTU3MDAyM2M3NzE0MzlhNTU3MzM3NmMxNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ2ZGNlOTBjZTU3MmMzMGMwNTRkZmIzNDk2N2YwYTVhMmQ4Y2Q4MGQwYTIxMWJiYWJkZGU2OWFiY2ZjODE1NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjg4OGQ5NTUyYTJhODJhZDg1MDlhYjYyOGI3YmQzOGMwYWUwYjk3ZmI3NjliNDVlMDc1MTFlZTVmNWZjYjQxMCJ9"
+          "version": "repo-lines-v1:sha256:5a1cf4aeec229c440067346aeb708ecf214ddb9d5f3878035362654afe3c8ee7:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWExY2Y0YWVlYzIyOWM0NDAwNjczNDZhZWI3MDhlY2YyMTRkZGI5ZDVmMzg3ODAzNTM2MjY1NGFmZTNjOGVlNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWExY2Y0YWVlYzIyOWM0NDAwNjczNDZhZWI3MDhlY2YyMTRkZGI5ZDVmMzg3ODAzNTM2MjY1NGFmZTNjOGVlNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGQ2ZGNlOTBjZTU3MmMzMGMwNTRkZmIzNDk2N2YwYTVhMmQ4Y2Q4MGQwYTIxMWJiYWJkZGU2OWFiY2ZjODE1NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjg4OGQ5NTUyYTJhODJhZDg1MDlhYjYyOGI3YmQzOGMwYWUwYjk3ZmI3NjliNDVlMDc1MTFlZTVmNWZjYjQxMCJ9"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-guard/SKILL.md#L9-L16",
@@ -592,35 +592,45 @@
     },
     {
       "id": "claim_aa51f6b98a6e41e4ad768c6df20fbb8e",
-      "statement": "KI-20's model/code replay agreed at accfe3bfb5ec across 133 runs, 130 distinct; this is sampled agreement at the replay revision, not verification at the later bounded-pass revision.",
+      "statement": "KI-20's model/code replay agreed at 2a406013be11 across 133 runs, 130 distinct; this is sampled agreement at the replay revision, not verification at the later bounded-pass revision c5babc2c3240.",
       "evidence": [
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.conformance/KI-20/results/20261230T222614Z-001.json#L1-L10",
-          "version": "repo-lines-v1:sha256:d9bee7baa08fcb52fe41de9edabd21595117e8edc86a9897633d8344a733e1bc:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0MTU1YmY4ZWIxZmQxMzIxYzIxZDU4OGJhZTRkOGYxOTI2NDg2ZDhiMGVhN2U2OTYxNDI5MmFmMTBlMjRhZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjExOTYzYWY0Y2M5YTEyMzFmZmNiNjNjMzJiZTczZjBlY2FhZTZkNjcwYzRkNDE1NWNmNzI1YzJkOGNlMWNkYTgifQ"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.conformance/KI-20/results/20270101T024257Z-001.json#L1-L10",
+          "version": "repo-lines-v1:sha256:2b8f0221d5ffb4342b30bd51343f61203b5df9075bf08a223de0a5946ef06676:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0MTU1YmY4ZWIxZmQxMzIxYzIxZDU4OGJhZTRkOGYxOTI2NDg2ZDhiMGVhN2U2OTYxNDI5MmFmMTBlMjRhZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjExOTYzYWY0Y2M5YTEyMzFmZmNiNjNjMzJiZTczZjBlY2FhZTZkNjcwYzRkNDE1NWNmNzI1YzJkOGNlMWNkYTgifQ"
         },
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L14-L32",
-          "version": "repo-lines-v1:sha256:975089f7aab073cc3db81604c09269282c8c0900aab505fe5333361646b31bf1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdlM2U2ZmU1NTYyOTU1MDEwYTUxMTdkMWIwMjEyMDIzY2JmY2Q0MmVjY2FmZjg2NDM0ZjNiNjU2YWIzODMxNDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE5Y2JhOThlNGY5OTQxYTMzMTY0MGY2ZjU4ZGVkZjJjYjVjMjZkNTM2OTg3ODg1MjhhMDFjMzBkMWI2MDNkZWYifQ"
+          "version": "repo-lines-v1:sha256:3fb9eec537cc6e3f179c559379f47abc2613c96ba6b18059239cfba6f5a965c8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNDAzOWZlOWQ5ZmIxZTU2NmIxYjIyZGU2MTc4OGUxMzEwZWUyNzhiODYzZmEzZjRhMDljNTc1ZjdjNTAxYjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5MzIxNjEyMDM5MDJhMWIwOWRlYmNlMjI3ZjgyMzU0YmRiY2E2NWUzYjllOGYxN2ZkZTlkMjBlY2JkMTBkMDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZDcwYjI2NDEyOTcxZGM4NjA3ZjBiMjlkZmU1NzAyZmQwNzg1ZTk1ZGRjNjFlMDdmMTY4ZjdkZDMyOWQzM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEyYTY0Nzg5ZDBhZTQzN2YyY2QzYWYzZDJkYjhmZjlhZTQ2NDJmMGYyN2YzNGIwZTBjY2Y1M2IxZThmMmFjYjYifQ"
         }
       ]
     },
     {
       "id": "claim_0eb9dbf15a174fda9e04b4dd9b60fe40",
-      "statement": "KI-20's mutation run used the replay revision accfe3bfb5ec, and the guard index reports it complete with 58 caught, 6 equivalent, 2 harmless by review, and 98 not readable by the checker.",
+      "statement": "KI-20's mutation run used the replay revision 2a406013be11, and the guard index reports it complete with 58 caught, 6 equivalent, 2 harmless by review, and 98 not readable by the checker.",
       "evidence": [
         {
           "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L16-L21",
-          "version": "repo-lines-v1:sha256:d53bb2ca03354ac38690344129bdb2014bdf0a96745b0b8af570ac8bb87dc30c:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOWQ5MmE1ZGUxZTQxODc0Yzk1ZWQwZTk3ZWY5OWQzY2Q5MGRhNGU4NjNmNTAxNWUxOTVmMTk4NjNhZTkzNzVhMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2UxZDJlYzQ3ZWQyNWM3MDQwYjM0MDljNTUwMDZmNGYyYmU2ZDZhYTY4Y2E4ZWQ5ZTcwODQ3NjI4YzE0Y2NjMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWYxNTM2NWUzMTAwN2ZmZDNjZjliODRiOTY1NjUxNjcwOTNhMjllNDAxZGEyZWUwNWVkNmNkZDZhMTFhNDAwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTk2MjVkNmFjODJkZDU3NmUwN2Y3NGRlMmVhMDVjMGRkY2IxMTgwYzFkYzRmOGE0NmI4NTRmZTgxNmI3OWEzNCJ9"
+          "version": "repo-lines-v1:sha256:ab78dbbfb519130dc094c1d957569bd6dddfaf7660598f7dd4e7434cbd154b16:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOWQ5MmE1ZGUxZTQxODc0Yzk1ZWQwZTk3ZWY5OWQzY2Q5MGRhNGU4NjNmNTAxNWUxOTVmMTk4NjNhZTkzNzVhMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2UxZDJlYzQ3ZWQyNWM3MDQwYjM0MDljNTUwMDZmNGYyYmU2ZDZhYTY4Y2E4ZWQ5ZTcwODQ3NjI4YzE0Y2NjMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWYxNTM2NWUzMTAwN2ZmZDNjZjliODRiOTY1NjUxNjcwOTNhMjllNDAxZGEyZWUwNWVkNmNkZDZhMTFhNDAwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTRjNGZhYzMyNzE5Njg5YTJkZDBjNGI3MGRlMmJjNzA5NDJmMzNlYjBjNDBmODFiZGU3NDExMDkxN2M2ZmEwNCJ9"
         },
         {
-          "resource": "repo://.claude/specs/monotonic-gate-convergence.mutation/KI-20/20261230T222926Z-001.json#L1-L12",
-          "version": "repo-lines-v1:sha256:391834dd6b5d61da76a92c44ce55d7a03005bbf6bd889703a742e6c4be2904ba:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiOTRjNGU5ZjdkNzE1NGRmYzZlZWViYTJmZjNjMmI4NzQ0YTIxZDcyZTNiZDgyOWVmOTgwNzg3ODk5NGQ2N2YifQ"
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.mutation/KI-20/20270101T024647Z-001.json#L1-L12",
+          "version": "repo-lines-v1:sha256:e45257868a90a7b0e184d0216e7dfebe359a5dd2fe7e9ca7bb2d55903cf3a9b0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiOTRjNGU5ZjdkNzE1NGRmYzZlZWViYTJmZjNjMmI4NzQ0YTIxZDcyZTNiZDgyOWVmOTgwNzg3ODk5NGQ2N2YifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_45b496a001f34b7db5641d135060fde4",
+      "statement": "KI-20's guard index shows its declared source ranges as current at the bounded-pass revision; this coverage drift check is separate from the sampled model/code replay.",
+      "evidence": [
+        {
+          "resource": "repo://.claude/specs/monotonic-gate-convergence.guards.md#L16-L42",
+          "version": "repo-lines-v1:sha256:086dfee254179b4bbb96fa64e16c98ac9d8e2b9600890acc52f7b900e04f63f5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkOTJhNWRlMWU0MTg3NGM5NWVkMGU5N2VmOTlkM2NkOTBkYTRlODYzZjUwMTVlMTk1ZjE5ODYzYWU5Mzc1YTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhZWIzNTdiZmQ2ZGJiOTM1OTYyNzFlYTQwZTJkNDg1MDY5NDNmY2Q5Y2Q3MmM1OTJlYzQ5MGQ5N2U0MDQyZGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFmMTUzNjVlMzEwMDdmZmQzY2Y5Yjg0Yjk2NTY1MTY3MDkzYTI5ZTQwMWRhMmVlMDVlZDZjZGQ2YTExYTQwMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAwNDA2ZTY4ZTA3YjA4ZGZlNzg4OWQyYTRmNjVlYjlkMjc2YjU4YjZhYzFlNmI5ZjAzYWM2MGM3NzJkOTUwODYifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.11.0",
-    "at": "2026-12-31T08:12:22.196Z"
+    "at": "2027-01-01T08:12:21.803Z"
   }
 }

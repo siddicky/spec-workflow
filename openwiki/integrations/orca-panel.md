@@ -5,7 +5,7 @@ description: How Orca projects the focused workspace’s workflow artifacts into
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,7 +37,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 # Orca Panel
@@ -126,7 +126,7 @@ Before the first checkpoint brief, `spec-flow` asks about optional flags and fea
 
 The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup (including verification-map follow-ups), and build invocations, including resumes. This keeps an explicit `--no-auto` from being overridden by a saved auto setting in a child skill. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. It also does not supply operator-only decisions such as reasons a claim cannot be proven locally, verification preflight bypass reasons, or approval of a held contract change. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
-For planning and building, including light runs, the [`spec-flow` checkpoint](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#3-checkpoint) checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.51.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, and `evidence_ledger`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
+For planning and building, including light runs, the [`spec-flow` checkpoint](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#3-checkpoint) checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.52.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger`, and `ship_decision`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
 
 On build resume, a `resumed: true` response from `create_impl_run` means the run keeps its creation-time gate rules. `spec-ralph` reconstructs progress from `impl_status` and leaves the run alone if a dispatcher is already driving it. The panel’s **Build in progress** preview does not make that determination.
 
@@ -137,6 +137,8 @@ For a new build, the handoff leads to a separate set of checks in [`spec-ralph`]
 When the panel projects a finished build, it shows `Build finished: <outcome>` with no next command or Go. An earlier routing rule, such as a `hit` known issue, can still take priority. The build details and close notification are not the workflow’s final brief. For a contracted spec, that brief separates tracker-run checks, reviewer judgment, operator-accepted clauses (with the tasks and the operator’s own words), and bounded-model evidence. It also names unverified assumptions and the obligations they affect, what is outside verification scope, and what was not established. The board’s recorded gate and outcome are not a substitute for that evidence breakdown.
 
 In Claude Code, `spec-flow` rechecks that the build’s repo claims are gone and reports the outcome, integration branch and recent log for each affected repo, report path, QA receipts, and remaining issues such as plan defects or waived acceptance checks. It includes review streaks and time waiting when the report has them. For a multi-repo build, it explains that the branches belong together and should be merged in dependency order. Merging, pushing, and opening a PR are the operator’s steps. The final brief also includes a **Self-test** list for the plan’s `## Receipts` and affected real-app flows: where to run each check, what access it needs, and its result and evidence. The brief says to keep the PR in draft until every receipt has passed or is explicitly accounted for as not runnable, with a reason. A finished card is not a PR-readiness signal.
+
+For runs recorded with `ship_decision: true`, [`spec-flow`](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#L275-L286) asks the owner questions and records any required pull-request decision before the final brief, even in auto mode. It asks whether marked known issues should ship and asks about a pull request when the build did not converge or has a marked issue. A recorded decision may allow a pull request for a non-converged build, but only a `complete` build can be called PR-ready. Orca’s finished card does not report that decision.
 
 For a complete build that changed a user-facing flow, the final brief also names which credited verification-map features QA ran, includes their execution records, and identifies uncovered flows. Claude Code can offer `spec-environment --verification` to add coverage or `--verification --maintain` after `procedure_drift`. These are separate operator-approved follow-ups, not Orca actions or shipping requirements.
 

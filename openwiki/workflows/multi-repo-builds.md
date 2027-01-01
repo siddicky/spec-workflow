@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Multi-Repo Builds
+title: Multi-repository builds
 description: How workspace scope controls repo claims, check routing, and test-integrity holds across repositories. Covers recipe preflight, combined deployments, and integration branch handoff.
 tags: [workspace, multi-repo, builds, verification, recovery]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-869a05d7db16aad39c7c57de
     resource: repo://.claude/specs/test-lifecycle.known-issues.md
@@ -57,7 +57,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 A [workspace build](../../docs/multi-repo.md#L53-L61) has **one plan and one run**, not a build per checkout. Each task changes one repo and each repo has its own integration branch. The wave merges lane branches into their respective integration branches in a workspace-shaped tree, runs checks against that tree, and records one gate decision for the combined revision.
@@ -76,7 +76,7 @@ Run the read-only [workspace probe](../../plugins/spec-workflow/skills/spec-flow
 
 Use `/spec-ralph <plan> --workspace <root>` for a workspace plan. The skill can discover the root above the plan when the flag is omitted; the tracker requires exactly one of `workspace` (the marked root itself) and `repo`. `## Repos` is required for the former and refused for the latter. The tracker refuses `light: true` for workspace builds; this is separate from the review scope a wave gate may select later. See [Plan Review](plan-review.md) for the preceding stage. In [`spec-flow`](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#L136-L142), auto mode still prints the full checkpoint brief and build preview. It selects **Go** only when there are no blockers and `Patch plan first` was not triggered by a `HELD` gate. Auto-Go does not opt into unattended dispatch unless `--unattended` was explicitly supplied.
 
-Before creation, `spec-ralph` reads `server_version` and `capabilities` from `list_runs`. It stops if the version is missing or below `1.51.0`, or if any of `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `plan_adherence`, or `acceptance_contracts` is missing. If a hold policy is set or saved, `hold_policy` is also required; `ask_timeout` and `always_back` additionally require `hold_timeout`. A configured `executor_high_model` requires `executor_high`; requesting `--mutation off` requires `mutation`. New builds pass `plan_adherence: true` and must echo it before routing; resumed builds retain their saved value. For structured Vitest runtime checks, it also requires `strict_structured_checks` so the tracker enforces per-file results and any named pins. The skill passes `min_server_version: "1.51.0"` as a second guard. If the running tracker is stale, start a new CLI session after reinstalling the plugin; reinstalling alone does not replace the running server.
+Before creation, `spec-ralph` reads `server_version` and `capabilities` from `list_runs`. It stops if the version is missing or below `1.52.0`, or if any of `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `plan_adherence`, `acceptance_contracts`, or `ship_decision` is missing. If a hold policy is set or saved, `hold_policy` is also required; `ask_timeout` and `always_back` additionally require `hold_timeout`. A configured `executor_high_model` requires `executor_high`; requesting `--mutation off` requires `mutation`. New builds pass `plan_adherence: true` and must echo it before routing; resumed builds retain their saved value. For structured Vitest runtime checks, it also requires `strict_structured_checks` so the tracker enforces per-file results and any named pins. The skill passes `min_server_version: "1.52.0"` as a second guard. If the running tracker is stale, start a new CLI session after reinstalling the plugin; reinstalling alone does not replace the running server.
 
 ## Give work and checks explicit homes
 
@@ -183,6 +183,9 @@ sequenceDiagram
         Build->>Build: Record result and any remote incidents
         Build->>Index: Refresh indexed heads
     end
+    Note over Build,Index: At close
+    Build->>Build: Write report and save closed tracker with final heads
+    Build->>Index: Refresh indexed outcome and release claims
 ```
 *Figure: The workspace index reserves aliases and summarizes progress; the per-run tracker records the wave's actual repo heads.*
 
@@ -228,7 +231,7 @@ For a lane runtime deployment, the target uses that lane's worktree plus sibling
 
 **Check attribution is not repair ownership.** The first Verification baseline records all repo bases. The recorder discounts a failure as pre-existing when baseline evidence supports the [failure-signature comparison](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1-L15) and there are no new signatures; this does not apply to ordinary AC checks. The comparison counts repeated signatures, so repeating an existing failure more times than on the baseline can still be a regression. A capped signature list cannot establish that nothing new failed. For a new Verification failure, the worker can attribute it to the sole changed repo or rerun the command with one changed repo at a time restored to its wave base. If removing that repo's changes removes the new failure, it is named as an introducer; more than one repo can be named. A partial merge or a rerun that can't isolate the cause can yield `inconclusive`. Read `attribution` in the merge record, repair task or report as a diagnostic. If a check runs in `web` but points to an `api` change, the check-fix task still belongs to `web`.
 
-**Repair missing branches before treating their checks as regressions.** A conflict produces a repair task in the branch's repo. AC checks wait for their delivering work to land; a newly failing workspace Verification check can also be deferred when a repo was left out and its repair or failed branch is still pending. Later merges retry eligible branches; a repair branch merges before the branch it repairs. If no branch conflicted or failed to merge, current check contracts can require `retry_wave_verification` on the same revision before opening check-fix tasks. The tracker preserves each attempt and allows up to two retries without consuming another implementation wave. If the same revision fails again with the same checks, exit codes and recognized failure lines, it opens repair tasks instead of spending the second retry. Timeouts, unrecognized or capped signatures, and service-connection or other infrastructure failures do not qualify for that shortcut. Follow `impl_status.next` rather than routing a speculative repair.
+**Repair missing branches before treating their checks as regressions.** A conflict produces a repair task in the branch's repo. Acceptance merge checks normally wait for their delivering work to land. If a branch unexpectedly fails to land, a failing acceptance check can be deferred rather than turned into a fix task; required reproduction checks are an exception. A newly failing workspace Verification check can also be deferred while an omitted branch has a pending repair or retry. Later merges retry eligible branches; a repair branch merges before the branch it repairs. If no branch conflicted or failed to merge, current check contracts can require `retry_wave_verification` on the same revision before opening check-fix tasks. The tracker preserves each attempt and allows up to two retries without consuming another implementation wave. If the same revision fails again with the same checks, exit codes and recognized failure lines, it opens repair tasks instead of spending the second retry. Timeouts, unrecognized or capped signatures, and service-connection or other infrastructure failures do not qualify for that shortcut. Follow `impl_status.next` rather than routing a speculative repair.
 
 **Remote movement is not an automatic abort.** At merge recording the tracker observes remotes per repo, including distinct push URLs, without fetching. Unrelated movement is logged without a hold. Movement tied to the run's refs or commits, movement to a locally known non-base commit, or missing verification can hold the whole run. The run stays open and keeps its claims; routing and gating wait for `resolve_remote_hold` with evidence. Use `external_movement` for attributable external changes, `verification_restored` when remote reads work again and the affected ref snapshot matches the pre-outage evidence if available, or `acknowledged_publication` to retain the risk explicitly. Restoring one endpoint requires all currently configured endpoints in that repo to be readable, except for a provably missing local address that was already unreadable at creation and at the last reading. A distinct push URL that was readable at the last observation cannot use that exception, even if it has gone missing again. The [fetch and push recovery regression](../../plugins/spec-workflow/review-tracker/test/remote-restoration-last-reading.test.mjs#L44-L88) covers this case. The tracker preserves the incident and its restored snapshot, but advances the comparison baseline only for the endpoint being resolved, so readings of sibling endpoints are not silently accepted. `resume_remote_held_run` is only for legacy remote-aborted runs and refuses overlapping open builds. See [Recovery](../operations/recovery.md).
 
@@ -244,4 +247,4 @@ After `close_impl_run`, check the workspace index again for released claims. Use
 
 ## Focused regression coverage
 
-- The [Rules-2 workspace end-to-end test](../../plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs#L13-L81) uses fake Docker and scripted executors to exercise two repo-bound lanes, attestation, merge, gate opening, and close without paid lanes.
+- The [Rules-2 workspace end-to-end test](../../plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs#L19-L82) uses fake Docker and scripted executors to exercise two repo-bound lanes, attestation, merge, gate opening, and close without paid lanes. It configures separate `web-api` and `web-web` runtime checks and asserts that both tasks route, the shared merge checks pass, and the run closes as `complete`. It does not assert the per-alias final heads or reread the workspace index to check claim release; those behaviors are implemented in [the close path](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13974-L13999) and [its index refresh](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5988-L6018).

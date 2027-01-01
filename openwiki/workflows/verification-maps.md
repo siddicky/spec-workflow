@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Verification Maps
-description: Map plan claims to automated checks, manual receipts, or operator-approved reasons they cannot be proved locally. Distinguish build proof on a merged revision from credit for a reusable feature procedure.
+title: Verification maps and runtime coverage
+description: Turn approved plan claims into automatic checks, manual receipts, or operator-approved exceptions. Distinguish planning inputs and merged build proof from credit for a reusable feature procedure.
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -41,6 +41,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/verification-run.mjs
   - id: openwiki-source-f98e87fcd53172231f4f988d
     resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs
+  - id: openwiki-source-a4489d20d9ef4cdd08ee40ff
+    resource: repo://plugins/spec-workflow/review-tracker/test/planning-environment-verification.test.mjs
   - id: openwiki-source-c31adb2927d246b40e3f66c9
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
@@ -49,7 +51,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -179,15 +181,35 @@ In [the build workflow](build-waves.md), spec-flow lists credited coverage in th
 
 A [reviewed plan](plan-review.md) and a verification map answer different questions. Map credit identifies a known-good feature procedure on a particular revision. Build proof asks whether the current merged revision satisfies the plan. Build preflight qualifies the build's checks, not the map: `verify-map run` still uses its own Launch, Doctor, evidence, and credit flow, not the build's preflight pass or failure-signature baselines.
 
+### Separate planning inputs from proof
+
+The spec’s `## Environment` records variables by environment, grants, secrets that may be empty (names only), and migration numbers in use. The planner turns inputs the build depends on into steps, checks, or open items. These notes do not approve an environment recipe or schedule commands just because they contain backticks: the [export example regression test](../../plugins/spec-workflow/review-tracker/test/planning-environment-verification.test.mjs#L7-L19) checks that `STORE_URL`, `STORE_TOKEN`, and `export --json` are not scheduled as Verification commands from annotations. See the [spec format](../../docs/plan-format.md#L26-L32).
+
 ### Declare how each claim will be proved
 
-Provide coverage for every acceptance criterion, pin, approved `## Verification` command, and plan step without its own check. A criterion shared by several steps runs at merge once all delivering tasks have landed; it does not replace the unchecked step's own proof. Use the task ID (`T-n`) for that claim. See the [plan format](../../docs/plan-format.md#ac-trace-table).
+Provide coverage for every acceptance criterion, pin, approved `## Verification` command, and plan step without its own check. A criterion shared by several steps runs at merge once all delivering tasks have landed; it does not replace the unchecked step's own proof. Use the task ID (`T-n`) for that claim. See the [AC trace table](../../docs/plan-format.md#ac-trace-table) and [tracker coverage validation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5770-L5822).
 
 | Proof path | What to supply |
 |---|---|
 | Automatic | Put the assertion in `runtime.checks` to run it in the approved deployment. |
 | Manual | Put the receipt procedure in `runtime.manual_checks`. A Verification bullet marked `[manual:name]` requires the corresponding manual procedure, not an automatic check or a waiver. An ordinary claim can pair an automatic check with a text-only manual procedure, but not with a structured manual procedure. Structured procedures use `phase: "each_merge"` or `phase: "final"`; the final form requires `artifact_path`. |
 | Not shown locally | At creation, put the operator's reason in `unprovable`. Do not also define an automatic check or manual procedure for that claim. It is not a pass or a receipt. For a Verification command, its host check must still pass for the obligation to be waived. Do not invent a reason or start an unattended build that needs one. |
+
+```mermaid
+flowchart TD
+    A[Claim requires local proof coverage] --> B{Explicit manual Verification item?}
+    B -->|Yes| C[Define a manual receipt procedure]
+    B -->|No| D{Can the claim be shown locally?}
+    D -->|Yes| E[Define an automatic check or manual procedure]
+    D -->|No| F{Operator supplied a reason at creation?}
+    F -->|No| G[Stop before creating the build]
+    F -->|Yes| H[Report as not shown locally]
+    H --> I{Verification command?}
+    I -->|Yes| J[Require passing host check for waiver]
+    C --> K[Collect receipt on the required deployment]
+    E --> K
+```
+The proof declaration determines whether the build needs a deployment receipt or reports an operator-approved exception.
 
 ### Qualify the checks at the base revision
 

@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test Suite and Release Checks
+title: Test suite and change verification
 description: Choose focused regressions, end-to-end fixtures, and release checks for tracker proof and orchestration changes. Distinguish offline coverage from live validation and build runtime evidence.
 tags: [testing, review-tracker, runtime-evidence, orca]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-a3e38a5703bef1df7ae5be37
     resource: repo://.claude/specs/harness-realign.plan.md
@@ -27,6 +27,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs
   - id: openwiki-source-3f85778d8785ca169d711edc
     resource: repo://plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs
+  - id: openwiki-source-88df4105f91f5cce4b71f3c2
+    resource: repo://plugins/spec-workflow/review-tracker/test/failure-table-declaration-boundary.test.mjs
   - id: openwiki-source-f98e87fcd53172231f4f988d
     resource: repo://plugins/spec-workflow/review-tracker/test/flagged-check-across-repos.test.mjs
   - id: openwiki-source-991416edd6ae75db0a75d0ea
@@ -35,6 +37,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/lifecycle-build.test.mjs
   - id: openwiki-source-c07489deab72229ed35a86c0
     resource: repo://plugins/spec-workflow/review-tracker/test/lifecycle-records.test.mjs
+  - id: openwiki-source-7bafb958c706b86ddfdb6af4
+    resource: repo://plugins/spec-workflow/review-tracker/test/migration-check.test.mjs
   - id: openwiki-source-2e1446f1b24cda19f9865760
     resource: repo://plugins/spec-workflow/review-tracker/test/named-test-catches-change.test.mjs
   - id: openwiki-source-177c77337ec5cad8401519d5
@@ -55,6 +59,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
   - id: openwiki-source-7ce183d918bc2d44b1682662
     resource: repo://plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs
+  - id: openwiki-source-d19fb44d91b4d5e68d723d3f
+    resource: repo://plugins/spec-workflow/review-tracker/test/ship-record.test.mjs
   - id: openwiki-source-3f8694856b08db2a6cc0ae11
     resource: repo://plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs
   - id: openwiki-source-c31adb2927d246b40e3f66c9
@@ -63,10 +69,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/temporary-tests.test.mjs
   - id: openwiki-source-df24feaf96b347ca60b29b5a
     resource: repo://plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+  - id: openwiki-source-b29ac30d3daef3475fa078cf
+    resource: repo://plugins/spec-workflow/review-tracker/test/workspace.test.mjs
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
-# Test Suite and Release Checks
+# Test suite and change verification
 
 Start with the invariant that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -97,11 +105,18 @@ The [wrapper](../../plugins/spec-workflow/review-tracker/test/run-all.sh) accept
 
 For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs). `makeRepo` installs and approves a recipe by default; `createNewRulesBuild` runs fake-Docker preflight and requires `ready: true` before creation, even with empty environment rows. For a creation refusal, call `create_impl_run` directly so the helper does not stop at preflight. Use the build-loop fixtures for end-to-end coverage; the old `realign-e2e.test.mjs` walkthrough is not in the current suite.
 
+## Verify planning, workspace, and delivery changes
+
+- **Planning:** Start with [failure tables](../../plugins/spec-workflow/review-tracker/test/failure-tables.test.mjs) for refusal of a money-moving plan with a coverage gap. The [declaration boundary fixture](../../plugins/spec-workflow/review-tracker/test/failure-table-declaration-boundary.test.mjs#L5-L29) accepts `P-9.9` but rejects `P-9.9-old` and `P-9.9/P-9.10` as declarations for that row. Use [planning examples](../../plugins/spec-workflow/review-tracker/test/planning-examples.test.mjs) for template and documentation changes, and [environment verification](../../plugins/spec-workflow/review-tracker/test/planning-environment-verification.test.mjs) to check that environment annotations aren't scheduled as commands.
+- **Workspace state:** Use [workspace](../../plugins/spec-workflow/review-tracker/test/workspace.test.mjs#L29-L110) for invalid markers, out-of-workspace overrides, overlapping repositories, atomic state updates, stale-lock recovery, and exclusion of closed claims. Use the workspace build loop above when the change affects execution across repositories rather than discovery or state storage.
+- **Migration numbering:** Use [migration check](../../plugins/spec-workflow/review-tracker/test/migration-check.test.mjs#L72-L150) for clashes on the base, head, or another named branch, including a clash visible only after `--fetch`. An unreadable branch or missing migration directory returns exit `2`, not a clean result.
+- **Ship decisions:** Use [ship record](../../plugins/spec-workflow/review-tracker/test/ship-record.test.mjs) when changing close reports or `record_ship_decision`. A wave-cap or aborted close needs an operator decision; `open_pull_request` requires a complete positive answer for every marked issue. The fixture also checks compatibility with older builds, preservation of decision history, and that the decision changes only the `Pull request` section of the report. Decisions for archived builds leave the later build's files alone; a failed record-copy refresh leaves the decision stored and records one failure event.
+
 ## Distinguish protocol, release, and instruction checks
 
 [Schema and protocol](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles schemas and spawns the server directly for `initialize`, tool discovery, and `list_runs`. Its release assertion compares the Claude manifest and marketplace versions; the stdio test checks that `server_version` is nonempty, not that it equals source `SERVER_VERSION`. Do not count this as a PR-stage version-equality check or an installed-plugin check.
 
-The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs) checks version agreement across plugin manifests, marketplace metadata, the direct `list_runs` result, and release notes. The release check also compares the server package manifest and both lockfile version fields with the direct `list_runs` result. The same suite checks plan-line verdict wording in the skill, tracker README, and `attest` tool description; those targeted assertions do not replace the old `skill-text.test.mjs` mutation coverage.
+The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L126) checks the root and three client manifests, marketplace metadata, and release notes against expected versions. It checks the server version through a direct `list_runs` call, then compares that value with the server package manifest, both lockfile version fields, and the tracker minimums in `spec-ralplan`, `spec-ralph`, and `spec-flow`. It does not install a plugin. The same suite checks plan-line verdict wording in the skill, tracker README, and `attest` tool description; those targeted assertions do not replace the old `skill-text.test.mjs` mutation coverage.
 
 The [archived harness-realign plan](../../.claude/specs/harness-realign.plan.md#L318-L328) describes P-25 as a two-criterion walkthrough: approval and preflight precede creation, both deployment receipts are required for `complete`, and the proof table names each receipt and revision. P-24 was a broader release checklist, including skill version floors and live-test integrity, not just metadata alignment. The same plan [records the PR-stage version change](../../.claude/specs/harness-realign.plan.md#L176-L183): `test-pr-stage.sh` was to read `SERVER_VERSION` from source instead of hard-coding the expected version. That script is also absent; the current nonempty stdio assertion is not equivalent.
 
@@ -152,6 +167,8 @@ Use [remote restoration](../../plugins/spec-workflow/review-tracker/test/remote-
 For model-to-code replay, start with [trace checking](../../plugins/spec-workflow/review-tracker/test/replay-trace.test.mjs) for taken and refused steps, and [replay verdicts](../../plugins/spec-workflow/review-tracker/test/replay-verdict.test.mjs) for agreement, disagreement, and `not established`. Agreement needs more than matching traces: the changed logs and guard-removed controls must also be rejected. For changes to persisted evidence, check [recording](../../plugins/spec-workflow/review-tracker/test/guard-record-replay.test.mjs) and [reporting](../../plugins/spec-workflow/review-tracker/test/guard-report-replay.test.mjs) so an inconclusive replay is not reported as model-to-code agreement.
 
 ## What a pass proves
+
+The tracker suite does not require Docker or make paid model calls. The replay and changed-model tests do require Java 11 or newer and `tla2tools-1.7.4.jar`, supplied through `TLA2TOOLS_JAR` or the default cache in `~/.cache/tlc/`. Those tests fail if the prerequisites are missing. See [Development](../../docs/development.md#running-the-tests).
 
 - **Offline fixture:** A direct handler call tests a tracker decision; a stdio subprocess tests its wire contract. Build-loop fixtures run real Git and lane/merge paths with scripted worker output and fake Docker. They exercise evidence handling, not a running service or a model's judgment.
 - **Live check:** Use the actual checker or service when changing its integration. Follow [Property Guards](../workflows/property-guards.md) for live TLC and [Approved Environments](../architecture/approved-environments.md) for actual deployment. The wrapper has no live tier.

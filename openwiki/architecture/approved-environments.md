@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Approved Environments
+title: Approved execution environments
 description: How spec-workflow approves recipes and read-only host mounts, qualifies builds in preflight, and deploys run-owned OrbStack snapshots. Explains required local proof coverage, which receipts qualify, and what the close report records.
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -31,10 +31,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
-# Approved Environments
+# Approved execution environments
 
 A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes and host mount paths may be used**, **whether the recipe works for this build's inputs**, and **whether the listed services are running and healthy on this particular snapshot**. None substitutes for the next.
 
@@ -260,9 +260,9 @@ sequenceDiagram
 
 ### Read the proof report at close
 
-A rules 2 `report.md` opens with **Proof**. **Not shown locally** lists claims with a recorded reason. The criterion table follows plan order and uses the last recorded merge’s receipt IDs and integration revision, not receipts from an earlier wave or a fresh search of the receipt store. A workspace row shows each repo as `alias@head`.
+A rules 2 `report.md` opens with **Proof**. **Not shown locally** lists claims with a recorded reason. The criterion table follows plan order and uses the last recorded merge’s receipt IDs and integration revision, not receipts from an earlier wave or a fresh search of the receipt store. A workspace row shows each repo as `alias@head`. If any Verification obligation is waived, the Proof section also lists the verified obligations and their evidence IDs where available.
 
-A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. Legacy reports omit the Proof section. See the [report writer](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12586-L12619) for how the rows are assembled.
+A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. Legacy reports omit the Proof section. See the [report writer](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13649-L13685) for how the rows are assembled.
 
 ### When checks can share execution
 
@@ -275,7 +275,7 @@ The file-level path requires a proof batch. It accepts structured `runner` and `
 | Runner | Credit and fallback |
 | --- | --- |
 | Encore/Vitest | Group by runner, working directory, and prefix. Credit requires a zero exit and a JSON report showing a nonempty pass for each credited file. Retry missing or failing files individually (all files after a nonzero batch exit), but block the group without retry if unrequested files ran. Encore runs serially within a service to avoid conflicts over its test databases. A multi-file invocation gets the larger of the check timeout and 30 seconds per file, capped at the larger of the run ceiling and 900 seconds. Solo invocations use the unscaled timeout supplied to prewarming (automatic prewarming uses the longest configured timeout for that service's selected checks). |
-| Bash and PHP | Recognized Bash self-tests run serially and require exit zero. PHP scripts require exit zero and a positive assertion count with zero failures; script concurrency is bounded by `REVIEW_TRACKER_PHP_CONCURRENCY` (default 2). |
+| Bash and PHP | Recognized Bash self-tests run serially and require exit zero. PHP scripts require exit zero and a positive assertion count with zero failures; automatic proof limits PHP script concurrency per service with `REVIEW_TRACKER_PHP_CONCURRENCY` (default 2). |
 | Playwright | For recognized `claim e2e` pins or `claim cmd` file chains, require an allowlisted digest for `/usr/local/bin/claim` and the presence of `/app/web`; otherwise run the original command. Eligible file and pin groups run separately. Credit requires zero exit and strict JSON results: each credited test must be expected to pass and have exactly one passed result. Split ordinary failed groups to isolate failures; unexpected files or a failed Next.js prebuild block the group without bisection. |
 
 The step key combines service and runner selectors with a fingerprint of target, source (HEADs and content digest), resolved recipe digest, environment digest, and sorted container/image identities. Without usable image IDs the tracker cannot memoize file steps. A step result may back multiple claims in the batch, but each claim gets its own `E-*` receipt with deployment and source identity, per-step results, and reuse references where applicable. At completion the tracker selects the latest qualifying receipt per claim for the current target and source. New-rules builds additionally require the pinned, still-approved environment hash. A cached execution is therefore not transferable proof for a different revision.

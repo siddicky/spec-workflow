@@ -1,6 +1,6 @@
 ---
 type: workflow
-title: Plan Format and Review
+title: Plan authoring and review gates
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 sources:
@@ -10,12 +10,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/contract-check.mjs
   - id: openwiki-source-42f793cd665ef55d39602bce
     resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
+  - id: openwiki-source-cd018d3225ff35460435b23b
+    resource: repo://plugins/spec-workflow/review-tracker/bin/migration-check.mjs
   - id: openwiki-source-5c3b0c63570b03fcee63fd5e
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-analyze.mjs
   - id: openwiki-source-3d740f1a6105c92219473f2b
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
   - id: openwiki-source-2791c59fa0612df59020bfee
     resource: repo://plugins/spec-workflow/review-tracker/server/defect-files.mjs
+  - id: openwiki-source-efd2e911ae2341b142b78273
+    resource: repo://plugins/spec-workflow/review-tracker/server/failure-tables.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
     resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -40,25 +44,23 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/review-lifecycle.test.mjs
   - id: openwiki-source-fce4728ddc5e02abc2e2e380
     resource: repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs
-  - id: openwiki-source-9cade3496b085f2b84ecf51f
-    resource: repo://plugins/spec-workflow/skills/spec-interview/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 ---
 
-# Plan Format and Review
+# Plan authoring and review gates
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
 ## From spec to task declarations
 
-[`/spec-interview`](../../plugins/spec-workflow/skills/spec-interview/SKILL.md#2-ambiguity-model) writes `.claude/specs/<slug>.md`. Immediately after `## Goal`, the template's `## Project state` records whether the work is new or existing, the modules, interfaces, data or conventions it must fit (with `path:lines`), and the limits it must respect. It is a weight-3 interview entity: settle it before offering the spec for approval. An empty section, `None`, or an unresolved Unknown blocks the approval question. For a new project, state explicitly that nothing exists yet. [`/spec-ralplan`](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#0-preflight) refuses a spec without user approval. When [drafting the plan](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#1-draft-the-plan), it checks each step against those limits; ignoring one is a plan defect. It writes `.claude/specs/<slug>.plan.md` and copies `## Stakes` verbatim (or writes `None stated: defaults apply`) so wave reviewers can judge findings without needing the spec. See the [spec lifecycle](spec-lifecycle.md) and the [format reference](../../docs/plan-format.md#spec-slugmd).
+[`/spec-interview`](../../plugins/spec-workflow/skills/spec-interview/SKILL.md#2-ambiguity-model) writes `.claude/specs/<slug>.md`. Immediately after `## Goal`, the template's `## Project state` records whether the work is new or existing, the modules, interfaces, data or conventions it must fit (with `path:lines`), and the limits it must respect. It is a weight-3 interview entity: settle it before offering the spec for approval. An empty section, `None`, or an unresolved Unknown blocks the approval question. For a new project, state explicitly that nothing exists yet. [`/spec-ralplan`](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#0-preflight) refuses a spec without user approval. When [drafting the plan](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#1-draft-the-plan), it checks each step against those limits; ignoring one is a plan defect. It writes `.claude/specs/<slug>.plan.md` and carries forward `## Stakes` (or writes `None stated: defaults apply`) so wave reviewers can judge findings without needing the spec. The only addition to copied Stakes is the money or ownership answer described below. See the [spec lifecycle](spec-lifecycle.md) and the [format reference](../../docs/plan-format.md#spec-slugmd).
 
 Before drafting steps or launching paid review, settle `## Service status` for external services that steps, pins, or checks depend on. Research read-only, then record the operator's dated answer, the evidence, and the dependencies. An unknown status blocks only steps that would differ depending on the answer. A missing row or operator answer is a review must-fix, not a parser error. Retirement does not remove an approved AC: check the replacement behavior or return to the operator for a spec change. If nothing depends on a service, say `None: no step depends on a service.`
 
@@ -80,7 +82,21 @@ A missing `Builds on:` line is a parser **warning**, not a creation error; a mal
 
 **Declare product code that runs tests.** If a check runs tests through a program that is itself the product, name that program under `Product files:` in a step for its repo. Use backticked repo-relative paths; continuation lines containing only backticked paths also count. An exact file entry overrides even a test glob; a directory entry only covers non-test files. This is a classification, not a replacement for `Files:`. Without it, the tracker can classify a script as a helper when a recorded check ran tests through it. Under `always_back` and `auto_policy`, rule 5 can accept a deviation and file a known issue only when the reviewer's `DEFECT-FILES:` list identifies only test or helper code, the task would otherwise close, and measured evidence does not oppose closing. The tracker reads the hash-bound plan and uses declarations from the lane's own repo. See the [step format](../../docs/plan-format.md#steps) and [hold policy implementation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L12888-L12955).
 
+### Environment and delivery
+
+Turn each spec `## Environment` row the build depends on into a step, a check, or an open item named at approval. Carry variable names by environment, required grants, permitted empty secrets and their behavior, and the migration numbers already in use. Never copy secret values. For example, a serializer step can test that an empty `STORE_TOKEN` opens the store without sign-in; a dependent CLI step can name a staging run that still needs `STORE_URL` and a read grant. Finish a multi-step feature with one integrated scenario that depends on its component steps. A fix round instead starts from each finding’s recorded failing test and maps `failing-before` and `passing-after` to its AC in the step that makes that test pass. See the [plan examples](../../docs/plan-format.md#a-fix-round).
+
+**Migration numbers.** Use [migration-check.mjs](../../plugins/spec-workflow/review-tracker/bin/migration-check.mjs) with `--repo`, `--dir`, `--base`, and a repeated `--branch` for other long-lived branches. It compares names added since the base/head merge base against the selected branch tips and the proposed head (`--head` defaults to `HEAD`). It reads committed trees, not working-directory files. Branch resolution prefers `origin` tracking refs; `--fetch` updates those refs from `origin`. Exit 0 means no clash among the checked entries, 1 reports clashes, and 2 means the check could not establish a result. Read the output too: mixed numbered and unnumbered additions can leave entries explicitly not checked.
+
 ## Checks, pins, and proof
+
+### Stakes and failure tables
+
+Keep the spec’s `Moves money or ownership:` answer. If that line is absent and the spec’s Stakes mention money or ownership, ask the operator and add their answer. When the answer is `yes`, put one top-level `###` heading and one table per outbound call under `## Failure tables`. Use the columns `Case | Possible | Expected result | Pin or reason`, with exactly one row each for `lost`, `late`, `repeated`, and `after a switch` (a response after a switch or change of authority). A `yes` row needs a concrete expected result and only exact pin IDs, such as `P-2.1`, separated by spaces or commas if there are several. Declare each pin visibly under `## Pins`: a reference elsewhere, a longer token beginning with that ID, or a declaration hidden in a code fence does not count. A `no` row needs a plain-text reason, not a pin or placeholder. With no outbound calls, use a standalone `None: <reason>` instead, not alongside tables.
+
+The separate contract checker reports gaps as `failure_table_problems` and blocks approval. Review treats defects that break a possible row as `EXPECTED`, not `EDGE`. File one owner-marked known issue per table for orderings beyond its rows; those are separate from the required build pins. See the [failure-table example](../../docs/plan-format.md#failure-tables) and [validator](../../plugins/spec-workflow/review-tracker/server/failure-tables.mjs#L97-L185).
+
+### AC checks and pins
 
 **Extending existing tests.** Use `[extends]` beside or instead of `[new]` when the delivering step adds cases to a test file already in the base. Name that file relative to the command's working directory; a folder, glob, or package script cannot stand in for it. Preview rejects an `[extends]` check that names no existing test file. Passing on base is expected and does not produce `passed_on_base`. The lane must add a test case (including a table row) or add or change an assertion in its own diff of the named file; a comment, formatting change, or skipped case does not count. Wrong-answer twins still test whether the check detects the wrong behavior. See the [AC trace format](../../docs/plan-format.md#ac-trace-table).
 
@@ -124,11 +140,11 @@ Use the preview's `planning_profile` to scope the review. Cross-repo work, prote
 
 [`/spec-ralplan` run setup](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#2-run-setup) confirms the paid review configuration with the operator before `create_run`. In default `adversary` mode the verify lane sees the ledger and checks the AC trace, check strength, and past fixes; the discover lane is blind to earlier findings. `combo` adds attack coverage. Both normally use diff-scoped confirmation and a cap of three cycles; cycle one reviews the full plan unless verified continuation supplies a prior target. `advisory` stays full-scope, defaults to two cycles and is attack-only with no merits gate, though missing reconciliation or runtime evidence can still produce `HELD`. `--cycles` sets the cap for normal runs; operator-selected `light` uses one verifier, one full-scope cycle, and no blind confirmation. See [model lanes](../integrations/model-lanes.md) for dispatch and failover.
 
-New plan reviews, including light reviews, [require tracker 1.51.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, check `list_runs` and pass `min_server_version: "1.51.0"` as a second guard. `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+New plan reviews, including light reviews, [require tracker 1.52.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, check `list_runs` and pass `min_server_version: "1.52.0"` as a second guard. `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
 
 ### Choose the evidence path
 
-The skill requests `runtime: {}` even for light review. [`create_run`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1740-L1799) decides whether there is anything to deploy before taking a Git baseline snapshot. For a `ralplan` review (not a build wave gate), it checks every selected baseline repo's tracked and non-ignored untracked paths. If all paths are recognized as plan, spec, documentation, or repository metadata, it records `runtime_skipped` with the reason, requested runtime, and repos. A documentation-only or empty repo need not have its first commit. This is not a fallback for deployment failure: any non-documentation path or unreadable file listing keeps the runtime contract. PR reviews and build wave gates do not take this exception.
+The skill requests `runtime: {}` even for light review. [`create_run`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1857-L1918) decides whether there is anything to deploy before taking a Git baseline snapshot. For a `ralplan` review (not a build wave gate), it checks every selected baseline repo's tracked and non-ignored untracked paths. If all paths are recognized as plan, spec, documentation, or repository metadata, it records `runtime_skipped` with the reason, requested runtime, and repos. A documentation-only or empty repo need not have its first commit. This is not a fallback for deployment failure: any non-documentation path or unreadable file listing keeps the runtime contract. PR reviews and build wave gates do not take this exception.
 
 **Workspace scope matters.** The baseline starts with the aliases in `## Repos`, or all workspace repos if no aliases or `runtime_repo` are supplied. For a single-repo plan stored at the workspace root, pass `runtime_repo` to identify its checkout; it must resolve to a unique workspace repo. The tracker includes nested workspace repos under selected roots; for a linked checkout it uses nested repos initialized there, not those in the primary checkout, and refuses an uninitialized registered submodule. The no-code decision applies to this selected set, not just to the directory containing the plan.
 
@@ -170,7 +186,9 @@ flowchart TD
     Gate -->|Confirmation needed under cap| Review
     Gate -->|Open or capped with residue| Contracts{"Contract check passes on current files"}
     Contracts -->|No| Blocked["Do not offer approval"]
-    Contracts -->|Yes| Approval{"Approve or explicitly override HELD"}
+    Contracts -->|Yes| OwnerIssues{"Operator accepts owner-marked known issues"}
+    OwnerIssues -->|No| Draft
+    OwnerIssues -->|Yes or none| Approval{"Approve or explicitly override HELD"}
     Approval -->|Approve or explicitly override| Finalize["Close against expected hash and gate"]
     Finalize -->|Hash or gate changed| Gate
     Finalize -->|Close succeeds| Handoff["Write approval status and Review record"]
@@ -198,7 +216,7 @@ The consensus gate needs final voting lanes and at least one live return; `SHIP`
 
 ## Approval and build handoff
 
-The plan's [Review record](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#4-approval-gate) is the operator-facing account: run ID and mode, lanes and failover, cycles and strategies, confirmation scope, gate result and warnings, and any late findings, escalated rejections, non-independent coverage or unreviewed residue. Record a synthesis after each cycle with `record_synthesis` and link the returned path from the Review record. Keep shipping risks in `.claude/specs/<slug>.known-issues.md` separately so builds can update the list without editing the hash-locked plan.
+The plan's [Review record](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#4-approval-gate) is the operator-facing account: run ID and mode, lanes and failover, cycles and strategies, confirmation scope, gate result and warnings, and any late findings, escalated rejections, non-independent coverage or unreviewed residue. Record a synthesis after each cycle with `record_synthesis` and link the returned path from the Review record. Keep shipping risks in `.claude/specs/<slug>.known-issues.md` separately so builds can update the list without editing the hash-locked plan. Before offering approval, even with `--auto`, ask the operator whether each owner-marked money, compliance, or trust and safety issue ships, including existing entries. A no requests changes. Record the answers by KI ID in the Review record.
 
 The operator can approve, request changes, or cancel. With `--auto`, the skill can approve an OPEN gate (or advisory review without unresolved blockers) and records that approval as automatic. A HELD gate always needs an explicit operator override, even with `--auto`; approval does not change the gate verdict. On every exit, [`close_run`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L5951-L5987) records the reason and saves the computed gate snapshot separately from the plan's Review record. On the approval path, pass `expected_snapshot` and `expected_gate` when closing, **before** adding the Review record or approval status. A changed hash or gate result requires reevaluation and renewed approval. Then set `> Status: APPROVED by user on <YYYY-MM-DD>` with the auto-approval annotation when applicable; [starting the build](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#5-close-and-hand-off) is a separate go-ahead.
 

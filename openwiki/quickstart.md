@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, Antigravity CLI, or Codex, ve
 tags: [Claude Code, Antigravity CLI, Codex, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -71,7 +71,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 # Spec Workflow Quickstart
@@ -116,17 +116,17 @@ Use the server keys in the [Claude Code MCP config](../plugins/spec-workflow/.mc
 
 Codex keeps runs outside its plugin cache. To resume across sessions or hosts, keep the same project path and tracker state directory. The shared index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`; if you override it, export `REVIEW_TRACKER_STATE_DIR` before starting the host. See [Tracker runtime](architecture/tracker-runtime.md) for how the index and project artifacts fit together.
 
-**Expect `server_version: "1.51.0"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), [marketplace](../.claude-plugin/marketplace.json), and all three host manifests identify the **plugin** as **0.52.0**. The marketplace description and [server package metadata](../plugins/spec-workflow/review-tracker/server/package.json) identify tracker **1.51.0**, but only `list_runs` reports the version and capabilities of the server actually running in your session.
+**Expect `server_version: "1.52.0"` from the tracker bundled in this checkout.** The [root plugin manifest](../plugins/spec-workflow/plugin.json), [marketplace](../.claude-plugin/marketplace.json), and all three host manifests identify the **plugin** as **0.53.0**. The marketplace description and [server package metadata](../plugins/spec-workflow/review-tracker/server/package.json) identify tracker **1.52.0**, but only `list_runs` reports the version and capabilities of the server actually running in your session.
 
-**Minimum tracker for plan review and builds: 1.51.0**, including light and workspace runs. The separate PR review route requires **1.29.0**. Each route stops if the live `server_version` is missing or below its floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
+**Minimum tracker for plan review and builds: 1.52.0**, including light and workspace runs. The separate PR review route requires **1.29.0**. Each route stops if the live `server_version` is missing or below its floor. Older servers can ignore `min_server_version` at creation, so check `list_runs` first. Meeting the version floor does not establish that the required capabilities are present.
 
 A missing required capability blocks the stage even if the version looks right. Check the names in the live response against your route:
 
 | Route | Required capabilities |
 |---|---|
-| Spec Flow: plan review or build checkpoint | `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger` |
+| Spec Flow: plan review or build checkpoint | `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger`, `ship_decision` |
 | `spec-ralplan` | `effort_only_routing`, `auto_mode_audit` |
-| `spec-ralph` | `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `plan_adherence` |
+| `spec-ralph` | `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `plan_adherence`, `ship_decision` |
 
 For builds, also check `mutation` if you pass `--mutation off`, `hold_policy` if a policy is supplied or saved, `hold_timeout` for `ask_timeout` or `always_back`, and `executor_high` if a high-tier executor model is supplied or saved. Builds that run Vitest files as runtime checks require `strict_structured_checks` before creation. PR review checks the version floor separately. If the response is stale, reinstall or update the plugin as needed and start a fresh session before retrying.
 
@@ -194,6 +194,7 @@ Verification probing is on by default. A `ready` item needs no action; `baseline
 - **Spec and plan:** `.claude/specs/<slug>.md` and `.claude/specs/<slug>.plan.md` are the operator-approved contracts. Look beside them for `<slug>.trace.md` if there was an investigation and `<slug>.known-issues.md` for deferred issues. Single-repo plan review state lives in `review-run/tracker.json`; workspace plan review state lives under `<workspace>/.spec-ralph/reviews/<slug>/review-run/`.
 - **Build:** `spec-ralph` routes worktree tasks in waves, checks their merges, and runs gate review. In one repo, look for `<repo>/.spec-ralph/tracker.json`, `.spec-ralph/report.md`, and lane, wave, and gate output under `.spec-ralph/<run8>/`. For a workspace build, use `<workspace>/.spec-ralph/runs/<run8>/` and the `state.json` index under the workspace’s `.spec-ralph/`.
 - **Proof and delivery:** Before creation, account for every acceptance criterion, pin, approved Verification command, and step with no criterion of its own (including steps covered only by a shared criterion). Give each an automatic check, a manual procedure, or an operator-supplied reason why it cannot be shown locally. A Verification item marked `[manual:name]` requires a manual procedure, not an automatic check. For Vitest files, use structured runtime checks (`runner`, `files`, and `pins` for pins named in test titles): every named file must have a passed test and no failed, skipped, todo, or pending tests, and each named pin must have its own passing titled test. `complete` requires a verified receipt from an approved-recipe deployment for each check-backed claim on the merged revision, including the latest wave’s merge evidence. A later failed receipt supersedes an earlier pass. Claims with an operator reason are reported as **not shown locally** and do not also carry checks. The final brief gives the outcome, integration branch logs, report, receipts, and open work. Inspect the **local** `spec-ralph/<slug>-<run8>/integration` branch and report. In a workspace, merge the coordinated branches in dependency order. Delivery merges, pushes, and opening a PR are the operator’s steps.
+- **Before opening a PR:** For builds with `ship_decision: true`, Spec Flow asks for a recorded PR decision if the build did not converge or has an open owner-marked known issue, even in auto mode. `open_pull_request` does not open a PR or make an incomplete build PR-ready. See [Build evidence and ship records](workflows/build-evidence.md).
 - **Self-test before review or QA:** Run the plan’s `## Receipts` hand checks and exercise each changed real-app flow. Record the outcome and evidence, such as terminal output or screenshots, in the handoff. Keep the PR in draft until each receipt has passed or has a documented reason it cannot run.
 - **Optional guard:** After a build closes `complete`, the final brief can offer `spec-guard` for the known issues the operator picks. It writes `<slug>.guards.md` beside the spec and updates the chosen entries’ statuses. It is not required for delivery.
 

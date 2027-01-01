@@ -1,11 +1,11 @@
 ---
 type: runtime integration
-title: Model Lanes and Settings
+title: Model lanes and companion runners
 description: Configure model and effort defaults for new runs, and trace how the tracker selects, launches, and records review and build lanes.
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2026-12-31T08:12:22.196Z
+    at: 2027-01-01T08:12:21.803Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -75,6 +75,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/router.mjs
   - id: openwiki-source-7006ddb7ac0422de80402a72
     resource: repo://plugins/spec-workflow/review-tracker/server/routing-menu.json
+  - id: openwiki-source-10323b1a8353b00dcc047f83
+    resource: repo://plugins/spec-workflow/review-tracker/test/defect-lenses.test.mjs
   - id: openwiki-source-e66475a31c0a56abcc92f6e7
     resource: repo://plugins/spec-workflow/review-tracker/test/muse-execution.test.mjs
   - id: openwiki-source-61e31f90ffd026255ec4946e
@@ -91,7 +93,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2026-12-31T08:12:22.196Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -144,7 +146,8 @@ The [Codex MCP manifest](../../plugins/spec-workflow/codex.mcp.json) starts `rev
 
 | Role | Launch and recording contract |
 | --- | --- |
-| Plan reviewer | `assign_task` returns a command to review the assigned plan revision. `record_result` ingests the answer and structured findings; voting lanes use `VERDICT`, while attack lanes do not vote. |
+| Plan reviewer | `assign_task` binds the attempt to the plan snapshot. Verify sees the fix ledger; discover works blind and uses the current plan diff when the cycle is diff-scoped. `record_result` ingests the answer and structured findings. Voting lanes use `VERDICT`; attack lanes do not vote. |
+| PR reviewer | Uses the same assignment and recording calls, but the PR skeleton supplies a checked-out PR head, its brief, and the diff against its base rather than a plan snapshot and plan diff. |
 | Build executor | `assign_lane_iteration` returns a runner command for a write-capable executor in the task worktree. `record_lane_iteration` consumes the runner’s `result.json`, not the model’s prose. |
 | Build attester | `assign_lane_attest` returns a read-only, cross-vendor review command bound to the task’s recorded branch head. `record_lane_attest` consumes the task’s `ATTEST` line and any required `FLAG` or `PLAN` lines. |
 | Wave gate reviewer | Uses `assign_task` and `record_result` like plan review, but reviews the gated build snapshot. Structured findings go to the gate ledger for reconciliation; this is not the task-level `ATTEST` or `PLAN` contract. |
@@ -175,6 +178,12 @@ sequenceDiagram
 ```
 *Figure: The unattended dispatcher drives tracker actions and launches workers without making the judgment call itself.*
 
+## How the tracker builds review prompts
+
+Use the current lane skeleton or pass `prompt_values` to `assign_task`; the two inputs `prompt_file` and `prompt_values` are mutually exclusive. With skeleton enforcement, the tracker checks the role sentinel, unresolved placeholders, and the current plan diff command for diff-scoped discover lanes. For pinned plan verify lanes with skeleton enforcement, leave one `{{LEDGER}}` placeholder for the tracker to fill at assignment. These are template checks, not proof that a reviewer followed the instructions.
+
+New plan reviews and builds save `defect_lenses`; wave gates inherit it from their build. Existing runs without the flag retain their earlier prompts, and PR reviews do not get these additions. In plan review, every stance checks production counts and query plans or hard bounds, plus failure tables for outbound calls when the work moves money or ownership. Plan and gate skeletons rate defects that break possible failure-table rows as `EXPECTED` when those stakes apply. Verify asks whether a fix removes the cause or merely quiets the check, labeling the latter `COSMETIC`; the default auxiliary prompt for adopted fixes calls it `PARTIAL`, and build task attestation calls it `NOT-FIXED`. These are prompt instructions, not new output formats. The [defect-lens tests](../../plugins/spec-workflow/review-tracker/test/defect-lenses.test.mjs#L141-L203) cover new and legacy runs, including fix-only gate prompts.
+
 ## From assignment to result
 
 - **Resolve two things separately.** The tracker maps the lane ID (for example `claude-blind`) to its vendor and resolves the newest version directory under its bundled `companions/` root at assignment time. `REVIEW_TRACKER_COMPANION_ROOT` can redirect that lookup. The companion separately resolves the vendor executable on its launch `PATH` or through a vendor binary override (`CLAUDE_BIN`, `CODEX_BIN`, `GROK_BIN`, `MUSE_BIN`, or `AGY_BIN`). A live Claude lane can instead use a `clauth` profile, as described below. Finding the script does not prove the CLI is installed or authenticated. Plan review checks selected primary and backup binaries on the login PATH before creating the run; the background launch environment must also resolve them. The build runner instead passes the run's saved `path_env` to executor and check processes.
@@ -189,7 +198,7 @@ Use [spec-settings](../../plugins/spec-workflow/skills/spec-settings/SKILL.md) t
 
 **Fixed settings select the provider and model family before effort routing.** The [catalog](../../plugins/spec-workflow/review-tracker/server/models.json) defines provider defaults, supported efforts, stage and role presets, and effort-suffixed families. `SPEC_WORKFLOW_MODELS` selects a different catalog; operator `stage_models` settings can override presets (`SPEC_WORKFLOW_SETTINGS` selects the settings file). In the [stage resolver](../../plugins/spec-workflow/review-tracker/server/model-config.mjs), explicit model input wins. For ordinary plan/build resolution, a nonblank `*_COMPANION_MODEL` takes priority over stage defaults; an exactly empty variable opts out of a model pin in build, whereas whitespace uses the fallback. Review stages resolve explicit IDs (the bundled Claude plan default is `claude-fable-5-2` at `high`). Build can leave effort unset. At the build-role defaults layer, an operator executor or attester role model takes precedence over that provider’s environment override; the per-provider build preset is a fallback. The visual, light, health, and decider presets have their own resolution rules.
 
-The bundled build pairs a Claude Sonnet 5.6 executor with a Codex GPT-6.2 Sol task attester. The cycle-health audit is a separate role, not a task attestation: it defaults to Codex `gpt-6-luna` at `high`. Use `spec-settings set ralph-health <provider>[:<model>][@<effort>]` to change the preset. If you name another provider without a model, it uses that provider’s bundled build model. The build skill resolves this preset when it opens a separate advisory review run for the audit; `spec-settings args --stage build` does not pass it into the build run. See the [catalog](../../plugins/spec-workflow/review-tracker/server/models.json#L73-L111) and [audit procedure](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L354-L356).
+The bundled build pairs a Claude Sonnet 5.6 executor with a Codex GPT-6.2 Sol task attester. The cycle-health audit is a separate role, not a task attestation: it defaults to Codex `gpt-6-luna` at `high`. Use `spec-settings set ralph-health <provider>[:<model>][@<effort>]` to change the preset. If you name another provider without a model, it uses that provider’s bundled build model. The build skill resolves this preset when it opens a separate advisory review run for the audit; `spec-settings args --stage build` does not pass it into the build run. See the [catalog](../../plugins/spec-workflow/review-tracker/server/models.json#L73-L111) and [audit procedure](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#L362-L367).
 
 **Advisor:** Claude read-only tasks disable the advisor; the build runner passes a configured advisor explicitly. The bundled Claude executor advisor is `claude-opus-5-6`; set `executor_advisor_model` to `null` to disable it.
 
