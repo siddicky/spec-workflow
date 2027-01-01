@@ -58,6 +58,7 @@ const SOURCES = {
     ["export const mode: string | undefined = process.env.MODE;", "env", "process.env"],
     ['import { execFileSync } from "node:child_process";', "process", "node:child_process"],
     ['import pg from "pg";', "db", "pg"],
+    ['import { env } from "node:process";', "env", "node:process"],
   ],
   "src/c.py": [
     ["import json, subprocess", "process", "subprocess"],
@@ -75,6 +76,7 @@ const SOURCES = {
     ['\thttp "net/http"', "net", "net/http"],
     ['\t"os/exec"', "process", "os/exec"],
     ['\t"time"'],
+    ['"net"', "net", "net"],
     [")"],
     ["func F(name string) {"],
     ["\tos.ReadFile(name)", "fs", "os.ReadFile"],
@@ -132,9 +134,10 @@ const MANIFESTS = {
   },
   "pyproject.toml": {
     before: lines("[project]", 'name = "a"', "dependencies = [", '  "requests[socks]>=2.0", # pinned below 3', '  "gone==1.0",', "]", "[tool.poetry.group.dev.dependencies]", 'pytest = "^7"'),
-    after: lines("[project]", 'name = "b"', 'dependencies = ["requests[socks]>=2.1"]', "[project.optional-dependencies]", "web = ['flask ~= 3.0']", "[tool.poetry.group.dev.dependencies]", 'pytest = "^7"'),
+    after: lines("[project]", 'name = "b"', 'dependencies = ["requests[socks]>=2.1"]', "[project.optional-dependencies]", "web = ['flask ~= 3.0']", 'old = ["tomli; python_version < \\"3.11\\""]',"[tool.poetry.group.dev.dependencies]", 'pytest = "^7"'),
     changes: [
       ["gone", "removed", "==1.0", null, "project.dependencies"], ["requests", "changed", "[socks]>=2.0", "[socks]>=2.1", "project.dependencies"],
+      ["tomli", "added", null, ';python_version<"3.11"', "project.optional-dependencies.old"],
       ["flask", "added", null, "~=3.0", "project.optional-dependencies.web"],
     ],
   },
@@ -301,7 +304,7 @@ test("a step's Effects line decides which effects are undeclared", () => {
 
   const includesAll = (text, parts) => assert.deepEqual(parts.filter((part) => !text.includes(part)), [], text);
   includesAll(formatEffectPromptSection(strict, ["fs"]), [
-    "## Effect surface (measured by harness)\n", "`src/b.mjs`: fs (line 1: `node:fs`); net (lines 2, 3: `fetch(`)", "`src/pure.mjs`: none",
+    "## Effect surface (measured by harness)\n", "Declared effects: fs\n", "`src/b.mjs`: fs (line 1: `node:fs`); net (lines 2, 3: `fetch(`)", "`src/pure.mjs`: none",
     "`package.json`: added left 1.0.0 (dependencies)",
   ]);
   const verdicts = [{ id: "E-1", lane: "T-1/L-1", kind: "net", file: "src/a.mjs", line: 1, answer: "OK", reason: "an edge" }];
