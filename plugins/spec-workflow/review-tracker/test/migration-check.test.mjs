@@ -218,6 +218,12 @@ test("P-9.1 P-9.3 P-9.5 the repo, branches and folders that were named are the o
       branchFrom(work, "main", "release", ["db/0042_a.sql"]);
       return check(work, ...named, "--branch", "release", "--head", "feature");
     }],
+    ["P-9.1 a branch is compared also when a tag has its name", 1, /0042_a\.sql on release/, () => {
+      const { work } = repoWithFeature();
+      git(work, "tag", "release", "main");
+      branchFrom(work, "main", "release", ["db/0042_a.sql"]);
+      return check(work, ...named, "--branch", "release", "--head", "feature");
+    }],
     ["P-9.3 HEAD is not a branch name", 2, /--base "HEAD" is not a branch name/, () => check(repoWithFeature().work, "--dir", "db", "--base", "HEAD")],
     ["P-9.3 an empty folder is refused", 2, /--dir "" is empty/, () => check(repoWithFeature().work, ...named, "--dir", "")],
     ["P-9.3 a folder inside the checkout is not the repo", 2, /is not the root of a checkout/, () => check(path.join(repoWithFeature().work, "db"), ...named)],
@@ -246,6 +252,7 @@ test("P-9.1 P-9.3 P-9.5 the repo, branches and folders that were named are the o
       const before = fetchHead();
       commit(origin, ["db/0002_main.sql"]);
       const result = check(work, ...named, "--fetch");
+      assert.equal(git(work, "rev-parse", "refs/remotes/origin/main"), git(origin, "rev-parse", "main"));
       assert.equal(fetchHead(), before);
       return result;
     }],
@@ -262,6 +269,8 @@ test("P-9.1 P-9.3 P-9.5 the repo, branches and folders that were named are the o
         }
         const reflog = () => git(work, "reflog", "show", "--format=%H %gs", "HEAD");
         const before = reflog();
+        assert.match(before, /0002_b\.sql/);
+        assert.ok(fs.readdirSync(path.join(work, ".git/objects/pack")).filter((file) => file.endsWith(".pack")).length > 1);
         const result = check(work, ...named, "--fetch");
         assert.equal(reflog(), before);
         return result;

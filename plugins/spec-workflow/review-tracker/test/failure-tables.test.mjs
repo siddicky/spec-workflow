@@ -117,14 +117,33 @@ test("P-2.1 P-2.2 P-2.3 P-2.4 only what the plan itself shows counts", async (t)
   const row = (id, line) => plan(table(call, { [id]: line }));
   const repeatedColumn = bare.split("\n").map((line, i) => `${line}${i === 0 ? " Pin or reason |" : i === 1 ? "---|" : " local |"}`);
   repeatedColumn[5] = "| after a switch | no | - | - | local |";
-  const accepted = /^$/;
+  const accepted = [];
   const undeclared = /names pin P-2\.1, which is not in ## Pins/;
   const notOneTable = /needs exactly one table/;
   const noReason = /no table and no "None: <reason>" line/;
+  const declaredAs = (declaration) => `${head}${section(table(call))}\n## Pins\n\n${declaration}\n- P-2.2 returns 2\n- P-2.3 returns 3\n`;
+  const withoutPinColumn = bare.split("\n").map((line) => `${line.split("|").slice(0, 4).join("|")}|`);
+  const blankBesideNotes = [`### ${call}`, "", "| Case | Possible | Expected result | Pin or reason | Notes |", "|---|---|---|---|---|", "| lost | yes | | P-2.1 | local |", ROWS.late, ROWS.repeated, ROWS["after a switch"]];
   const rows = [
     ["P-2.1 a pin cell holds whole pin ids", row("lost", "| lost | yes | one charge | P-2.1_old |"), /row "lost": has "P-2\.1_old" in the pin cell/],
     ["P-2.1 a pin in a nested list is not declared", `${head}${section(table(call))}\n## Pins\n\n- An earlier plan:\n  - P-2.1 returns 1\n- P-2.2 returns 2\n- P-2.3 returns 3\n`, undeclared],
     ["P-2.1 a pin after the next heading is not declared", `${head}${section(table(call))}\n## Pins\n\nAppendix\n========\n\n${PINS}\n`, undeclared],
+    ["P-2.1 a pin in a lazy quote line is not declared", declaredAs("> An earlier plan:\nP-2.1 returns 1"), undeclared],
+    ["P-2.1 a pin in inline code is not declared", declaredAs("`P-2.1 returns 1`"), undeclared],
+    ["P-2.1 a pin inside a multi-line code span is not declared", declaredAs("Earlier draft: `\nP-2.1 returns 1\n`"), undeclared],
+    ["P-2.1 a pin inside a multi-line comment is not declared", declaredAs("Earlier draft: <!--\nP-2.1 returns 1\n-->"), undeclared],
+    ["P-2.1 a table without the pin column is refused", plan(`### ${call}`, "", ...withoutPinColumn), notOneTable],
+    ["P-2.1 a number in an impossible row is no reason", row("repeated", "| repeated | no | - | 123 |"), /row "repeated": is not possible but gives no reason/],
+    ["P-2.1 text in another column fills no blank cell", plan(...blankBesideNotes), notOneTable],
+    ["P-2.1 a comment is no pin", row("lost", "| lost | yes | one charge | <!-- P-2.1 --> |"), /row "lost": the pin or reason cell needs plain text/],
+    ["P-2.1 a comment is no reason", row("repeated", "| repeated | no | - | <!-- TODO --> |"), /row "repeated": the pin or reason cell needs plain text/],
+    ["P-2.2 a None line in inline code is an example", plan("`None: the work is one database transaction`"), noReason],
+    ["P-2.2 a None reason may be inline code", plan("None: `one database transaction`"), accepted],
+    ["P-2.3 inline code alone is no Stakes answer", "## Stakes\n\n`Moves money or ownership: yes`\n", accepted],
+    ["P-2.3 a line inside a comment is no Stakes answer", "## Stakes\n\nEarlier draft: <!--\nMoves money or ownership: yes\n-->\n", accepted],
+    ["P-2.3 a link label is no Stakes answer", "## Stakes\n\n[Moves money or ownership: yes](history.md)\n", accepted],
+    ["P-2.3 image text is no Stakes answer", "## Stakes\n\n![Moves money or ownership: yes](history.png)\n", accepted],
+    ["P-2.3 a line in the next section is no Stakes answer", "## Stakes\n\n- Routine scale: small\n\n## History\n\n- Moves money or ownership: yes\n", accepted],
     ["P-2.3 a quoted line is no Stakes answer", "## Stakes\n\n> Moves money or ownership: yes\n", accepted],
     ["P-2.3 inline code is no Stakes answer", "## Stakes\n\n- Moves money or ownership: no\n\n`Moves money or ownership: yes`\n", accepted],
     ["P-2.3 a line inside a code span is no Stakes answer", "## Stakes\n\nEarlier draft: `\nMoves money or ownership: yes\n`\n", accepted],
@@ -147,6 +166,10 @@ test("P-2.1 P-2.2 P-2.3 P-2.4 only what the plan itself shows counts", async (t)
     ["P-2.4 a second Failure tables section hides no call", plan("None: the work is one database transaction", "", "## Failure **tables**", "", table("Refund the card", { repeated: null })), /"Refund the card", row "repeated": missing/],
   ];
   for (const [name, text, problem] of rows) {
-    await t.test(name, () => assert.match(failureTableProblems(text).join("\n"), problem));
+    await t.test(name, () => {
+      const problems = failureTableProblems(text);
+      if (problem === accepted) assert.deepEqual(problems, []);
+      else assert.match(problems.join("\n"), problem);
+    });
   }
 });

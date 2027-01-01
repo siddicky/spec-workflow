@@ -332,7 +332,7 @@ test("P-5.1 P-6.4 P-6.6 the open items and a decision hold on the inputs a revie
     baseline: [baselined("old failure")],
     verification: [baselined("old failure"), baselined("old failure", "new failure")],
   });
-  await D.call("record_wave_merge", { run_id: twice.run_id });
+  const merged = await D.call("record_wave_merge", { run_id: twice.run_id });
   const open = (await close(twice, "aborted")).not_converged.filter(({ text }) => text.includes(cmd));
 
   const archived = await closedBuild();
@@ -373,6 +373,7 @@ test("P-5.1 P-6.4 P-6.6 the open items and a decision hold on the inputs a revie
       assert.deepEqual(notConverged({ waves: [{ n: 1, merge, gate: { unresolved: [] } }] }).map(({ kind }) => kind), ["check", "check", "deferred"]);
     }],
     ["P-5.1 a failure the base had does not excuse a second row of the command", () => {
+      assert.equal(merged.failing.filter((failed) => failed.cmd === cmd).length, 1);
       assert.equal(open.filter(({ kind }) => kind === "check").length, 1);
     }],
     ["P-5.1 two checks of one command that are deferred late are both listed", () => {
@@ -382,6 +383,12 @@ test("P-5.1 P-6.4 P-6.6 the open items and a decision hold on the inputs a revie
       const kept = bytes(reportCopy);
       fs.rmSync(reportCopy);
       await decisionWithFailedCopy("no report copy");
+      fs.writeFileSync(reportCopy, kept);
+    }],
+    ["P-6.6 an archived run whose report copy belongs to another run records a failed copy", async () => {
+      const kept = bytes(reportCopy);
+      write(reportCopy, "- run: i-of-another-build\n");
+      await decisionWithFailedCopy("report of another run");
       fs.writeFileSync(reportCopy, kept);
     }],
     ["P-6.6 a failed tracker copy puts the earlier report copy back", async (st) => {
