@@ -219,7 +219,7 @@ A step becomes one task, and a task has one acceptance decision. The attester ju
 
 ### A fix round
 
-Review findings on your own pull request are fixed in rounds, one spec and plan per round (spec-flow, "Fix round"). The plan has one step per finding. Each step delivers its finding's criterion and has its own `Verification profile: bug-fix`, so no `## Verification profile` section stands for the whole plan. A round with two findings:
+Review findings on your own pull request are fixed in rounds, one spec and plan per round (spec-flow, "Fix round"). The plan has one step per finding. Each step delivers its finding's criterion and has its own `Verification profile: bug-fix`, so no `## Verification profile` section stands for the whole plan. It also tells the builder to start from the finding's failing test, kept in a folder beside the spec. A round with two findings:
 
 ```markdown
 # Review round 1: JSON export
@@ -236,7 +236,7 @@ None: no step depends on a service.
 - Owner of money, compliance and trust and safety: the operator
 
 ## Steps
-1. **Empty store.** An export of an empty store writes nothing.
+1. **Empty store.** An export of an empty store writes nothing. Start from `<checkout>/.claude/specs/export-review-1.tests/json-empty.test.ts`.
    Depends on: none
    Builds on: `src/export/json.ts` (`toJson`)
    Files: `src/export/json.ts`, `test/json-empty.test.ts`
@@ -245,7 +245,7 @@ None: no step depends on a service.
    Verification profile: bug-fix
    - failing-before: AC-1
    - passing-after: AC-1
-2. **Repeated field name.** A field named twice is written once.
+2. **Repeated field name.** A field named twice is written once. Start from `<checkout>/.claude/specs/export-review-1.tests/cli-repeated.test.ts`.
    Depends on: none
    Builds on: `src/cli.ts` (flag parsing)
    Files: `src/cli.ts`, `test/cli-repeated.test.ts`
