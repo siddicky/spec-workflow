@@ -122,8 +122,8 @@ const HAS_URL_SECOND = /^(?:requests\.request|httpx\.(?:request|stream))$/;
 const URL_LITERAL = /["'`]https?:\/\/([^\s"'`/?#\\]*)/;
 const HOST_NAME = /^(?:[\w-]+(?:\.[\w-]+)*|\[[\da-f:.]+\])$/i;
 const HOST_WITHOUT_NETWORK = /^(?:localhost|127\.0\.0\.1|\[::1\]|(?:.+\.)?(?:invalid|example))$/i;
-const INTERCEPTS_ALL_HTTP = /\b(?:nock|msw|MockAgent|MockAdapter|fetchMock|requests_mock|RequestsMock|responses\.activate|respx|httpretty|vcr|httpx_mock|MockTransport)\b/;
-const REPLACES_FETCH = /(?:\b(?:const|let|var)\s+|\b(?:globalThis|window|global|self)\.)fetch\s*=(?!=|.*\b(?:require|import)\b)|\bfunction\s+fetch\b/;
+const GLOBAL_OBJECT = "(?:globalThis|window|global|self)";
+const NAME_LITERAL = /^(["'])[\w@.:/-]+\1$/;
 
 const blank = (text) => text.replace(/[^\r\n]/g, " ");
 const lineAt = (text, offset) => text.slice(0, offset).split("\n").length;
@@ -156,16 +156,54 @@ function sleepsIn(code, { sleep, delayArgument }) {
   });
 }
 
-const isMocked = (source, transport) => INTERCEPTS_ALL_HTTP.test(source) || (transport === "fetch" && REPLACES_FETCH.test(source))
-  || new RegExp(String.raw`(?<!\b(?:axios|requests|httpx)\.)(?:mock|stub|spy|patch)[\w.]*\s*\([^()\n]*\b${transport}\b`, "i").test(source);
+const TYPE_CAST = String.raw`(?:\s+as\s+[\w.]+)?`;
+const GIVES_REPLY = String.raw`\.(?:mock\.)?mock(?:Response|Resolved|Rejected|Return|Implementation)\w*\s*\(`;
+const HTTP_MOCK = new RegExp([
+  String.raw`(?<![\w$.])nock\s*\([^]*?\.reply\w*\s*\(`,
+  String.raw`["']msw/\w+["'][^]*?\bsetup(?:Server|Worker)\s*\(\s*[^\s)][^]*?\.(?:listen|start)\s*\(`,
+  String.raw`\.use\s*\(\s*(?:http|rest)\.\w+\s*\(`,
+  String.raw`\bhttpretty\.(?:activate\b|(?:enable|register_uri)\s*\()`,
+  String.raw`\.use_cassette\s*\(|@pytest\.mark\.vcr\b`,
+  String.raw`\bhttpmock\.Activate\s*\(|\bgock\.New\s*\(`,
+].join("|"));
+const TRANSPORT_MOCK = {
+  fetch: new RegExp([
+    String.raw`\b(?:const|let|var)\s+fetch\s*=(?!.*\b(?:require|import)\b)|\bfunction\s+fetch\b`,
+    String.raw`\bstubGlobal\s*\(\s*["']fetch["']\s*,`,
+    String.raw`\bfetchMock\.(?:mock(?:Global|Response\w*)?|enableMocks|any|once|get|post|put|patch|delete|head)\s*\(`,
+    String.raw`(?<![\w$.])fetch${TYPE_CAST}\)?${GIVES_REPLY}`,
+    String.raw`^(?=[^]*\bsetGlobalDispatcher\s*\()[^]*\bnew\s+MockAgent\s*\([^]*?\.intercept\s*\(`,
+  ].join("|")),
+  axios: /\bnew\s+\w*MockAdapter\s*\(\s*axios\b/,
+  http: /\bhttp\.Default(?:Transport|Client(?:\.Transport)?)\s*=(?!=)/,
+  requests: /\bresponses\.activate\b|\bRequestsMock\s*\(|\brequests_mock\.\w+\s*\(/,
+  httpx: /\bhttpx_mock\.add_\w+\s*\(|(?:@|\bwith\s+)respx\.mock\b|\brespx(?:_mock)?\.\w+\s*\(|\bMockTransport\s*\(/,
+};
 
-function liveCallsIn(source, code, { http }) {
+function replacementOf(call) {
+  const [transport, member] = [call.split(".")[0], call.split(".").at(-1)];
+  const owner = call === transport ? GLOBAL_OBJECT : call.slice(0, -member.length - 1).replaceAll(".", "\\.");
+  const target = String.raw`\(\s*${owner}${TYPE_CAST}\s*,\s*["']${member}["']\s*`;
+  return new RegExp([
+    String.raw`(?<![\w$.])${owner}\.${member}(?:\s*=(?!=|.*\b(?:require|import)\b)|${TYPE_CAST}\)?${GIVES_REPLY})`,
+    String.raw`\b(?:jest|vi|mock)\.(?:mock|doMock|module)\s*\(\s*["'](?:node:|[\w-]+-)?${transport}["']`,
+    String.raw`\bmock\.method\s*${target},`,
+    String.raw`\bstub\s*(?:${target}\)|\(\s*${owner}\s*\))`,
+    String.raw`\b(?:spyOn|method)\s*${target}\)\s*(?:${GIVES_REPLY}|\.and\.(?!callThrough))`,
+    String.raw`(?<![\w$])(?<spy>[\w$]+)\s*=\s*[\w.]+\.(?:spyOn|method)\s*${target}\)[^]*?(?<![\w$.])\k<spy>${GIVES_REPLY}`,
+    String.raw`\b(?:patch(?:\.object)?|setattr)\s*\(\s*["']?(?:[\w.]+\.)?${owner}(?:\.${member}\b|\.\w+\.\w|(?:\.\w+\s*,\s*["']\w|\s*,\s*["']${member}["']))`,
+  ].join("|"));
+}
+
+const isMocked = (setup, call) => [HTTP_MOCK, TRANSPORT_MOCK[call.split(".")[0]], replacementOf(call)].some((registers) => registers?.test(setup));
+
+function liveCallsIn({ source, code, setup }, { http }) {
   return (http ? [...code.matchAll(http)] : []).flatMap((found) => {
     const { call } = found.groups;
     const [start, end] = argumentRangesAfterParen(code, found.index + found[0].length)[HAS_URL_SECOND.test(call) ? 1 : 0] ?? [0, 0];
     const url = URL_LITERAL.exec(source.slice(start, end));
     const host = url?.[1].replace(/^.*@/, "").replace(/:[^\]]*$/, "") ?? "";
-    if (!HOST_NAME.test(host) || HOST_WITHOUT_NETWORK.test(host) || isMocked(source, call.split(".")[0])) return [];
+    if (!HOST_NAME.test(host) || HOST_WITHOUT_NETWORK.test(host) || isMocked(setup, call)) return [];
     return [{ kind: "network", at: found.index, valueAt: start + url.index, detail: `${call} to ${host}` }];
   });
 }
@@ -181,11 +219,14 @@ export function slowTestHazardsOf(repo, from, to, isTest) {
   return changesOf(repo, from, to).filter(({ file, status, added }) => status !== "D" && added && isTest(file) && SYNTAX_OF[path.extname(file)]).flatMap(({ file }) => {
     const syntax = SYNTAX_OF[path.extname(file)];
     const text = orNull(() => git(repo.dir, ["show", `${to}:${file}`])) ?? "";
-    const commentOf = (match) => match.at(-1).comment;
-    const source = text.replace(syntax.tokens, (...match) => (commentOf(match) === undefined ? match[0] : blank(match[0])));
-    const code = text.replace(syntax.tokens, (...match) => (commentOf(match) === undefined ? match[0][0] + blank(match[0].slice(1, -1)) + match[0].at(-1) : blank(match[0])));
+    const textWith = (isKept) => text.replace(syntax.tokens, (...match) => {
+      const [token, { comment }] = [match[0], match.at(-1)];
+      if (comment !== undefined) return blank(token);
+      return isKept(token) ? token : token[0] + blank(token.slice(1, -1)) + token.at(-1);
+    });
+    const views = { source: textWith(() => true), code: textWith(() => false), setup: textWith((token) => NAME_LITERAL.test(token)) };
     const addedLines = addedLinesOf(repo, from, to, file);
-    return [...sleepsIn(code, syntax), ...liveCallsIn(source, code, syntax)].sort((a, b) => a.at - b.at).flatMap(({ kind, at, valueAt, detail }) => {
+    return [...sleepsIn(views.code, syntax), ...liveCallsIn(views, syntax)].sort((a, b) => a.at - b.at).flatMap(({ kind, at, valueAt, detail }) => {
       const line = [lineAt(text, at), lineAt(text, valueAt)].find((n) => addedLines.has(n));
       return line === undefined ? [] : [{ repo: repo.alias ?? null, file, line, kind, detail }];
     });

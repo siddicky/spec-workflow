@@ -59,6 +59,10 @@ function hazardsBetween(before, now) {
   const flags = renderEvidence(evidence).split("## Measured flags\n")[1].split("\n\n")[0].split("\n");
   return { hazards: evidence.test_hazards.map(({ file, line, detail }) => `${file}:${line} ${detail}`), bullets: flags.filter((flag) => flag.includes("wall-clock")) };
 }
+const filesPerSetup = (name, setups, detailOf = () => undefined) => Object.fromEntries(Object.entries(setups).flatMap(([file, calls]) =>
+  Object.entries(calls).flatMap(([call, lines]) => lines.map((line, i) => [
+    file.replace("#", `${name}_${call.replace(/\W/g, "_")}${i}`), [[line], [`${call}"https://api.service.org/v1")`, detailOf(call)]],
+  ]))));
 const bulletOf = (hazard) => {
   const [, place, detail] = /^(\S+) (.*)$/.exec(hazard);
   return `- ${place} adds a real wall-clock sleep or live network call in a test (${detail}); inject a fake clock or transport at the edge`;
@@ -110,8 +114,50 @@ test("P-4.2: the evidence flags each added test line that really sleeps 50 ms or
     ],
     "test/stubbed.test.mjs": [["mock.method(globalThis, \"fetch\", fake);"], ["await fetch(\"https://api.service.org/v1\");"], ["await axios.get(\"https://api.service.org/v1\");", "axios.get to api.service.org"]],
     "test/replaced.test.mjs": [["globalThis.fetch = async () => reply;"], ["await fetch(\"https://api.service.org/v1\");"]],
-    "test/intercepted.test.mjs": [["import nock from \"nock\";"], ["await fetch(\"https://api.service.org/v1\");"]],
+    "test/intercepted.test.mjs": [["import nock from \"nock\";"], ["await fetch(\"https://api.service.org/v1\");", "fetch to api.service.org"]],
     "src/wait.mjs": [["setTimeout(r, 50);"]],
+    ...filesPerSetup("mocked", {
+      "test/#.test.mjs": {
+        "fetch(": [
+          "import nock from 'nock'; nock('https://api.service.org').get('/v1').reply(200);",
+          "import { setupServer } from 'msw/node'; const server = setupServer(...handlers); server.listen();",
+          "server.use(http.get('https://api.service.org/v1', reply));",
+          "const agent = new MockAgent(); setGlobalDispatcher(agent); agent.get(origin).intercept({ path }).reply(200);",
+          "const fetch = async () => reply;", "function fetch() { return reply; }",
+          "vi.stubGlobal('fetch', fake);", "fetchMock.mockGlobal();", "vi.mocked(fetch).mockResolvedValue(reply);", "jest.mock('node-fetch');",
+          "vi.spyOn(globalThis as any, 'fetch').mockResolvedValue(reply);",
+          "const spy = vi.spyOn(globalThis, 'fetch'); spy.mockImplementation(fake);",
+          "sinon.stub(globalThis, 'fetch').resolves(reply);", "spyOn(window, 'fetch').and.returnValue(reply);",
+        ],
+        "axios.get(": ["new MockAdapter(axios).onGet().reply(200);", "vi.mock('axios');", "axios.get = fake;", "axios.get.mockResolvedValue(reply);", "sinon.stub(axios);"],
+        "https.get(": ["mock.method(https, 'get', fake);", "jest.mock('node:https');"],
+      },
+      "tests/test_#.py": {
+        "requests.get(": [
+          "@responses.activate", "requests_mock.get(url, text='ok')", "httpretty.enable()", "@pytest.mark.vcr", "@patch('app.client.requests.get')",
+          "mocker.patch.object(requests, 'get')", "monkeypatch.setattr(requests.Session, 'request', fake)", "@patch('requests.Session.request')",
+        ],
+        "httpx.get(": ["httpx_mock.add_response(text='ok')", "@respx.mock", "client = httpx.Client(transport=httpx.MockTransport(reply))"],
+        "urllib.request.urlopen(": ["@patch('urllib.request.urlopen')"],
+      },
+      "#_test.go": { "http.Get(": ["httpmock.Activate()", "gock.New(url).Reply(200)", "http.DefaultTransport = fake"] },
+    }),
+    ...filesPerSetup("unmocked", {
+      "test/#.test.mjs": {
+        "fetch(": [
+          "const library = 'nock';", "const example = \"nock(url).get('/v1').reply(200)\";", "// nock(url).get('/v1').reply(200);",
+          "import { http } from 'msw'; import { setupServer } from 'msw/node';", "import { MockAgent, setGlobalDispatcher } from 'undici';",
+          "import MockAdapter from 'axios-mock-adapter'; new MockAdapter(axios);", "import fetchMock from 'fetch-mock';", "const fetch = require('node-fetch');",
+          "vi.spyOn(globalThis, 'fetch');", "mock.method(globalThis, 'fetch');", "mock.method(client, 'fetch', fake);", "if (globalThis.fetch === real) skip();",
+        ],
+        "axios.get(": ["import MockAdapter from 'axios-mock-adapter';", "vi.mock('./axios-client');", "mock.method(axios, 'post', fake);"],
+      },
+      "tests/test_#.py": {
+        "requests.get(": ["import requests_mock", "from responses import RequestsMock", "import vcr, httpretty", "@patch('app.client.requests')"],
+        "httpx.get(": ["import respx", "from httpx import MockTransport"],
+      },
+      "#_test.go": { "http.Get(": ["import \"github.com/jarcoal/httpmock\""] },
+    }, (call) => `${call.slice(0, -1)} to api.service.org`),
   };
   const expected = Object.entries(files).flatMap(([file, lines]) => lines.flatMap(([, detail], i) => (detail ? [`${file}:${i + 1} ${detail}`] : [])));
   const all = hazardsBetween({}, Object.fromEntries(Object.entries(files).map(([file, lines]) => [file, `${lines.map(([line]) => line).join("\n")}\n`])));
