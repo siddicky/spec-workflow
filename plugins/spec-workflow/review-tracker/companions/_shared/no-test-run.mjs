@@ -365,6 +365,7 @@ function shellArguments(segment) {
   return out;
 }
 
+const expandHome = (target) => target.replace(/^~(?=\/|$)/, () => os.homedir());
 const splitFlag = (word) => /^([^=]+)(?:=([^]*))?$/.exec(word).slice(1);
 
 function afterLauncherOptions(words, spec, dir) {
@@ -378,7 +379,7 @@ function afterLauncherOptions(words, spec, dir) {
     if (spec.inlineSource?.has(flag)) return { command: [], dir };
     const value = attached ?? (spec.values.has(flag) ? words[++i] : undefined);
     if (spec.call?.has(flag)) return { script: [value, ...words.slice(i + 1)].join(" "), dir };
-    if (value && spec.cwd?.has(flag)) dir = beneath(dir, value);
+    if (value && spec.cwd?.has(flag)) dir = beneath(dir, expandHome(value));
   }
 }
 
@@ -465,6 +466,9 @@ function insideWorktree(root, target) {
   return isWithin(root, current) ? current : null;
 }
 
+// the repository that holds `dir`, or `root` when a symlink inside `root` leads out of it
+const repositoryOf = (dir, root) => (!isWithin(root, dir) || insideWorktree(root, dir) ? repositoryRoot(dir) : root);
+
 function codeFileInside(root, file, bases) {
   for (const base of bases) {
     const found = insideWorktree(root, beneath(base, file));
@@ -549,17 +553,19 @@ function runnerSuiteBlockedReason(command, cwd, worktree, overridden) {
     if (words[start] === "cd") {
       const target = words.slice(start + 1).find((x) => !/^-./.test(x)) ?? "~";
       if (target === "-" || target.includes("$")) continue;
-      dir = path.resolve(dir, target.replace(/^~(?=\/|$)/, () => os.homedir()));
-      if (!isWithin(root, dir) || insideWorktree(root, dir)) root = repositoryRoot(dir);
+      dir = path.resolve(dir, expandHome(target));
+      root = repositoryOf(dir, root);
       continue;
     }
     const invocation = runnerInvocation(words, dir);
     if (!invocation) continue;
     const assignment = words.slice(0, start).findLast((x) => x.startsWith(`${ALLOW_FULL_SUITE}=`));
     const allowed = assignment ? assignment === `${ALLOW_FULL_SUITE}=1` : overridden;
+    const startRoot = fs.existsSync(invocation.dir) ? repositoryOf(invocation.dir, root) : root;
+    const startDir = startRoot === root ? invocation.dir : path.resolve(invocation.dir);
     let why = null;
-    if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, invocation.dir, root, allowed);
-    else if (!allowed) why = wholeSuiteReason(invocation, root);
+    if (invocation.script !== undefined) why = runnerSuiteBlockedReason(invocation.script, startDir, startRoot, allowed);
+    else if (!allowed) why = wholeSuiteReason({ ...invocation, dir: startDir }, startRoot);
     if (why) return why;
   }
   return null;
