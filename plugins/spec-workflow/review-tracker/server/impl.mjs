@@ -50,6 +50,7 @@ import * as MU from "./mutation.mjs";
 import * as LC from "./test-lifecycle.mjs";
 import { commitWithTest } from "./temporary-tests.mjs";
 import { familyOf } from "./model-family.mjs";
+import { sourceFilesAt, transitiveClosure } from "./reachability.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
@@ -4012,13 +4013,34 @@ export function registerImplTools(tools, H) {
       };
       return Object.hasOwn(s.repos ?? {}, alias) ? repoResolver(alias) : null;
     };
-    const dependencySetOf = (s, def, reviewTasks = null) => {
+    // A reader for one status call: the files of a repo that `paths` reach through imports at its integration head.
+    const importedFilesReader = (s) => {
+      const commits = new Map();
+      const readCommit = (id) => {
+        const repo = repoOf(s, id);
+        const ref = integrationHeadOrNull(s, id) ?? repo.base_sha;
+        return { repo: repo.path, ref, seedsOf: sourceFilesAt(repo.path, ref) };
+      };
+      return (id, paths) => {
+        try {
+          if (!commits.has(id)) commits.set(id, readCommit(id));
+          const { repo, ref, seedsOf } = commits.get(id);
+          return transitiveClosure({ repo, entryFiles: seedsOf(paths), ref }).files;
+        } catch {
+          return [];
+        }
+      };
+    };
+    const dependencySetOf = (s, def, reviewTasks, importedFiles) => {
       const ac = def.acceptance_criterion;
       const acTasks = (s.tasks ?? []).filter((t) => (t.ac_refs ?? []).includes(ac) || (isClosed(t) && reviewTasks?.counting.includes(t)));
       const entries = [];
+      const pathsByRepo = new Map();
       const add = (repo, p) => {
         const entry = repo ? `${repo}:${p}` : p;
-        if (!entries.includes(entry)) entries.push(entry);
+        if (entries.includes(entry)) return;
+        entries.push(entry);
+        pathsByRepo.set(repo, [...(pathsByRepo.get(repo) ?? []), p]);
       };
       const deps = def.dependencies ?? [];
       if (multi(s)) {
@@ -4045,6 +4067,7 @@ export function registerImplTools(tools, H) {
           for (const form of forms) add(mapped.repo, `${mapped.path}${form}`);
         }
       }
+      for (const [id, paths] of [...pathsByRepo]) for (const file of importedFiles(id, paths)) add(id, file);
       return entries;
     };
     const contractOracles = (s) => {
@@ -4081,8 +4104,9 @@ export function registerImplTools(tools, H) {
       const receipts = contractReceipts(s, receiptClaims);
       const holds = contractHolds(s);
       const assumptionStatus = Object.fromEntries(contractAssumptionStatuses(s).map((a) => [a.id, a.status]));
+      const importedFiles = importedFilesReader(s);
       const computed = obligationStatuses({
-        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, def.verify === "review" ? reviewTasks[def.acceptance_criterion] : null) })),
+        obligations: effectiveDefs.map((def) => ({ ...def, dependency_set: dependencySetOf(s, def, def.verify === "review" ? reviewTasks[def.acceptance_criterion] : null, importedFiles) })),
         merges,
         currentHead,
         reviewStates,
@@ -7406,7 +7430,7 @@ export function registerImplTools(tools, H) {
         }
       out.push("The bound files are not yours to change. If this step cannot be done with them as approved (the rule would have to be weakened, the bounds or the broken configuration changed), say so in your final message and stop: do not edit them.");
     }
-    out.push("");
+    out.push("", `Inner loop: while you edit, run only the test files that \`node ${H.shq(path.join(SERVER_ROOT, "bin", "reachable-tests.mjs"))} --repo . --base ${H.shq(lane.start_from)}\` prints, the ones your change reaches through imports.`, "");
     if (LC.lifecycleOn(s)) out.push(...LC.testRules(laneProtected(s, lane)), "", ...COMMENTS_AND_SUPPRESSIONS);
     else {
       out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
