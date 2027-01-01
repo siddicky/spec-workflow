@@ -1,0 +1,322 @@
+{
+  "schema_version": 1,
+  "entry": "KI-14",
+  "slug": "monotonic-gate-convergence",
+  "attempt": "20270101T024836Z-001",
+  "date": "2026-12-31",
+  "outcome": "pass",
+  "reason": "",
+  "fix_slug": "monotonic-gate-convergence-ki-14",
+  "bound_by": "commit",
+  "repos": [
+    {
+      "alias": null,
+      "path": "/Users/siddicky/Projects/spec-workflow-review-lessons-build",
+      "build_head": "c5babc2c3240ebf415001dc72aaff83d76186376",
+      "head": "c5babc2c3240ebf415001dc72aaff83d76186376",
+      "specs_changes": [
+        ".claude/specs/monotonic-gate-convergence.guards.md",
+        ".claude/specs/monotonic-gate-convergence.known-issues.md",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/result.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/runner.json",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/runner.stderr",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/runner.stdout",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/tlc/P-2.1.broken.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/tlc/P-2.1.broken.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/tlc/P-2.1.normal.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/tlc/P-2.1.normal.rc",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/tlc/P-2.1.witness.out",
+        ".claude/specs/monotonic-gate-convergence.guards.evidence/KI-2/20270101T024714Z-001/tlc/P-2.1.witness.rc"
+      ],
+      "dirty_outside_specs": false
+    }
+  ],
+  "model": [
+    {
+      "path": "Broken.cfg",
+      "sha256": "6a9a8fb6d795aa5d354c5778ef5ecfff3723ee072de3fbec34ba62b465dc34e1"
+    },
+    {
+      "path": "Converge.tla",
+      "sha256": "12cce88dbb9ff635133e3795690eb8cd83f84ab2c3b58faa808d085a1711063f"
+    },
+    {
+      "path": "Coverage.json",
+      "sha256": "a2f90e17ed7f6c0a7d0160caab0a19b8daf7f9118657da67b82d103d67a158d5"
+    },
+    {
+      "path": "Normal.cfg",
+      "sha256": "8c59b612cd90ae38ddfe815367620776c20b796ce46eb6bfceee9df2ad6d200a"
+    },
+    {
+      "path": "Property.md",
+      "sha256": "98e82209c4744647483c8eb1726b888a1141f620f64d5f89921608ab298f884f"
+    },
+    {
+      "path": "Rules.tla",
+      "sha256": "e53deebff3f8a959a4a09482ccf0ec7fe4ec7f5baa0b349da5116a98f6a3c458"
+    }
+  ],
+  "model_digest": "3ce08e7b9f3a68b294402d4c2be0d2df19532a70f7b549018f34d8ed2a366444",
+  "configs": {
+    "Broken.cfg": "6a9a8fb6d795aa5d354c5778ef5ecfff3723ee072de3fbec34ba62b465dc34e1",
+    "Normal.cfg": "8c59b612cd90ae38ddfe815367620776c20b796ce46eb6bfceee9df2ad6d200a"
+  },
+  "coverage": {
+    "repos": {
+      "repo": {
+        "synced": "b1fa7bf2ee2c870227fcac46608ea726ad6499a4",
+        "head": "c5babc2c3240ebf415001dc72aaff83d76186376"
+      }
+    },
+    "items": [
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "closeTask reproductions handed over",
+        "synced_sha256": "f09e56a43b7cd7d381d88bbd172002f787147e2a41b706f0e788573adcfe2bdc",
+        "head_sha256": "f09e56a43b7cd7d381d88bbd172002f787147e2a41b706f0e788573adcfe2bdc",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 5039,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "laneBehindMergeTest",
+        "synced_sha256": "76e415b8ab4dd26c8af6707a83988dbc5a73559520bd635d7c099da641b57be3",
+        "head_sha256": "76e415b8ab4dd26c8af6707a83988dbc5a73559520bd635d7c099da641b57be3",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 5101,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "openTests",
+        "synced_sha256": "0fdf9f465a57dc0d7f34eafad1bde4893379d74cc6789569e0d0e6b133653363",
+        "head_sha256": "0fdf9f465a57dc0d7f34eafad1bde4893379d74cc6789569e0d0e6b133653363",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 5107,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "whyTestsWouldNotRun",
+        "synced_sha256": "34e535c3623907888106c0dc292bf5845cf31fa961cce2f147b1b3f17cc9ea1a",
+        "head_sha256": "34e535c3623907888106c0dc292bf5845cf31fa961cce2f147b1b3f17cc9ea1a",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 5112,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "testsLostByHandOver",
+        "synced_sha256": "37de473251bd7bf69c87ff043b41f53b6468658fb5afc376045445b529b1e1a6",
+        "head_sha256": "37de473251bd7bf69c87ff043b41f53b6468658fb5afc376045445b529b1e1a6",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 5142,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "isConvergeableUnconfirmed",
+        "synced_sha256": "f3d394b0b7f3e995437ee548330d71e784fe1647d07f69018082564ff7451f4f",
+        "head_sha256": "f3d394b0b7f3e995437ee548330d71e784fe1647d07f69018082564ff7451f4f",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7614,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "creditOnHead",
+        "synced_sha256": "14eda832e001cbb46bcef0ac748d606539bc04c018604cbba3064dc20be066fc",
+        "head_sha256": "14eda832e001cbb46bcef0ac748d606539bc04c018604cbba3064dc20be066fc",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7616,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "priorVerifiedPass",
+        "synced_sha256": "957ee8306b2b81c7068a50541b776570883df29562d3f5ae6a66a141f8758c05",
+        "head_sha256": "957ee8306b2b81c7068a50541b776570883df29562d3f5ae6a66a141f8758c05",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7621,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "carriedConvergeable",
+        "synced_sha256": "c534689419262881f936f3ade327803d1f30a5170391c350c6f5d0e0c5c1fc09",
+        "head_sha256": "c534689419262881f936f3ade327803d1f30a5170391c350c6f5d0e0c5c1fc09",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 7634,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_iteration fix runs",
+        "synced_sha256": "3223f92bb60e837b0337e1ada439604681a34901ef21466de163114954fc42cc",
+        "head_sha256": "3223f92bb60e837b0337e1ada439604681a34901ef21466de163114954fc42cc",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 8998,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_iteration reproduction failures",
+        "synced_sha256": "b8c5b0f83dfe4f47ee19d4df21e1090aff3ddf094b35f6c6a7d9de5be037ca7f",
+        "head_sha256": "b8c5b0f83dfe4f47ee19d4df21e1090aff3ddf094b35f6c6a7d9de5be037ca7f",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9111,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_iteration lane status",
+        "synced_sha256": "085c868d238d644317d869d40b4286b823fff2f7832ccac021986891947ee458",
+        "head_sha256": "085c868d238d644317d869d40b4286b823fff2f7832ccac021986891947ee458",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9180,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest container FIXED demotion",
+        "synced_sha256": "55d0bc6b1155dc07c34dda634ce0a230faa428d234bde452ff21960e1ea9b8a4",
+        "head_sha256": "55d0bc6b1155dc07c34dda634ce0a230faa428d234bde452ff21960e1ea9b8a4",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9842,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest convergence inputs",
+        "synced_sha256": "753f0b57d2913220d9125ec691208366444dbc6a411f8f7d7c5e0a3b26e741d6",
+        "head_sha256": "753f0b57d2913220d9125ec691208366444dbc6a411f8f7d7c5e0a3b26e741d6",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9929,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest unconfirmedPartial",
+        "synced_sha256": "cc02cdf0c5ae9be533c5f849372dbb3fbd796f7f2b1066153fc81040bd0913c2",
+        "head_sha256": "cc02cdf0c5ae9be533c5f849372dbb3fbd796f7f2b1066153fc81040bd0913c2",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9949,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest closure",
+        "synced_sha256": "c86d3c8b000500ea578ff2bcb851d01ac2fc2765e2731b68c5ab368916230b17",
+        "head_sha256": "c86d3c8b000500ea578ff2bcb851d01ac2fc2765e2731b68c5ab368916230b17",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 9998,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "record_lane_attest stored reproductions",
+        "synced_sha256": "2673ae41ab8fefbac833aedf57313595762f6148d1b29c5b277258f337212d3a",
+        "head_sha256": "2673ae41ab8fefbac833aedf57313595762f6148d1b29c5b277258f337212d3a",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 10050,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "symbol": "resolve_task hand-over refusal",
+        "synced_sha256": "53db2aece02a25bc978ee3dde927102dc01c1b78d18a8d432078d0d436e20e24",
+        "head_sha256": "53db2aece02a25bc978ee3dde927102dc01c1b78d18a8d432078d0d436e20e24",
+        "head_path": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+        "head_line": 13613,
+        "drift": null
+      },
+      {
+        "repo": "repo",
+        "path": "plugins/spec-workflow/review-tracker/server/orchestration.mjs",
+        "symbol": "priorHistoryStatus",
+        "synced_sha256": "46c1ae1f8599f61fc906d4bd586d3e7b392a1105078f1ede0b9324848d1dd521",
+        "head_sha256": "46c1ae1f8599f61fc906d4bd586d3e7b392a1105078f1ede0b9324848d1dd521",
+        "head_path": "plugins/spec-workflow/review-tracker/server/orchestration.mjs",
+        "head_line": 262,
+        "drift": null
+      }
+    ],
+    "report": [],
+    "new_writers": []
+  },
+  "model_and_code": {
+    "state": "agrees",
+    "text": "agreed with the code at 2a406013be11 in 120 runs (replay 20270101T024323Z-001)"
+  },
+  "mutation": {
+    "state": "complete",
+    "text": "complete (53 caught, 3 equivalent, 0 harmless by review; 85 not readable by the checker)"
+  },
+  "checker": {
+    "mode": "local",
+    "jar_sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+    "pinned": true,
+    "tla2tools": "1.7.4",
+    "runtime": "openjdk version \"27.0.1.1\" 2026-11-17"
+  },
+  "property": {
+    "sha256": "98e82209c4744647483c8eb1726b888a1141f620f64d5f89921608ab298f884f",
+    "sentence": "On a flagged run with container reproductions, a task never closes done while a reproduction verified in an earlier attestation has no credited passing run on the lane's current head.",
+    "rules": [
+      {
+        "name": "NoCloseWithoutCredit",
+        "definition": "NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\"",
+        "definition_sha256": "ab7b26cd0a2d4d5e75cf36939a8059a2dc0a178e38042f8b02cc44d1248c3d1e",
+        "full_definition_sha256": "e53deebff3f8a959a4a09482ccf0ec7fe4ec7f5baa0b349da5116a98f6a3c458",
+        "full_definition_covers": "file"
+      }
+    ]
+  },
+  "rule_text": [
+    "NoCloseWithoutCredit: NoCloseWithoutCredit == (taskStatus = \"done\" /\\ verified) => credit = \"pass\""
+  ],
+  "bounds": [
+    "CONSTANTS",
+    "MaxIter = 3",
+    "NotesCredit = TRUE"
+  ],
+  "bounds_without_comments": true,
+  "negative_controls": [
+    {
+      "rule": "NoCloseWithoutCredit",
+      "config": "Broken.cfg",
+      "constant": "NotesCredit"
+    }
+  ],
+  "witness": "P-14.1: witness reached in the normal bounds: Iterate, TakeOver, Record",
+  "trace": null,
+  "runner": {
+    "status": 0,
+    "signal": null
+  },
+  "evidence_runs": [
+    "normal",
+    "witness",
+    "broken"
+  ]
+}

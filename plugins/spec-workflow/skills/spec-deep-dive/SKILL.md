@@ -114,7 +114,10 @@ Shipped with these on purpose. Each is fixed when production shows it: run /spec
 | KI | From | Trigger | Signal in production | Fix if it happens | Status |
 |---|---|---|---|---|---|
 | KI-1 | plan F-009 | process dies between the row write and the Slack call | card still shows buttons on a row with an outcome | re-send the update from a pending-sync column | open |
+| KI-2 | plan F-012 | [owner: money] the payment provider confirms a charge after the order was cancelled | a charge with no open order | refund it from a daily comparison | open |
 ```
+
+An entry about money, compliance or trust and safety starts its Trigger cell with its owner mark: `[owner: money]`, `[owner: compliance]` or `[owner: trust-safety]`.
 
 Status values: `open`, `hit <date>: <what was seen>`, `fixing in <slug>`, `fixed by <slug> on <date>`, `dropped <date>: <why>`, `guarded <date>` (spec-guard checked the entry's rule and it held in the stated bounds), `guard failed <date>: <slug>` (spec-guard found a counterexample; `<slug>` is the fix spec it offered, `<spec slug>-ki-<n>` unless the operator named another), `guard blocked <date> (last pass <date>)` (a later spec-guard recheck could not check the entry, so its earlier pass no longer stands), `guard stale <date> (last pass <date>)` (the covered code changed since that pass, so it no longer stands at the code as it is now). A `guarded` entry is still open: a production report that matches it is a `hit` like any other, and the guard result says the rule held in the model, not that the code cannot fail. When a deep dive starts a fix, set `fixing in <slug>`; spec-flow sets `fixed by` after that build closes `complete`.
 

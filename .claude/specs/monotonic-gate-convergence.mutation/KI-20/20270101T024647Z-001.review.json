@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01T02:46:51.520Z",
+  "go": "Go, refresh the guards (Recommended)",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "06502c2596d98a913a2c356b0ca4c523838fcf5b8037fa5ce2df90110baffdd0",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE this setting makes the first disjunct true regardless of the changed comparison. Broken.cfg still violates the invariant when reviewRule is FALSE.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4: DemoteUnanswered = \"always\" BECAUSE this setting makes the first disjunct true regardless of the changed connective. Broken.cfg still violates the invariant when reviewRule is FALSE.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}

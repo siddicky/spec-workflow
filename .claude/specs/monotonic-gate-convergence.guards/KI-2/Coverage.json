@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "22e88709d29787037476a5e2c3ce8d0cf9a992a2"
+      "synced": "b1fa7bf2ee2c870227fcac46608ea726ad6499a4"
     }
   },
   "items": [
@@ -92,8 +92,8 @@
       "symbol": "settleCapped",
       "definition": "^  function settleCapped\\(gs, wave\\) \\{$",
       "lines": [
-        11373,
-        11382
+        11414,
+        11423
       ]
     },
     {
@@ -102,8 +102,8 @@
       "symbol": "link_duplicate refusals",
       "definition": "^    if \\(f\\.merged_into\\) throw new ToolError\\(",
       "lines": [
-        5504,
-        5506
+        5515,
+        5517
       ]
     },
     {
@@ -112,8 +112,8 @@
       "symbol": "gate verdict",
       "definition": "^    out\\.gate = out\\.reasons\\.length === 0 \\? \\\"OPEN\\\" : \\\"HELD\\\";$",
       "lines": [
-        965,
-        965
+        966,
+        966
       ]
     },
     {
@@ -132,8 +132,8 @@
       "symbol": "gate unadjudicated hold",
       "definition": "^  if \\(h\\.unadjudicated\\.length\\) \\{$",
       "lines": [
-        833,
-        840
+        834,
+        841
       ]
     }
   ],

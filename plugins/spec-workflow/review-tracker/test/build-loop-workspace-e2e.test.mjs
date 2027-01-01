@@ -11,7 +11,9 @@ import {
   write,
 } from "./helpers/realign.mjs";
 
+const origNodeTestContext = process.env.NODE_TEST_CONTEXT;
 const env = setupTestEnv("rt-e2e-ws-");
+if (origNodeTestContext !== undefined) process.env.NODE_TEST_CONTEXT = origNodeTestContext;
 after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
