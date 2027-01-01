@@ -654,7 +654,7 @@ function importsReader(files) {
   };
 }
 
-const INSTALLED_PACKAGE = /(?:^|\/)node_modules\//;
+const INSTALLED_PACKAGE = /(?:^|\/)(?:node_modules|vendor)\//;
 
 const IN_RUNNER_FOLDER = /(?:^|\/)(?:__tests__\/.+\.[cm]?[jt]sx?|tests\/[^/]+\.rs)$/;
 const IN_FIXTURE_OR_DOT_FOLDER = /(?:^|\/)(?:fixtures|__fixtures__|\.[^/]+)\//;

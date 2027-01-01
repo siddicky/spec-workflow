@@ -442,6 +442,7 @@ const NO_TESTS = {
   "named/__tests__/__snapshots__/cart.test.js.snap": "", "named/__tests__/data.json": "{}", "named/test/TestCase.php": "", "named/test/fixture.mjs": "",
   "named/test/help.go": "", "named/tests/build.py": "", "named/tests/deep/mod.rs": "pub fn latest() {}\n", "node_modules/dep/tests/inside.rs": "#[test]\nfn holds() {}\n",
   "src/fixtures/inside.rs": "#[test]\nfn holds() {}\n", ".cache/inside.rs": "#[test]\nfn holds() {}\n",
+  "named/vendor/dep/src/lib.rs": "#[test]\nfn holds() {}\n",
 };
 const TEST_GLOBS = ["checks/**"];
 const mixed = newRepo({
