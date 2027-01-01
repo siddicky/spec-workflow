@@ -96,6 +96,7 @@ test("P-4.2: the evidence flags each added test line that really sleeps 50 ms or
       ["time.sleep(0.05)", "time.sleep 50 ms"], ["time.sleep(0.0512346)", "time.sleep 51.235 ms"], ["time.sleep(0.049)"], ["await asyncio.sleep(1)", "asyncio.sleep 1000 ms"], ["# time.sleep(1)"], ["clock.sleep(1)"],
       ["requests.get(\"https://api.service.org/v1\")", "requests.get to api.service.org"],
       ["requests.request(\"GET\", \"https://api.service.org/v1\")", "requests.request to api.service.org"],
+      ["requests.request(**local)[\"https://api.service.org/v1\"]"],
       ["httpx.post(\"https://api.service.org/v1\")", "httpx.post to api.service.org"],
       ["urllib.request.urlopen(\"https://api.service.org/v1\")", "urllib.request.urlopen to api.service.org"],
     ],
