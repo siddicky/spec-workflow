@@ -4,7 +4,10 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { PLUGIN_ROOT, REPO_ROOT, TRACKER_ROOT, setupTestEnv } from "./helpers/env.mjs";
 
+const origNodeTestContext = process.env.NODE_TEST_CONTEXT;
 const env = setupTestEnv("rt-plan-citation-docs-");
+// Node reads NODE_TEST_CONTEXT when registering the first hook or test; keep the runner's value.
+if (origNodeTestContext !== undefined) process.env.NODE_TEST_CONTEXT = origNodeTestContext;
 after(env.cleanup);
 
 const { tools } = await import("../server/review-tracker.mjs");
