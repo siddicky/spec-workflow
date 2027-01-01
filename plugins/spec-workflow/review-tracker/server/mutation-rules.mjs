@@ -23,6 +23,7 @@ const COMMENT = 1;
 const STRING = 2;
 const ERASED = 3;
 const ERASED_HEAD = 4;
+const ERASED_TESTS = 5;
 
 const SPACE = /\s/;
 const SCRIPT_LINE_BREAK = /[\n\r\u2028\u2029]/;
@@ -836,12 +837,12 @@ function hideInRust(text, hide) {
       else if (text[at] === "}") depth--;
       at++;
       if (testsFrom >= 0 && depth === 0) {
-        hide(testsFrom, at, ERASED);
+        hide(testsFrom, at, ERASED_TESTS);
         testsFrom = -1;
       }
     }
   }
-  if (testsFrom >= 0) hide(testsFrom, text.length, ERASED);
+  if (testsFrom >= 0) hide(testsFrom, text.length, ERASED_TESTS);
 }
 
 const READERS = {
@@ -849,13 +850,15 @@ const READERS = {
 };
 
 /**
- * For each character of `text`: 0 for code, or COMMENT, STRING or ERASED (a regular expression, a type body, a test module).
- * With `hidesHeads` also ERASED_HEAD, for what stands before the body of a `type` or `interface` declaration.
+ * For each character of `text`: 0 for code, or COMMENT, STRING or ERASED (a regular expression, a type body).
+ * With `hidesHeads` also ERASED_HEAD, for what stands before the body of a `type` or `interface` declaration, and without
+ * `keepsTests` also ERASED_TESTS, for a test module.
  */
-function hiddenParts(text, language, { hidesHeads = false } = {}) {
+function hiddenParts(text, language, { hidesHeads = false, keepsTests = false } = {}) {
   const hidden = new Uint8Array(text.length);
   READERS[language](text, (start, end, part) => {
-    if (part !== ERASED_HEAD || hidesHeads) hidden.fill(part, start, end);
+    const isKept = (part === ERASED_HEAD && !hidesHeads) || (part === ERASED_TESTS && keepsTests);
+    if (!isKept) hidden.fill(part, start, end);
     return end;
   }, language);
   return hidden;
@@ -864,15 +867,16 @@ function hiddenParts(text, language, { hidesHeads = false } = {}) {
 /** The languages whose declarations are found by a pattern that allows only white space between the words. */
 const DECLARED_BY_PATTERN = new Set(["typescript", "rust"]);
 
-function maskedParts(text, language) {
-  const hidden = hiddenParts(text, language, { hidesHeads: true });
+function maskedParts(text, language, keepsTests) {
+  const options = { hidesHeads: true, keepsTests };
+  const hidden = hiddenParts(text, language, options);
   if (!DECLARED_BY_PATTERN.has(language)) return hidden;
   const withoutComments = text.replace(/[^\n\r\u2028\u2029]/g, (char, at) => (hidden[at] === COMMENT ? " " : char));
-  return hiddenParts(withoutComments, language, { hidesHeads: true }).map((part, at) => (hidden[at] === COMMENT ? COMMENT : part));
+  return hiddenParts(withoutComments, language, options).map((part, at) => (hidden[at] === COMMENT ? COMMENT : part));
 }
 
-function blank(text, language, isBlank) {
-  const hidden = maskedParts(text, language);
+function blank(text, language, { keepsTests = false }, isBlank) {
+  const hidden = maskedParts(text, language, keepsTests);
   return text.replace(/[^\n\r\u2028\u2029]/gu, (char, at) => (isBlank(hidden[at]) ? " ".repeat(Buffer.byteLength(char)) : char));
 }
 
@@ -882,11 +886,12 @@ function blank(text, language, isBlank) {
  * result is a byte offset into `text`.
  * @param {string} text
  * @param {string} language one that `maskLanguageOf` gives
+ * @param {{keepsTests?: boolean}} [options] `keepsTests` reads Rust `#[cfg(test)]` modules as any other code
  */
-export const maskNonCode = (text, language) => blank(text, language, (part) => part !== 0);
+export const maskNonCode = (text, language, options = {}) => blank(text, language, options, (part) => part !== 0);
 
 /** As `maskNonCode`, but the strings stay, so that the module names in import statements can be read. */
-export const maskCommentsAndTypes = (text, language) => blank(text, language, (part) => part !== 0 && part !== STRING);
+export const maskCommentsAndTypes = (text, language, options = {}) => blank(text, language, options, (part) => part !== 0 && part !== STRING);
 
 const spacedAngle = (text, index, original) =>
   (original !== "<" && original !== ">") || isSpace(text[index - 1]) || isSpace(text[index + 1]);

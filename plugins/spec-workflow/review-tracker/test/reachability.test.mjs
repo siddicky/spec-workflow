@@ -175,6 +175,10 @@ const IMPORT_FORMS = [
   form("src/a.rs", "use self::b;\n// shop@@::c", ["src/lib.rs"], { others: ["src/c.rs"], fixed: CARGO }),
   form("tests/a.rs", "use shop@@::b;\nuse std::c;", ["src/b.rs", "src/lib.rs"], { others: ["src/c.rs"], fixed: CARGO }),
   form("tests/a.rs", "use pkg@@::b;", ["src/b.rs", "src/lib.rs"], { fixed: CARGO }),
+  form("tests/a.rs", "pub use shop@@::{\n  b::{self as z, c::{X, Y as W}},\n  d as e,\n};\nuse ::{shop@@::f, std::g};", ["src/b.rs", "src/b/c.rs", "src/d.rs", "src/f.rs", "src/lib.rs"],
+    { others: ["src/c.rs", "src/e.rs", "src/g.rs", "src/z.rs"], fixed: CARGO }),
+  form("tests/a.rs", '#[cfg(test)]\nmod t {\n  // shop@@::c\n  const S: &str = "shop@@::d";\n  use shop@@::b;\n}', ["src/b.rs", "src/lib.rs"],
+    { others: ["src/c.rs", "src/d.rs"], fixed: CARGO }),
 ];
 
 test("P-5.1 each form of a static import is read, and no comment, string or type body is", () => {
@@ -230,13 +234,18 @@ test("P-5.1 without a head, what is committed, staged, unstaged, new or deleted 
 
   git("rm", "-q", "test/same.test.js");
   assert.deepEqual(reachableTests({ repo: dir, changedFiles: ["test/same.test.js"] }).tests, [], "a deleted test cannot run");
+
+  git("update-ref", "-d", "HEAD");
+  assert.deepEqual(reachableTests({ repo: dir, changedFiles: ["src/unstaged.js"] }).tests, ["test/new.test.js", "test/unstaged.test.js"], "no commit to compare with");
+  assert.ok(reachableTests({ repo: dir }).tests.includes("test/new.test.js"), "no commit to compare with");
 });
 
 test("P-5.1 a linked file counts as its target, and no link leads out of the repository", () => {
   const outside = path.join(T.root, "outside");
   write(path.join(outside, "far.js"), 'import "./src/cart.js";\n');
+  fs.symlinkSync("loop", path.join(outside, "loop"));
   const { dir, git } = newRepo({
-    "src/cart.js": "", "folder/far.js": "", "test/link.test.js": 'import "../src/link.js";\n', "test/far.test.js": 'import "../far.js";\n',
+    "src/cart.js": "", "folder/far.js": "", "folder/loop/far.js": "", "test/link.test.js": 'import "../src/link.js";\n', "test/far.test.js": 'import "../far.js";\n',
   });
   fs.symlinkSync("cart.js", path.join(dir, "src/link.js"));
   fs.symlinkSync(path.join(outside, "far.js"), path.join(dir, "far.js"));
@@ -386,6 +395,7 @@ const MANIFEST = /is a package manifest or a lockfile/;
 const RUNNER = /configures a test runner/;
 const HELPER = /is a shared test helper/;
 const RUN_TIME = /loads files at run time/;
+const WAS_RUN_TIME = /loaded files at run time before the change/;
 const UNREAD = /is in a language whose imports are not read/;
 const FALLBACKS = [
   ["package-lock.json", "{}", MANIFEST], ["package.json", "{}", MANIFEST], ["sub/go.mod", "module m\n", MANIFEST],
@@ -397,6 +407,7 @@ const FALLBACKS = [
   ["src/template.js", "await import(`./cart.js`);\n", RUN_TIME], ["src/joined.js", "require('./cart' + ext);\n", RUN_TIME],
   ["src/escaped.js", 'import "./c\\x61rt.js";\n', RUN_TIME], ["src/computed.php", "<?php require $name;\n", RUN_TIME],
   ["src/one.py", "import_module(name)\n", RUN_TIME], ["src/two.py", "__import__(name)\n", RUN_TIME],
+  ["src/made-static.js", "await import(name);\n", WAS_RUN_TIME, ""], ["src/deleted.js", "await import('./cart.js');\n", WAS_RUN_TIME, null],
   ["src/cart.rb", "", UNREAD], ["src/data.json", "{}", UNREAD], ["test/fixture.json", "{}", UNREAD], ["test/README.md", "", UNREAD], ["src/model.tla", "", UNREAD],
 ];
 const BOUNDED = [
@@ -410,6 +421,10 @@ const mixed = newRepo({
   ...Object.fromEntries([...FALLBACKS, ...BOUNDED].map(([file, text]) => [file, text])),
   "src/cart.js": "", "test/cart.test.js": 'import "../src/cart.js";\n', "node_modules/dep/test/dep.test.js": "", "test/run.out": "",
 });
+for (const [file, , , now] of FALLBACKS) {
+  if (now === null) fs.rmSync(path.join(mixed.dir, file));
+  else if (now !== undefined) write(path.join(mixed.dir, file), now);
+}
 const ALL_TESTS = ["checks/run.sh", "spec/cart_spec.rb", "test/cart.test.js", "test/helpers/env.mjs"];
 
 for (const [file, , reason] of FALLBACKS) {

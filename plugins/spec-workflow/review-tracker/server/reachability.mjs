@@ -309,6 +309,14 @@ function git(repo, args, input) {
 const gitPaths = (repo, args) => git(repo, args).toString().split("\0").filter(Boolean);
 const commitOf = (repo, ref) => git(repo, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]).toString().trim();
 
+function headCommitOrNull(repo) {
+  try {
+    return commitOf(repo, "HEAD");
+  } catch {
+    return null;
+  }
+}
+
 function foldersOf(files) {
   const folders = new Map();
   const folder = (name) => {
@@ -343,15 +351,29 @@ function committedFiles(repo, commit) {
   return { entries, folders: foldersOf(entries.keys()), read: (files) => readBlobs(repo, files.map((file) => entries.get(file).id)) };
 }
 
-/** As `committedFiles`, for the working tree with what git does not ignore. No file is read through a link. */
+const NO_FILES = { entries: new Map(), folders: new Map(), read: () => [] };
+
+/** Whether a folder of the working tree at `top` is reached through no link. Nothing behind a link is looked up. */
+function unlinkedFolderMatcher(top) {
+  const known = new Map([[".", true]]);
+  const isUnlinked = (folder) => {
+    if (!known.has(folder)) {
+      known.set(folder, isUnlinked(dirname(folder)) && fs.lstatSync(path.join(top, folder), { throwIfNoEntry: false })?.isDirectory() === true);
+    }
+    return known.get(folder);
+  };
+  return isUnlinked;
+}
+
+/** As `committedFiles`, for the working tree with what git does not ignore. No file is looked up or read through a link. */
 function workingFiles(repo) {
   const top = fs.realpathSync(git(repo, ["rev-parse", "--show-toplevel"]).toString().replace(/\n$/, ""));
+  const isUnlinked = unlinkedFolderMatcher(top);
   const entries = new Map();
   for (const file of gitPaths(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])) {
-    const full = path.join(top, file);
-    const stat = fs.lstatSync(full, { throwIfNoEntry: false });
-    const isReadable = stat?.isFile() || stat?.isSymbolicLink();
-    if (isReadable && fs.realpathSync(path.dirname(full)) === path.dirname(full)) entries.set(file, { isLink: stat.isSymbolicLink() });
+    if (!isUnlinked(dirname(file))) continue;
+    const stat = fs.lstatSync(path.join(top, file), { throwIfNoEntry: false });
+    if (stat?.isFile() || stat?.isSymbolicLink()) entries.set(file, { isLink: stat.isSymbolicLink() });
   }
   const textOf = (file) => (entries.get(file).isLink ? fs.readlinkSync(path.join(top, file)) : fs.readFileSync(path.join(top, file), "utf8"));
   return { entries, folders: foldersOf(entries.keys()), read: (files) => files.map(textOf) };
@@ -539,7 +561,18 @@ const rustCrates = (files) => manifestsNamed(files, "Cargo.toml").map(({ folder,
 
 const RUST_MODULE = /(?<![\w#])mod\s+(\w+)\s*;/g;
 const RUST_PATH = /(?<![\w:])(\w+)::((?:\w+::)*\w+)?/g;
+const RUST_USE = /(?<![\w#])use\b([\w\s:{},*$#\x80-\xff]+);/g;
+const RUST_USE_GROUP = /([^{},]*)\{([^{}]*)\}/;
 const IN_OWN_CRATE = ["crate", "super", "self"];
+
+/** The full path of each member of a Rust `use` tree. */
+function usedPaths(tree) {
+  let paths = tree.replace(/\sas\s+[^\s,{}]+/g, "").replace(/\s/g, "");
+  while (RUST_USE_GROUP.test(paths)) {
+    paths = paths.replace(RUST_USE_GROUP, (_, prefix, members) => members.split(",").filter(Boolean).map((member) => prefix + member).join(","));
+  }
+  return paths.split(",").map((used) => used.replace(/^::/, ""));
+}
 
 function rustImports({ file, code, projectOf }) {
   const crates = projectOf(rustCrates);
@@ -548,7 +581,8 @@ function rustImports({ file, code, projectOf }) {
   const modules = [...code.matchAll(RUST_MODULE)].map(([, name]) => ({
     shown: `mod ${name}`, candidates: [dirname(file), file.replace(/\.rs$/, "")].flatMap((folder) => inFolder(folder, name)), isLocal: true,
   }));
-  const paths = [...code.matchAll(RUST_PATH)].flatMap(([shown, first, rest = ""]) => {
+  const withoutGroups = code.replace(RUST_USE, (_, tree) => usedPaths(tree).map((used) => `${used};`).join(" "));
+  const paths = [...withoutGroups.matchAll(RUST_PATH)].flatMap(([shown, first, rest = ""]) => {
     const isOwn = IN_OWN_CRATE.includes(first);
     const crate = isOwn ? own : crates.find(({ names }) => names.includes(first));
     if (!crate) return isOwn ? [{ shown, candidates: [], isLocal: true }] : [];
@@ -561,6 +595,7 @@ function rustImports({ file, code, projectOf }) {
 }
 
 const IMPORT_READERS = { javascript: scriptImports, typescript: scriptImports, python: pythonImports, go: goImports, php: phpImports, rust: rustImports };
+const MASK = { keepsTests: true };
 const importReaderOf = (file) => IMPORT_READERS[maskLanguageOf(file)] ?? null;
 
 /**
@@ -580,7 +615,7 @@ function importsReader(files) {
     const language = maskLanguageOf(file);
     const { links, isDynamic, isComputed } = isLink
       ? { links: [{ shown: text, candidates: [join(dirname(file), text)], isLocal: true }], isDynamic: false, isComputed: false }
-      : readImports({ file, files, projectOf, code: toBytes(maskNonCode(text, language)), withStrings: toBytes(maskCommentsAndTypes(text, language)) });
+      : readImports({ file, files, projectOf, code: toBytes(maskNonCode(text, language, MASK)), withStrings: toBytes(maskCommentsAndTypes(text, language, MASK)) });
     const found = links.map(({ candidates }) => candidates.filter((candidate) => files.entries.has(candidate)));
     const missing = links.find(({ isLocal }, index) => isLocal && found[index].length === 0);
     return {
@@ -641,7 +676,7 @@ export function buildImportGraph(repo, { ref = null, testGlobs = [] } = {}) {
 const DIFF = ["diff", "-z", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff", "--ignore-submodules=none"];
 
 function changedIn(repo, base, head) {
-  const committed = gitPaths(repo, [...DIFF, `${base}..${head ?? "HEAD"}`]);
+  const committed = base === null ? [] : gitPaths(repo, [...DIFF, `${base}..${head ?? "HEAD"}`]);
   if (head !== null) return committed;
   const untracked = gitPaths(repo, ["ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/"]);
   return [...committed, ...gitPaths(repo, DIFF), ...gitPaths(repo, [...DIFF, "--cached"]), ...untracked];
@@ -653,14 +688,21 @@ const SHARED_TEST_HELPER = /(?:^|\/)(?:(?:helpers|support)\/.+|conftest\.py|setu
 const DOCUMENT = /\.(?:mdx?|rst|txt|adoc)$/i;
 
 /** Why a change of `file` can reach tests that the graph does not show, or null. */
-function unboundedReason(file, graph, testGlobs) {
+function unboundedReason(file, graph, loadersBefore, testGlobs) {
   if (isManifestOrLockfile(file)) return `${file} is a package manifest or a lockfile`;
   if (INSTALLED_PACKAGE.test(file)) return `${file} belongs to an installed package`;
   if (TEST_RUNNER_CONFIG.test(file)) return `${file} configures a test runner`;
   if (SHARED_TEST_HELPER.test(file)) return `${file} is a shared test helper`;
   if (graph.dynamic_files.includes(file)) return `${file} loads files at run time`;
+  if (loadersBefore.includes(file)) return `${file} loaded files at run time before the change`;
   if (importReaderOf(file) || testFileMatcher(testGlobs)(file) || (DOCUMENT.test(file) && !testPathMatcher(testGlobs)(file))) return null;
   return `${file} is in a language whose imports are not read`;
+}
+
+function loadersAmong(files, names) {
+  const there = names.filter((file) => files.entries.has(file));
+  const read = importsReader(files)(there);
+  return there.filter((_, index) => read[index].isDynamic);
 }
 
 const isSiblingTest = (test, file) => {
@@ -689,7 +731,7 @@ function changedInterfaces(before, after, changed) {
  * @param {object} o
  * @param {string} o.repo a directory of the repository
  * @param {string[]|null} [o.changedFiles] paths from the root of the repository; null takes them from git
- * @param {string|null} [o.base] the commit before the change; `HEAD` when neither it nor `head` is given
+ * @param {string|null} [o.base] the commit before the change; `HEAD`, if there is one, when neither it nor `head` is given
  * @param {string|null} [o.head] the commit with the change, or null for the working tree with its new files
  * @param {string[]} [o.testGlobs] the globs of test files beyond the conventions
  * @returns {{tests: string[], direct: string[], transitive: string[], interface_changed: string[], fallback_all: boolean, fallback_reason: string|null, graph_sha256: string}}
@@ -698,13 +740,15 @@ function changedInterfaces(before, after, changed) {
  */
 export function reachableTests({ repo, changedFiles = null, base = null, head = null, testGlobs = [] }) {
   if (head !== null && base === null) throw new Error("a head needs the base to compare it with");
-  const baseId = commitOf(repo, base ?? "HEAD");
+  const baseId = base === null ? headCommitOrNull(repo) : commitOf(repo, base);
   const headId = head === null ? null : commitOf(repo, head);
   const changed = sorted((changedFiles ?? changedIn(repo, baseId, headId)).map((file) => path.posix.normalize(file)));
+  const before = baseId === null ? NO_FILES : committedFiles(repo, baseId);
   const present = filesAt(repo, headId);
   const graph = graphOf(withGone(present, changed.filter((file) => !present.entries.has(file))), testGlobs);
 
-  const reason = changed.map((file) => unboundedReason(file, graph, testGlobs)).find(Boolean) ?? null;
+  const loadersBefore = loadersAmong(before, changed);
+  const reason = changed.map((file) => unboundedReason(file, graph, loadersBefore, testGlobs)).find(Boolean) ?? null;
   const { near, far } = importersOf(graph, changed);
   const direct = graph.tests.filter((test) => near.includes(test) || changed.some((file) => isSiblingTest(test, file)));
   const transitive = graph.tests.filter((test) => far.includes(test) && !direct.includes(test));
@@ -712,7 +756,7 @@ export function reachableTests({ repo, changedFiles = null, base = null, head = 
     tests: reason ? graph.tests : sorted([...direct, ...transitive]),
     direct,
     transitive,
-    interface_changed: changedInterfaces(committedFiles(repo, baseId), present, changed),
+    interface_changed: changedInterfaces(before, present, changed),
     fallback_all: reason !== null,
     fallback_reason: reason,
     graph_sha256: graph.graph_sha256,
