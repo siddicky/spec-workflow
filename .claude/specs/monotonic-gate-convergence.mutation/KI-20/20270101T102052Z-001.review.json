@@ -1,0 +1,11 @@
+{
+  "date": "2027-01-01T10:21:01.771Z",
+  "go": "(Recommended) Approve one KI-20 mutation review in Step 6",
+  "author": "claude-opus-5-6",
+  "model": "gpt-6.2-sol",
+  "prompt_sha256": "269bfb7c05feca70e1951abbf67b832402812dc1ffb7a3cefdf1e66923fa58fd",
+  "answer": "CHANGE Attest.tla:comparison@81:77: HARMLESS — Normal.cfg:4:   DemoteUnanswered = \"always\" BECAUSE this setting preserves demotion for both review-rule cases, and Broken.cfg still exposes an unanswered FIXED closure on a task without a review rule.\nCHANGE Attest.tla:logical@81:93: HARMLESS — Normal.cfg:4:   DemoteUnanswered = \"always\" BECAUSE this setting preserves demotion for both review-rule cases, and Broken.cfg still exposes an unanswered FIXED closure on a task without a review rule.",
+  "cited": {
+    "Normal.cfg:4": "  DemoteUnanswered = \"always\""
+  }
+}
