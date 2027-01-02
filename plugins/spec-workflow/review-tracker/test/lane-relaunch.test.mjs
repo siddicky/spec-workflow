@@ -38,7 +38,11 @@ async function appears(file, writerEnded = () => false) {
 const assign = (task) => D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
 const record = (lane) => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
 const reset = (lane) => D.call("reset_lane", { run_id: run.run_id, lane_id: lane.lane_id });
-const launch = (command, builder) => spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 60000, env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: builder } });
+function launch(command, builder) {
+  const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 60000, env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: builder } });
+  assert.deepEqual(mainCheckout(), mainAtStart, "the operator's checkout changed in a launch");
+  return ran;
+}
 const resultFile = (lane) => path.join(lane.out_dir, "result.json");
 
 /** Starts the runner, waits for its builder to say it is there, and ends the runner alone with `signal`. */
@@ -50,6 +54,7 @@ async function endedTry(command, name, { before: first = ":", late = ":", signal
   await appears(`${mark(name)}.started`, () => runner.exitCode !== null);
   runner.kill(signal);
   await gone;
+  assert.deepEqual(mainCheckout(), mainAtStart, "the operator's checkout changed in an ended launch");
   return fs.readFileSync(`${mark(name)}.dir`, "utf8");
 }
 
@@ -122,7 +127,7 @@ describe("a second launch without a reset", () => {
 
   test("P-2.2 a try in a new worktree that is launched again goes on in a third one", async () => {
     const first = await assign("T-2");
-    await endedTry(first.command, "p22a");
+    const original = await endedTry(first.command, "p22a");
     await released("p22a");
     await reset(first);
     const next = await assign("T-2");
@@ -131,6 +136,7 @@ describe("a second launch without a reset", () => {
     const ran = launch(next.command, `printf %s "$PWD" > '${here}'; ${write1("src/f2.txt")}`);
     assert.equal(ran.status, 0, ran.stderr);
     assert.notEqual(fs.readFileSync(here, "utf8"), second);
+    assert.notEqual(fs.readFileSync(here, "utf8"), original);
     assert.equal(branchHas(next.branch, "src/early.txt"), false);
     const kept = git(repo, "for-each-ref", "--format=%(refname)", "refs/spec-ralph/dropped").split("\n")
       .filter((ref) => ref.includes(`/${next.lane_id}/`) && branchHas(ref, "src/early.txt"));

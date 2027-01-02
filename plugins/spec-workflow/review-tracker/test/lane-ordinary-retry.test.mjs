@@ -26,7 +26,7 @@ let run;
 
 const assign = (task) => D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
 const record = (lane) => D.call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
-const setupRuns = () => (fs.existsSync(setups) ? fs.readFileSync(setups, "utf8").split("\n").filter(Boolean).length : 0);
+const setupRuns = () => (fs.existsSync(setups) ? fs.readFileSync(setups, "utf8").split("\n").filter(Boolean) : []);
 
 /** Runs the command; the builder notes its folder and writes `file`. Returns that folder. */
 function ranIn(command, file) {
@@ -39,7 +39,7 @@ function ranIn(command, file) {
 }
 
 before(async () => {
-  const repo = makeRepo(env.root, "ordinary", { stateDir: env.stateDir, recipeOverrides: { setup_cmds: [`echo ran >> '${setups}'`] } });
+  const repo = makeRepo(env.root, "ordinary", { stateDir: env.stateDir, recipeOverrides: { setup_cmds: [`pwd >> '${setups}'`] } });
   run = await createNewRulesBuild(tools, env.root, { name: "ordinary", repo, plan_opts: { steps: STEPS }, params: { max_lanes: STEPS } });
   const routed = await D.call("route_wave", { run_id: run.run_id, candidates: ["T-1", "T-2", "T-3"] });
   assert.equal(routed.picked.length, STEPS, JSON.stringify(routed));
@@ -47,12 +47,12 @@ before(async () => {
 
 describe("an iteration after a recorded one", () => {
   test("P-3.1 keeps the worktree of a failed try and runs no setup", async () => {
-    const ranBefore = setupRuns();
+    const ranBefore = setupRuns().length;
     const first = await assign("T-1");
     const folder = ranIn(first.command, "src/other.txt");
     await record(first);
     assert.equal(ranIn((await assign("T-1")).command, "src/other.txt"), folder);
-    assert.equal(setupRuns() - ranBefore, 1);
+    assert.equal(setupRuns().length - ranBefore, 1);
   });
 
   test("P-3.2 keeps the worktree after a PARTIAL review", async () => {
@@ -63,6 +63,8 @@ describe("an iteration after a recorded one", () => {
     write(attest.output_file, "ATTEST T-2: PARTIAL — one case is not covered\n");
     await D.call("record_lane_attest", { run_id: run.run_id, lane_id: first.lane_id });
     assert.equal(ranIn((await assign("T-2")).command, "src/f2.txt"), folder);
+    // a deployment runs setup in its own copy of the tree, so only the runs in the lane's folder are the lane's
+    assert.equal(setupRuns().filter((dir) => dir === folder).length, 1);
   });
 
   test("P-3.3 a command of an older version runs to its end and its lane gets its next iteration", async () => {

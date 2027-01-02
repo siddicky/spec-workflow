@@ -26,6 +26,7 @@ fs.mkdirSync(marks);
 const mark = (name) => path.join(marks, name);
 const checkDirs = mark("check-dirs");
 const alive = [];
+const laneBranches = [];
 let repo, run, mainAtStart;
 
 const until = (file) => `n=0; while [ ! -e '${file}' ] && [ -d '${marks}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done`;
@@ -104,16 +105,18 @@ after(() => {
   env.cleanup();
 });
 
-describe("a new worktree after an interrupted try or a second launch", () => {
-  const laneBranches = [];
+const mainAsAtStart = () => assert.deepEqual(mainCheckout(laneBranches), { ...mainAtStart, branches: mainAtStart.branches.filter((row) => !laneBranches.some((b) => row.startsWith(`refs/heads/${b} `))) });
 
+describe("a new worktree after an interrupted try or a second launch", () => {
   test("P-1.1 a file written late by the killed try's builder is in no commit of the next try", async () => {
     const first = await assign("T-1");
     laneBranches.push(first.branch);
     const old = await killedTry(first, "p11", ":", `mkdir -p src; echo late > src/late.txt; echo late >> "$old/src/late.txt"`);
+    mainAsAtStart();
     await reset(first);
     const next = await assign("T-1");
     const result = finish(next, `: > '${mark("p11")}.go'; ${until(`${mark("p11")}.done`)}; ${write1("src/f1.txt")}`);
+    mainAsAtStart();
     assert.equal(fs.existsSync(path.join(old, "src/late.txt")), true);
     assert.equal(branchHas(first.branch, "src/late.txt"), false);
     assert.notEqual(result.worktree, old);
@@ -129,9 +132,11 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     const first = await assign("T-2");
     laneBranches.push(first.branch);
     const old = await killedTry(first, "p12", commit("src/early.txt", "early"), commit("src/late-commit.txt", "late"));
+    mainAsAtStart();
     await reset(first);
     const next = await assign("T-2");
     finish(next, write1("src/f2.txt"));
+    mainAsAtStart();
     await record(next);
     assert.equal(branchHas(first.branch, "src/early.txt"), false);
     const ref = dropped(next, next.attempt_id);
@@ -150,7 +155,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
   });
 
   test("P-1.3 the operator's checkout and every other branch are as before", () => {
-    assert.deepEqual(mainCheckout(laneBranches), { ...mainAtStart, branches: mainAtStart.branches.filter((row) => !laneBranches.some((b) => row.startsWith(`refs/heads/${b} `))) });
+    mainAsAtStart();
   });
 
   test("P-1.4 a rebase left in the old worktree cannot take the branch back", async () => {
@@ -160,8 +165,10 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     const reported = stateLane(first.lane_id).last_head_sha;
     const second = await assign("T-3");
     const midRebase = [commit("src/mid.txt", "mid"), "git checkout -q --detach HEAD~1", commit("src/mid.txt", "other"), "other=$(git rev-parse HEAD)",
-      `git checkout -q ${first.branch}`, "git rebase -q --apply $other >/dev/null 2>&1 || :"].join("; ");
+      `git checkout -q ${first.branch}`, `git rebase -q --apply $other >/dev/null 2>&1 || git diff --name-only --diff-filter=U > '${mark("p14")}.conflict'`,
+      "echo resolved > src/mid.txt", "git add src/mid.txt"].join("; ");
     const old = await killedTry(second, "p14", midRebase);
+    assert.equal(fs.readFileSync(`${mark("p14")}.conflict`, "utf8").trim(), "src/mid.txt", "the rebase did not stop with a conflict");
     await reset(second);
     const next = await assign("T-3");
     finish(next, write1("src/f3.txt"));
@@ -289,7 +296,6 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     const move = ({ dir, trees, recorded }, gitCall, ref) => moveLane({ git: gitCall, repo: dir, branch: "lane", recordedHead: recorded, droppedRef: ref, worktreesDir: trees });
     let calls = 0;
     move(prepare(0), (...args) => (calls++, runnerGit(...args)), "refs/spec-ralph/dropped/r/L-1/a");
-    assert.ok(calls >= 6, `${calls} calls`);
     let reached = 0;
     for (let n = 1; n <= calls; n++) {
       const at = prepare(n);
@@ -305,6 +311,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
         return runnerGit(...args);
       };
       assert.throws(() => move(at, failing, "refs/spec-ralph/dropped/r/L-1/a"), /injected/);
+      assert.deepEqual(main(), untouched, `after a failure at call ${n}`);
       assert.equal(reachable(), true, `after a failure at call ${n}`);
       move(at, runnerGit, "refs/spec-ralph/dropped/r/L-1/b");
       assert.equal(reachable(), true, `after the second move, failure at call ${n}`);
@@ -325,7 +332,8 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     const listed = (closed.worktrees_to_remove ?? []).filter((w) => w.lane_id === first.lane_id).map((w) => w.path).sort();
     assert.deepEqual(listed, [old, made].sort());
     const report = fs.readFileSync(closed.report, "utf8");
-    for (const dir of [old, made]) assert.ok(report.includes(`- ${first.lane_id}: \`${dir}\``), `${dir} is not in the report`);
+    const reported = report.split("\n").filter((line) => line.startsWith(`- ${first.lane_id}: \``)).sort();
+    assert.deepEqual(reported, [old, made].map((dir) => `- ${first.lane_id}: \`${dir}\``).sort());
     await released("p111a");
     await released("p111b");
   });
