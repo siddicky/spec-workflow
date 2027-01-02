@@ -2924,6 +2924,9 @@ export function registerImplTools(tools, H) {
     if (H.git) return true;
     const prefix = `refs/spec-ralph/dropped/${s.run8}/`;
     let complete = true;
+    const lanes = new Map(s.lanes.map((l) => [l.id, l]));
+    const held = new Map();
+    const full = new Set();
     for (const id of repoIds(s)) {
       const out = git(repoPath(s, id), ["for-each-ref", `--count=${LIST_BOUND + 1}`, "--format=%(objectname) %(refname)", prefix], { allowFail: true, timeout: LIST_TIMEOUT_MS });
       const rows = out === null ? null : out.split("\n").filter(Boolean);
@@ -2932,24 +2935,19 @@ export function registerImplTools(tools, H) {
         H.pushEvent(s, `the backup refs below ${prefix} were not read: ${rows === null ? "git for-each-ref failed" : `more than ${LIST_BOUND}`}`);
         continue;
       }
-      const held = new Map();
       for (const row of rows) {
         const [commit, ref] = row.split(" ");
-        const lane = s.lanes.find((l) => l.id === ref.slice(prefix.length).split("/")[0]);
+        const lane = lanes.get(ref.slice(prefix.length).split("/")[0]);
         if (!lane) continue;
-        if (!held.has(lane)) {
-          const full = lane.history.length > LIST_BOUND;
-          if (full) {
-            complete = false;
-            H.pushEvent(s, `lane ${lane.id} has more than ${LIST_BOUND} history rows: its backup refs were not added`);
-          }
-          held.set(lane, full ? null : new Set(lane.history.map((h) => h.dropped_ref)));
-        }
+        if (!held.has(lane)) held.set(lane, lane.history.length > LIST_BOUND ? null : new Set(lane.history.map((h) => h.dropped_ref)));
         const refs = held.get(lane);
-        if (refs && !refs.has(ref)) lane.history.push({ ts: H.nowIso(), dropped_ref: ref, commit });
+        if (refs?.has(ref)) continue;
+        if (refs && lane.history.length < LIST_BOUND) lane.history.push({ ts: H.nowIso(), dropped_ref: ref, commit });
+        else full.add(lane);
       }
     }
-    return complete;
+    for (const lane of full) H.pushEvent(s, `lane ${lane.id} is at ${LIST_BOUND} history rows: not all its backup refs were added`);
+    return complete && !full.size;
   };
   // Every worktree of the run's lanes that is still on disk, old ones included.
   const laneWorktrees = (s) => {
@@ -2957,7 +2955,8 @@ export function registerImplTools(tools, H) {
     let complete = true;
     if (H.git) return { rows, complete };
     const folder = realPath(sr(s, "worktrees"));
-    const namedFor = (lane) => new RegExp(`^${lane.id}(-${s.run8}-t\\d+.*|-(twin|mutation|reviewed|base))?$`);
+    const lanes = new Map(s.lanes.map((l) => [l.id, l]));
+    const laneFolder = new RegExp(`^(L-\\d+)(?:-${s.run8}-t\\d+.*|-(?:twin|mutation|reviewed|base))?$`);
     for (const id of repoIds(s)) {
       const out = git(repoPath(s, id), ["worktree", "list", "--porcelain", "-z"], { allowFail: true, raw: true, timeout: LIST_TIMEOUT_MS });
       const records = out === null ? null : out.split("\0\0").filter(Boolean);
@@ -2968,7 +2967,7 @@ export function registerImplTools(tools, H) {
       }
       for (const record of records) {
         const directory = record.split("\0")[0].slice("worktree ".length);
-        const lane = s.lanes.find((l) => namedFor(l).test(path.basename(directory)));
+        const lane = lanes.get(path.basename(directory).match(laneFolder)?.[1]);
         if (lane && path.dirname(directory) === folder && fs.existsSync(directory)) rows.push({ lane_id: lane.id, path: directory });
       }
     }
@@ -8916,6 +8915,8 @@ export function registerImplTools(tools, H) {
       }
       const fixedExe = cappedFixed.choice;
       fs.mkdirSync(outDir, { recursive: true });
+      // refuses the saved command of an earlier assignment, which would run in the worktree of the interrupted try
+      if (afterInterrupt) fs.writeFileSync(path.join(outDir, "reassigned"), "");
       // a run with review_contract_version 0 uses the folder again after a reset: the traces of that launch go with its result
       for (const name of ["result.json", "launched", "launched-again", "hooks", "executor.out", "lane.pid"]) fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
       const checksFile = path.join(laneDir, "checks.json");

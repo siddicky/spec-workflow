@@ -495,7 +495,7 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
     fs.mkdirSync(outDir, { recursive: true });
     release = await takePidfile(path.join(outDir, pidfile));
     stopOnSignals(release, () => onStop(outDir));
-    const admitted = await admit(flags, outDir, release);
+    const admitted = await admit(flags, outDir, release, partial);
     fs.rmSync(resultFile, { force: true }); // never let a reader take an earlier run's verdict for this one
     if (problems.length) throw new InfraError(problems.join("; "));
     writeJsonAtomic(resultFile, { ...await body(flags, outDir, partial, admitted), ...timing() });
@@ -1786,6 +1786,7 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
 
 const LAUNCHED = "launched";
 const LAUNCHED_AGAIN = "launched-again";
+const REASSIGNED = "reassigned";
 
 /** Why this try needs a new worktree, and where; null when it runs in the lane's own. */
 function worktreeMove(flags, second) {
@@ -1799,12 +1800,17 @@ function worktreeMove(flags, second) {
   return reason && { reason, tree: path.resolve(`${flags["next-worktree"]}${again}`), droppedRef: `${flags["dropped-ref"]}${again}` };
 }
 
-const refuseTakenPath = (move) => {
-  if (move && fs.existsSync(move.tree)) throw new RefusedLaunch(`${move.tree}, the new worktree of this try, exists already: call reset_lane, then assign the lane again`);
-};
+const movedTo = (move, recordedHead) => ({ worktree: move.tree, moved: { reason: move.reason, recorded_head: recordedHead } });
+
+// lstat: a link to nothing takes the path as well
+function refuseTakenPath(move, partial, recordedHead) {
+  if (!move || !fs.lstatSync(move.tree, { throwIfNoEntry: false })) return;
+  Object.assign(partial, movedTo(move, recordedHead));
+  throw new RefusedLaunch(`${move.tree}, the new worktree of this try, exists already: call reset_lane, then assign the lane again`);
+}
 
 // Refuses a launch that must change no tree and no ref, and marks the output folder as launched.
-function admitLaunch(flags, outDir, { replacedStale }) {
+function admitLaunch(flags, outDir, { replacedStale }, partial) {
   if (flags["checks-only"]) return { second: false };
   const has = (name) => fs.existsSync(path.join(outDir, name));
   let earlier = null;
@@ -1813,12 +1819,14 @@ function admitLaunch(flags, outDir, { replacedStale }) {
   } catch {}
   if (earlier && !earlier.error)
     throw new RefusedLaunch(`an earlier launch has finished: record_lane_iteration records ${path.join(outDir, "result.json")}; reset_lane is refused while that result can be recorded`);
+  if (has(REASSIGNED) && !flags["after-interrupt"])
+    throw new RefusedLaunch("this command is older than the lane's last interrupted try: launch the command that the latest assignment returned, or call reset_lane, then assign the lane again");
   // every runner, older ones too, leaves `hooks` and `executor.out`; a builder can remove `hooks`, and SIGTERM removes lane.pid
   const second = replacedStale || [LAUNCHED, "hooks", "executor.out"].some(has);
   if (second && has(LAUNCHED_AGAIN)) throw new RefusedLaunch("this command was launched twice already: call reset_lane, then assign the lane again");
   if (second && !flags["next-worktree"])
     throw new RefusedLaunch("this command was launched before and offers no new worktree: call reset_lane, then assign the lane again");
-  refuseTakenPath(worktreeMove(flags, second));
+  refuseTakenPath(worktreeMove(flags, second), partial, flags["recorded-head"]);
   fs.writeFileSync(path.join(outDir, LAUNCHED), "");
   if (second) fs.writeFileSync(path.join(outDir, LAUNCHED_AGAIN), "");
   return { second };
@@ -2126,9 +2134,9 @@ async function laneIter(flags, outDir, partial, { second }) {
 
   const move = flags["checks-only"] ? null : worktreeMove(flags, second);
   if (move) {
-    refuseTakenPath(move);
-    wt = partial.worktree = move.tree;
-    partial.moved = { reason: move.reason, recorded_head: flags["recorded-head"] };
+    refuseTakenPath(move, partial, flags["recorded-head"]);
+    Object.assign(partial, movedTo(move, flags["recorded-head"]));
+    wt = move.tree;
     moveLane({ git, repo, branch, recordedHead: flags["recorded-head"], droppedRef: move.droppedRef, worktreesDir: path.dirname(move.tree) });
   }
 
