@@ -9421,6 +9421,11 @@ export function registerImplTools(tools, H) {
       // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
       const reproOut = applyReproResults(s, lane, task, r);
       if (reproOut) lane.history[lane.history.length - 1].repros = reproOut.history;
+      if (tree !== lane.worktree) {
+        lane.history.push({ ts: H.nowIso(), worktree_from: lane.worktree, worktree: tree, reason: r.moved?.reason ?? null });
+        lane.worktree = tree;
+      }
+      noteDroppedRefs(s);
       let next;
       if (allPassed && !failing.length && emptyDiff) {
         lane.status = "returned";
@@ -9458,11 +9463,6 @@ export function registerImplTools(tools, H) {
         lane.status = "checking";
         next = "assign_lane_iteration";
       }
-      if (tree !== lane.worktree) {
-        lane.history.push({ ts: H.nowIso(), worktree_from: lane.worktree, worktree: tree, reason: r.moved?.reason ?? null });
-        lane.worktree = tree;
-      }
-      noteDroppedRefs(s);
       H.pushEvent(s, `lane ${lane.id} iteration ${r.iter} recorded: ${failing.length ? `${failing.length} failing` : "all checks passed"} -> ${lane.status}`);
       pauseOnBinding(s, r.checks ?? [], `lane ${lane.id} iteration ${r.iter}`);
       H.saveRun(s);

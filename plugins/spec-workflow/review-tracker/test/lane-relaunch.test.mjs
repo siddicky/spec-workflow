@@ -26,7 +26,7 @@ const mark = (name) => path.join(marks, name);
 const alive = [];
 let repo, run, mainAtStart;
 
-const until = (file) => `n=0; while [ ! -e '${file}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done`;
+const until = (file) => `n=0; while [ ! -e '${file}' ] && [ -d '${marks}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done`;
 const commit = (file, text) => `mkdir -p src; echo ${text} > ${file}; git add ${file}; git -c commit.gpgsign=false commit -qm ${text}`;
 const write1 = (file) => `mkdir -p src; echo own > ${file}`;
 
