@@ -32,8 +32,8 @@ const until = (file) => `n=0; while [ ! -e '${file}' ] && [ $n -lt 600 ]; do sle
 const commit = (file, text) => `mkdir -p src; echo ${text} > ${file}; git add ${file}; git -c commit.gpgsign=false commit -qm ${text}`;
 const write1 = (file) => `mkdir -p src; echo own > ${file}`;
 
-async function appears(file) {
-  for (let i = 0; i < 600 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50));
+async function appears(file, writerEnded = () => false) {
+  for (let i = 0; i < 600 && !fs.existsSync(file) && !writerEnded(); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(file), `${path.basename(file)} never appeared`);
 }
 
@@ -56,7 +56,7 @@ async function killedTry(lane, name, before = ":", late = ":") {
   const runner = spawn("/bin/sh", ["-c", `exec ${lane.command}`], { env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: builder }, stdio: "ignore" });
   alive.push(name);
   const gone = new Promise((r) => runner.once("exit", r));
-  await appears(`${mark(name)}.started`);
+  await appears(`${mark(name)}.started`, () => runner.exitCode !== null);
   runner.kill("SIGKILL");
   await gone;
   return fs.readFileSync(`${mark(name)}.dir`, "utf8");
@@ -165,8 +165,8 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     await reset(second);
     const next = await assign("T-3");
     finish(next, write1("src/f3.txt"));
-    assert.equal(git(repo, "show", `${first.branch}:src/first.txt`), "own");
     assert.equal(tipOf(`${first.branch}~1`), reported);
+    assert.equal(git(repo, "show", `${first.branch}:src/first.txt`), "own");
     assert.equal(git(repo, "show", `${dropped(next, next.attempt_id)}:src/mid.txt`), "mid");
     const tip = tipOf(first.branch);
     const went = spawnSync("git", ["-C", old, "rebase", "--continue"], { env: { ...process.env, GIT_EDITOR: "true" } });

@@ -30,8 +30,8 @@ const until = (file) => `n=0; while [ ! -e '${file}' ] && [ $n -lt 600 ]; do sle
 const commit = (file, text) => `mkdir -p src; echo ${text} > ${file}; git add ${file}; git -c commit.gpgsign=false commit -qm ${text}`;
 const write1 = (file) => `mkdir -p src; echo own > ${file}`;
 
-async function appears(file) {
-  for (let i = 0; i < 600 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 50));
+async function appears(file, writerEnded = () => false) {
+  for (let i = 0; i < 600 && !fs.existsSync(file) && !writerEnded(); i++) await new Promise((r) => setTimeout(r, 50));
   assert.ok(fs.existsSync(file), `${path.basename(file)} never appeared`);
 }
 
@@ -47,7 +47,7 @@ async function endedTry(command, name, { before: first = ":", late = ":", signal
   const runner = spawn("/bin/sh", ["-c", `exec ${command}`], { env: { ...process.env, SPEC_RALPH_EXECUTOR_CMD: builder }, stdio: "ignore" });
   alive.push(name);
   const gone = new Promise((r) => runner.once("exit", r));
-  await appears(`${mark(name)}.started`);
+  await appears(`${mark(name)}.started`, () => runner.exitCode !== null);
   runner.kill(signal);
   await gone;
   return fs.readFileSync(`${mark(name)}.dir`, "utf8");
