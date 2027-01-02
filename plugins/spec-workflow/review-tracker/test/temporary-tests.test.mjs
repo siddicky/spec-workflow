@@ -595,7 +595,6 @@ test("P-5.1 no commit of an executor holds the reviewer's test, and everything e
   const { run, base, tries, afterHooksOff, mergeOfHeldBranch, mergeWithoutBranch, mergeWithoutSwitch, heldAfterMerge, merge, stopped: laneStops } = await laneSweep;
   const { conflict, conflictHooksOff, stopped, conflictMerge, heldAtTheEnd, movedInMerge, run: other } = await mergeSweep;
   const { "T-8": heldTry, ...ended } = tries;
-  // the stop left the fix on the branch of these lanes
   const fixedBefore = [];
   const all = Object.entries({ ...ended, "T-8": afterHooksOff }).map(([task, tried]) => [task, task, tried, run.repo]);
   for (const [name, task, tried, repo] of [...all, ["conflict", conflict.task, conflict, other.repo]]) {

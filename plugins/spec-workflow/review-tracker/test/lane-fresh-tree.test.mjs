@@ -190,6 +190,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     const ran = await killedTry(next, "p15", commit("src/second.txt", "second")).catch((error) => error);
     assert.equal(branchHas(first.branch, "src/foreign.txt"), false, "src/foreign.txt is in a commit of the lane's branch");
     assert.equal(ran.message, undefined);
+    assert.equal(tipOf(dropped(next, next.attempt_id)), foreign);
     moved = ran;
     secondTry = next;
     assert.notEqual(moved, old);

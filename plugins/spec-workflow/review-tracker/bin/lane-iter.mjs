@@ -1784,8 +1784,6 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
     ...mcp, prompt];
 }
 
-// ---- a second launch, and when a try leaves the lane's worktree behind
-
 const LAUNCHED = "launched";
 const LAUNCHED_AGAIN = "launched-again";
 
