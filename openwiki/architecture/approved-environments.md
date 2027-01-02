@@ -5,7 +5,7 @@ description: How spec-workflow approves recipes and read-only host mounts, quali
 tags: [spec-workflow, environment-approval, preflight, OrbStack, deployments, runtime-proof]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-559d848f779d36a3516345c2
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
@@ -31,12 +31,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-efc3861f05f5a4bcda1147e1
     resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
 # Approved execution environments
 
-A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes and host mount paths may be used**, **whether the recipe works for this build's inputs**, and **whether the listed services are running and healthy on this particular snapshot**. None substitutes for the next.
+A recipe approval, a build preflight pass, and a ready deployment answer different questions: **which recipe bytes and host mount paths may be used**, **whether the recipe works for this build's inputs**, and **whether the listed services are running and healthy on this particular snapshot**. None substitutes for the next. A ready deployment is not proof of a claim: the check must earn a qualifying receipt tied to that run, source, and environment.
 
 ## Obtain and approve a recipe
 
@@ -133,9 +133,14 @@ sequenceDiagram
         Tracker->>Tracker: Match policy and inputs, pin hashes, adopt baselines if probing
         Tracker->>Tracker: Consume pass on successful creation
         Op->>Tracker: start_deployment for the requesting run and target
+        opt Request comes from a wave gate of a new-rules build
+            Tracker->>Tracker: Use parent build for recipe lookup and pin
+        end
         Tracker->>Tracker: Check approval and mount resolution at build checkout
         Tracker->>Tracker: Match pinned recipe hash
-        Note over Tracker: A wave gate inherits the parent's recipe pin, not its deployment
+        opt Source target needs materialization
+            Tracker->>Tracker: Materialize the requesting run's target
+        end
         Tracker->>Store: Start under the requesting run ID from that run's source target
         Store->>Store: Validate Compose against snapshot
         opt Declared host mounts
@@ -176,7 +181,7 @@ For an open build of the same plan, `preflight_impl_run` can return `ready: true
 
 ## Choose the recipe and provision the snapshot
 
-- **New-rules builds** resolve recipes at the checkouts where the build was created, not from recipe files in lane worktrees. A wave-gate review inherits the new-rules parent build's recipe locations and pinned environment hash while deploying the gate's own source target. Missing approval or a differently reapproved environment prevents startup; there is no Compose override.
+- **New-rules builds** resolve recipes at the checkouts where the build was created, not from recipe files in lane worktrees. For a wave-gate review of a new-rules build, `startDeployment` uses the parent build to look up the recipes and check the pinned environment hash, before materializing the gate's own source target if needed. Missing approval or a differently reapproved environment prevents startup; there is no Compose override.
 - **Standalone reviews and legacy builds** use approved recipes if available. Only when none of the target repos has a currently approved recipe can these contexts use their legacy run recipe or Compose discovery. Once any workspace member has approval, a missing approval in another member or a merge conflict is a refusal, not a fallback.
 - **Workspaces** merge the inline models, resolve each repo's paths relative to its snapshot directory, and reject duplicate resource names rather than picking a winner. The environment digest is SHA-256 over the sorted `alias:hash` lines joined with newlines. A single-repo deployment uses the recipe hash directly. Deployment receipts carry the environment digest so proof from a different recipe cannot satisfy a pinned build. See [multi-repo builds](../workflows/multi-repo-builds.md) for the workspace workflow.
 
@@ -194,11 +199,11 @@ Each deployment is a separate Compose project stored under its run and deploymen
 
 Eligible build services get a shared `specwf-img:` tag in the resolved Compose model, not in the approved recipe. The key includes the service name, normalized build configuration, full on-disk context (before `.dockerignore` filtering), any Dockerfile outside that context, file-backed build secret digests, and service platform. Explicit images or pull policies and contexts the tracker cannot fully hash are left alone. If a previously present tag disappears and startup without a build fails, the tracker retries once with a build. Containers, networks, and volumes remain project-scoped; shared images have separate best-effort recency cleanup. Startup failure attempts teardown and is not a ready deployment. `get_deployment_status` lists current and historical deployments and can show recent service logs for a ready deployment.
 
-`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; retry with the `run_id` and `deployment_id` returned in `deployment` by `preflight_impl_run`. A failed preflight stop makes the preflight not ready. The temporary Git worktrees are still removed, but the deployment snapshot and Compose state survive in the running tracker's deployment store, so the same `stop_deployment` tool can retry without the worktrees. This also works for a direct tracker launch without `REVIEW_TRACKER_STATE_DIR`: [preflight uses the tracker's deployment state directory](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5285-L5291), even when recipe approvals live elsewhere. A successful retry cleans up resources but does not grant a preflight pass; run preflight again before creating the build. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
+`stop_deployment` takes the owning `run_id` and `deployment_id`. It tears down the Compose project, including volumes and orphans, and requests removal of local images when a build service lacks a shared tag. Once teardown succeeds, it drops the snapshot but retains metadata and evidence. It refuses to interrupt startup while the recorded owner process is still alive. If teardown fails, Compose state is retained for retry, including across a tracker restart; retry with the `run_id` and `deployment_id` returned in `deployment` by `preflight_impl_run`. A failed preflight stop makes the preflight not ready. The temporary Git worktrees are still removed, but the deployment snapshot and Compose state survive in the running tracker's deployment store, so the same `stop_deployment` tool can retry without the worktrees. This also works for a direct tracker launch without `REVIEW_TRACKER_STATE_DIR`: [preflight uses the tracker's deployment state directory](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5285-L5291), even when recipe approvals live elsewhere. A successful retry cleans up resources but does not grant a preflight pass; run preflight again before creating the build. The [preflight teardown regression test](../../plugins/spec-workflow/review-tracker/test/deployments-and-preflight.test.mjs#L137-L179) checks that a failed teardown leaves no pass record and that a fresh successful preflight records one. See [recovery](../operations/recovery.md) and [tracker runtime](tracker-runtime.md).
 
 ## From runtime checks to receipts
 
-A wave gate inherits its new-rules parent build’s recipe locations and pinned digest, but [starts a deployment under the gate’s own run ID and source target](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3296-L3313). Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
+A wave gate inherits its new-rules parent build’s recipe locations and pinned digest, but [starts a deployment under the gate’s own run ID and source target](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3364-L3395). Use a `deployment_id` owned by the `run_id` you pass to `run_claim_check`. If the ID belongs to another run, the refusal names the owner; if no run holds it, the refusal says it was not found in the requested run. Both suggest `start_deployment` for the requested run and list its ready deployment IDs if any exist. A lookup refusal happens before command execution and produces neither a claim receipt nor an `output_tail`. Looking up a specific ID with `get_deployment_status` uses the same ownership check. Start a separate deployment for the gate even if the parent build already has a ready deployment.
 
 `run_claim_check` runs against a ready deployment and requires exactly one healthy container for the chosen service. The store reads service state via Compose and inspects image IDs for healthy containers together where possible, matching by container ID and falling back to individual inspections if the results cannot be matched. Concurrent non-batch checks share only an in-flight snapshot; a proof batch retains a successful snapshot for that deployment for the life of the batch. Failed snapshots are not retained.
 
@@ -262,7 +267,7 @@ sequenceDiagram
 
 A rules 2 `report.md` opens with **Proof**. **Not shown locally** lists claims with a recorded reason. The criterion table follows plan order and uses the last recorded merge’s receipt IDs and integration revision, not receipts from an earlier wave or a fresh search of the receipt store. A workspace row shows each repo as `alias@head`. If any Verification obligation is waived, the Proof section also lists the verified obligations and their evidence IDs where available.
 
-A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. Legacy reports omit the Proof section. See the [report writer](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13649-L13685) for how the rows are assembled.
+A structured final manual procedure requires an artifact path. On a complete close, the tracker requires the final manual receipts on the current integration target and overlays those IDs on the last merge’s evidence for the report. A criterion with a recorded reason reads `not shown locally: <reason>`; a criterion with neither a reason nor recorded evidence reads `no proof recorded`, which can occur on an aborted run. Legacy reports omit the Proof section. See the [report writer](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13856-L13910) for how the rows are assembled.
 
 ### When checks can share execution
 

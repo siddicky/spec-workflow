@@ -5,7 +5,7 @@ description: Configure model and effort defaults for new runs, and trace how the
 tags: [review-tracker, model-companions, model-routing, lane-isolation, mcp, rex, test-integrity]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-f43d03e445db7bb07cb7db79
     resource: repo://plugins/spec-workflow/codex.mcp.json
@@ -93,7 +93,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
   - id: openwiki-source-9d368a8b963b6bb564142af7
     resource: repo://plugins/spec-workflow/skills/spec-settings/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
 The **tracker owns assignments and recorded outcomes**. The orchestrator launches the command it gets back; a **companion** adapts that command to Claude, Codex, Grok, Muse, or Antigravity (`agy`) and supervises the CLI. `spec-lane` is a narrow channel for submitting review findings, not a second tracker. Rex changes how a CLI session is presented and how its answer is captured, not who records the result. See [Tracker Runtime](../architecture/tracker-runtime.md) for the state owner and [Plan Review](../workflows/plan-review.md) and [PR Review](../workflows/pr-review.md) for the review procedures.
@@ -150,7 +150,7 @@ The [Codex MCP manifest](../../plugins/spec-workflow/codex.mcp.json) starts `rev
 | PR reviewer | Uses the same assignment and recording calls, but the PR skeleton supplies a checked-out PR head, its brief, and the diff against its base rather than a plan snapshot and plan diff. |
 | Build executor | `assign_lane_iteration` returns a runner command for a write-capable executor in the task worktree. `record_lane_iteration` consumes the runner’s `result.json`, not the model’s prose. |
 | Build attester | `assign_lane_attest` returns a read-only, cross-vendor review command bound to the task’s recorded branch head. `record_lane_attest` consumes the task’s `ATTEST` line and any required `FLAG` or `PLAN` lines. |
-| Wave gate reviewer | Uses `assign_task` and `record_result` like plan review, but reviews the gated build snapshot. Structured findings go to the gate ledger for reconciliation; this is not the task-level `ATTEST` or `PLAN` contract. |
+| Wave gate reviewer | Uses `assign_task` and `record_result` like plan review, but reviews the gated build snapshot. Structured findings go to the gate ledger for reconciliation; this is not the task-level `ATTEST` or `PLAN` contract. `open_wave_gate` includes the measured wave effect surface in the `AC_LIST` prompt input. |
 
 ## Unattended build dispatch
 
@@ -261,7 +261,7 @@ sequenceDiagram
 
 **Live high-tier executor override.** Use `spec-settings set ralph-executor-high <model>[@<effort>]` to save a default (`off` clears it), or pass `executor_high_model` and optionally `executor_high_effort` to `create_impl_run`. The model must belong to the executor’s vendor and accept the chosen effort (default `high`); effort alone is not accepted. The saved default applies only when the build uses the matching executor and base model. Pass `executor_high_model: null` to opt out for this run. Resume keeps the saved override. `set_run_executor` can replace or clear it for new lanes; if omitted, it carries over only when the vendor and base model are unchanged. Existing pinned lanes retain their old override.
 
-After routing guards select the final tier, an eligible ordinary executor iteration in **live** mode at tier `high` uses the override’s model and effort instead of the menu pair. This does not change the executor vendor or attester independence. `shadow` records a recommendation but launches fixed settings; `off`, routing fallback, and lower tiers do not select the override. Reference and visual lanes have their own executor settings, and attesters and review lanes do not use the override. The override bypasses the ordinary `executor_effort` launch cap, not the guards that determine the tier. For example, a Claude Sonnet executor capped at `medium` can launch Opus at `high` for a high-tier iteration. If the resulting model is also the advisor, the launch omits that advisor. The decision preserves the menu recommendation in `routed`, records the selected pair in `ran`, and saves `executor_high` for offline replay. See the [launch selection code](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L8792-L8808).
+After routing guards select the final tier, an eligible ordinary executor iteration in **live** mode at tier `high` uses the override’s model and effort instead of the menu pair. This does not change the executor vendor or attester independence. `shadow` records a recommendation but launches fixed settings; `off`, routing fallback, and lower tiers do not select the override. Reference and visual lanes have their own executor settings, and attesters and review lanes do not use the override. The override bypasses the ordinary `executor_effort` launch cap, not the guards that determine the tier. For example, a Claude Sonnet executor capped at `medium` can launch Opus at `high` for a high-tier iteration. If the resulting model is also the advisor, the launch omits that advisor. The decision preserves the menu recommendation in `routed`, records the selected pair in `ran`, and saves `executor_high` for offline replay. See the [launch selection code](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L8949-L8956).
 
 **Executor launch cap.** Outside that override, new build runs enforce `executor_effort` as an actual launch limit on ordinary primary-executor assignments, even when routing is off or shadowed. A lane pinned by an executor switch uses its old effort ceiling instead of the new run setting. This is separate from `routing_ceiling`, which limits a recommendation by tier before mandatory guards. Visual lanes and unpinned lanes on another vendor are exempt. The tracker checks the fixed choice before assignment and refuses it if no supported setting fits the cap. In live routing it can keep `routed` at `xhigh` while recording `ran` at `high` and launching the matching effort-suffixed ID (for example `gemini-4-neon-high`). The decision preserves the cap for replay, and clamp metadata identifies the requested effort, effective effort, ceiling, and reason.
 
@@ -333,6 +333,8 @@ sequenceDiagram
     E-->>R: Exit status and logs
     R->>R: Record commit and check results
     O->>T: record_lane_iteration reads result.json
+    T->>T: Verify receipt and measure Git diff and effects
+    T->>T: Apply check failures and tamper stops
     opt Iteration is ready for attestation
         O->>T: assign_lane_attest
         T-->>O: Read-only command bound to lane head
@@ -358,6 +360,12 @@ Muse has no executor advisor or executor QA MCP support. The tracker omits the b
 ### What the build attester sees
 
 The prompt uses the effective diff base and the recorded lane head, not revision claims from the runner's prose. It includes measured baseline checks, changed test files, integrity flags, and relevant operator guidance and timeout notes. It asks the attester to inspect the code or run checks rather than trust those summaries. The tracker reads the task's `ATTEST` line outside reproduction code blocks. The line is the attester’s proposed verdict, not the recorded outcome: for example, an explicit `FLAG … PROBLEM` or an unconfirmed must-fail twin or equivalence claim can turn `FIXED` into `PARTIAL`. The first missing required twin or claim answer requests a new attestation on the same head; it does not rerun the executor.
+
+### Effect facts, tamper stops, and attester answers
+
+On real commits, `record_lane_iteration` recomputes changed-file, test-edit, and check-input facts from Git at the effective diff base rather than trusting the runner’s summary. It measures the effect surface separately and saves it with those facts. Without an `Effects:` declaration, the effect measurement is informational. With a declaration, an unmeasurable diff fails the iteration (`effects-not-measured`), as does a dependency or lockfile change outside the declaration unless that file has an applicable protected-edit approval (`undeclared-deps`). These are hard stops, separate from the flags sent to the attester.
+
+The attester prompt shows the measured effect surface: changed production files, detected effects, and dependency changes. When a step declares `Effects:`, the prompt lists detected effects outside that declaration as `E-n` flags with file and line evidence. Answer each with `FLAG E-n: OK|PROBLEM — reason` before `ATTEST`, outside code, quotes, and `REPRO` blocks. A reason is required. As with test flags, `PROBLEM` contradicts `FIXED` and the first omission requests a new attestation on the same head. Unlike test flags, a second omission of an effect answer downgrades `FIXED` to `PARTIAL` on every run. See [prompt construction](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9682-L9712) and [attestation recording](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9899-L10012).
 
 ### Model-family separation for equivalence claims
 

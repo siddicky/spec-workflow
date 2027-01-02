@@ -1,11 +1,11 @@
 ---
 type: testing guide
-title: Test suite and change verification
+title: Testing the Workflow
 description: Choose focused regressions, end-to-end fixtures, and release checks for tracker proof and orchestration changes. Distinguish offline coverage from live validation and build runtime evidence.
 tags: [testing, review-tracker, runtime-evidence, orca]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-a3e38a5703bef1df7ae5be37
     resource: repo://.claude/specs/harness-realign.plan.md
@@ -21,12 +21,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/no-test-run.mjs
   - id: openwiki-source-87c45e0d18792bb4bb407bc3
     resource: repo://plugins/spec-workflow/review-tracker/test/build-creation.test.mjs
+  - id: openwiki-source-18c3333f3780edce71e433fb
+    resource: repo://plugins/spec-workflow/review-tracker/test/build-effect-surface.test.mjs
   - id: openwiki-source-0ec6fb6a20489c7fc507e9a7
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-e2e.test.mjs
   - id: openwiki-source-2bd168582eef22316ad984fb
     resource: repo://plugins/spec-workflow/review-tracker/test/build-loop-workspace-e2e.test.mjs
   - id: openwiki-source-3f85778d8785ca169d711edc
     resource: repo://plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs
+  - id: openwiki-source-5dc6835fe869e375f8d32d46
+    resource: repo://plugins/spec-workflow/review-tracker/test/edge-fakes-and-health.test.mjs
+  - id: openwiki-source-8f6e7798da6ed4bf34155272
+    resource: repo://plugins/spec-workflow/review-tracker/test/extend-existing-test.test.mjs
   - id: openwiki-source-88df4105f91f5cce4b71f3c2
     resource: repo://plugins/spec-workflow/review-tracker/test/failure-table-declaration-boundary.test.mjs
   - id: openwiki-source-f98e87fcd53172231f4f988d
@@ -71,10 +77,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/twin-isolation.test.mjs
   - id: openwiki-source-b29ac30d3daef3475fa078cf
     resource: repo://plugins/spec-workflow/review-tracker/test/workspace.test.mjs
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
-# Test suite and change verification
+# Testing the Workflow
 
 Start with the invariant that changed. Routing, merging, gating, and refusals belong in tracker code and deterministic runners, not just in skill instructions. See [Tracker Runtime](../architecture/tracker-runtime.md).
 
@@ -105,6 +111,17 @@ The [wrapper](../../plugins/spec-workflow/review-tracker/test/run-all.sh) accept
 
 For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spec-workflow/review-tracker/test/helpers/realign.mjs). `makeRepo` installs and approves a recipe by default; `createNewRulesBuild` runs fake-Docker preflight and requires `ready: true` before creation, even with empty environment rows. For a creation refusal, call `create_impl_run` directly so the helper does not stop at preflight. Use the build-loop fixtures for end-to-end coverage; the old `realign-e2e.test.mjs` walkthrough is not in the current suite.
 
+## Effects, reachability, and test changes
+
+| If you changed… | Start here |
+|---|---|
+| Effect detection or declarations | [Effect surface](../../plugins/spec-workflow/review-tracker/test/effect-surface.test.mjs) checks changed-line imports and calls, dependency and lockfile changes, and non-effects. [Effects prose](../../plugins/spec-workflow/review-tracker/test/f031-effects-prose.test.mjs) checks that values without a word stay step prose and warn. |
+| Effect enforcement or reporting | [Build effect surface](../../plugins/spec-workflow/review-tracker/test/build-effect-surface.test.mjs) follows declarations into lane recording, dependency approval, `FLAG E-n` attestation, prompts, and reports. It distinguishes an observed step from a declared step whose scan cannot run, checks repo-specific results for identical paths, and checks the PR scan on a diverged base. |
+| Test reachability | [Reachability](../../plugins/spec-workflow/review-tracker/test/reachability.test.mjs) covers import forms, changed exports, conservative all-test results, and clause dependency sets. Use `node plugins/spec-workflow/review-tracker/bin/reachable-tests.mjs --repo .` to identify candidates, then run affected named files. |
+| Extending an existing test | [Extend existing test](../../plugins/spec-workflow/review-tracker/test/extend-existing-test.test.mjs#L127-L260) covers the opt-in, eligibility of a base test file, and credit only for a new or changed test; a check for new behavior that already passes on the base remains a plan defect. |
+| Launcher scope and selectors | [Multi-runner hook](../../plugins/spec-workflow/review-tracker/test/no-test-run-multi-runner.test.mjs) covers Vitest, Jest, pytest, PHPUnit, and Pest, including bare runs behind launchers, named files, selectors, and small repos. The [launcher boundary](../../plugins/spec-workflow/review-tracker/test/no-test-run-launcher-boundary.test.mjs) and [nested launcher boundary](../../plugins/spec-workflow/review-tracker/test/no-test-run-nested-launcher-boundary.test.mjs) fixtures check that counting stays inside the selected worktree and does not follow links out of a nested checkout. |
+| Test doubles or cycle health | [Edge fakes and health](../../plugins/spec-workflow/review-tracker/test/edge-fakes-and-health.test.mjs) checks that guidance asks for injected edge fakes rather than mocks of the unit under test, and that cycle health flags added test lines that really sleep at least 50 ms or call a live host. |
+
 ## Verify planning, workspace, and delivery changes
 
 - **Planning:** Start with [failure tables](../../plugins/spec-workflow/review-tracker/test/failure-tables.test.mjs) for refusal of a money-moving plan with a coverage gap. The [declaration boundary fixture](../../plugins/spec-workflow/review-tracker/test/failure-table-declaration-boundary.test.mjs#L5-L29) accepts `P-9.9` but rejects `P-9.9-old` and `P-9.9/P-9.10` as declarations for that row. Use [planning examples](../../plugins/spec-workflow/review-tracker/test/planning-examples.test.mjs) for template and documentation changes, and [environment verification](../../plugins/spec-workflow/review-tracker/test/planning-environment-verification.test.mjs) to check that environment annotations aren't scheduled as commands.
@@ -116,7 +133,7 @@ For successful `rules: 2` fixtures, reuse the [realign helper](../../plugins/spe
 
 [Schema and protocol](../../plugins/spec-workflow/review-tracker/test/schema-and-protocol.test.mjs) compiles schemas and spawns the server directly for `initialize`, tool discovery, and `list_runs`. Its release assertion compares the Claude manifest and marketplace versions; the stdio test checks that `server_version` is nonempty, not that it equals source `SERVER_VERSION`. Do not count this as a PR-stage version-equality check or an installed-plugin check.
 
-The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L126) checks the root and three client manifests, marketplace metadata, and release notes against expected versions. It checks the server version through a direct `list_runs` call, then compares that value with the server package manifest, both lockfile version fields, and the tracker minimums in `spec-ralplan`, `spec-ralph`, and `spec-flow`. It does not install a plugin. The same suite checks plan-line verdict wording in the skill, tracker README, and `attest` tool description; those targeted assertions do not replace the old `skill-text.test.mjs` mutation coverage.
+The historical `realign-e2e.test.mjs`, `release.test.mjs`, and `skill-text.test.mjs` seed paths are absent from this checkout, so they are not runnable targets or evidence of current coverage. For release changes, [Citation docs](../../plugins/spec-workflow/review-tracker/test/plan-citation-docs.test.mjs#L105-L126) checks the root and three client manifests, marketplace metadata, and release notes against expected versions. It checks the server version through a direct `list_runs` call, then compares that value with the server package manifest, both lockfile version fields, and the tracker minimums in `spec-ralplan`, `spec-ralph`, and `spec-flow`. For this checkout, those assertions expect plugin `0.54.0` and tracker `1.53.0`. The fixture also checks that `list_runs` advertises `effect_surface` and `reachable_tests`, and that the three skills require `effect_surface` in their preflight guidance. It does not install a plugin. The same suite checks plan-line verdict wording in the skill, tracker README, and `attest` tool description; those targeted assertions do not replace the old `skill-text.test.mjs` mutation coverage.
 
 The [archived harness-realign plan](../../.claude/specs/harness-realign.plan.md#L318-L328) describes P-25 as a two-criterion walkthrough: approval and preflight precede creation, both deployment receipts are required for `complete`, and the proof table names each receipt and revision. P-24 was a broader release checklist, including skill version floors and live-test integrity, not just metadata alignment. The same plan [records the PR-stage version change](../../.claude/specs/harness-realign.plan.md#L176-L183): `test-pr-stage.sh` was to read `SERVER_VERSION` from source instead of hard-coding the expected version. That script is also absent; the current nonempty stdio assertion is not equivalent.
 

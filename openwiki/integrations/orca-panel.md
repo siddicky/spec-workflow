@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Panel
+title: Orca Panel Integration
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -37,10 +37,12 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+  - id: openwiki-source-e45e98009bb12669bb16aece
+    resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
-# Orca Panel
+# Orca Panel Integration
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and Claude Code applies the workflow’s human or automatic checkpoint rules. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
@@ -126,7 +128,7 @@ Before the first checkpoint brief, `spec-flow` asks about optional flags and fea
 
 The panel does not send an auto flag or expose an auto control. `spec-flow` resolves auto mode once from invocation flags or saved settings (default off), so a panel handoff can inherit saved auto mode. The skill forwards the resolved `--auto` or `--no-auto` to planning, environment setup (including verification-map follow-ups), and build invocations, including resumes. This keeps an explicit `--no-auto` from being overridden by a saved auto setting in a child skill. After spec approval, auto mode still prints the brief but can select **Go** for unblocked planning or building; it cannot auto-Go past held-gate residue that triggers **Patch plan first**. It also does not supply operator-only decisions such as reasons a claim cannot be proven locally, verification preflight bypass reasons, or approval of a held contract change. Deep dive, interview, and optional Guard remain interactive. The panel also sends no `--unattended` flag. For a new build, the manual stage-3 checkpoint asks about unattended execution alongside Go, with **No** recommended. Auto mode defaults that choice to **No** unless `--unattended` was explicitly passed to the skill. A resumed build uses its saved setting unless the operator requests a change.
 
-For planning and building, including light runs, the [`spec-flow` checkpoint](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#3-checkpoint) checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.52.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger`, and `ship_decision`. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
+For planning and building, including light runs, the [`spec-flow` checkpoint](../../plugins/spec-workflow/skills/spec-flow/SKILL.md#3-checkpoint) checks `list_runs` before the brief. The running tracker must report `server_version` of at least `1.53.0` and advertise `effort_only_routing`, `visual_verification_routing`, `auto_mode_audit`, `acceptance_contracts`, `evidence_ledger`, `ship_decision`, and `effect_surface`. The `effect_surface` check prevents a stale tracker from treating a plan step’s `Effects:` line as plain text; it does not add an Orca indicator. A missing or older version or any missing required capability blocks both manual and automatic stage Go, even if Orca offered the handoff. If the operator picked `--mutation off` for the build, the tracker must also advertise `mutation`. See [Recovery](../operations/recovery.md).
 
 On build resume, a `resumed: true` response from `create_impl_run` means the run keeps its creation-time gate rules. `spec-ralph` reconstructs progress from `impl_status` and leaves the run alone if a dispatcher is already driving it. The panel’s **Build in progress** preview does not make that determination.
 

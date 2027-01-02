@@ -5,7 +5,7 @@ description: Turn approved plan claims into automatic checks, manual receipts, o
 tags: [verification, deployments, evidence, credit, preflight]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -51,7 +51,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
 An [approved environment](../architecture/approved-environments.md) defines what to start. A verification map defines how to exercise a user-facing feature and what would prove it worked. Approving a recipe does not credit a feature, and editing a map does not revoke recipe approval.
@@ -187,7 +187,9 @@ The spec’s `## Environment` records variables by environment, grants, secrets 
 
 ### Declare how each claim will be proved
 
-Provide coverage for every acceptance criterion, pin, approved `## Verification` command, and plan step without its own check. A criterion shared by several steps runs at merge once all delivering tasks have landed; it does not replace the unchecked step's own proof. Use the task ID (`T-n`) for that claim. See the [AC trace table](../../docs/plan-format.md#ac-trace-table) and [tracker coverage validation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5770-L5822).
+Enter the build stage with a plan marked `APPROVED by user` and a clean tracked checkout in every affected repo. Before creating the build, check that the tracker reports `server_version` at least `1.53.0` and meets the [build-stage capability requirements](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#1-start-or-resume). Pass `min_server_version: "1.53.0"` for new builds, including light builds.
+
+At creation, provide proof coverage for every acceptance criterion (AC), pin, approved `## Verification` command, and open plan step with no local check, including steps with no AC or only ACs shared by several delivering steps. Use the task ID (`T-n`) for the step's own proof. A shared criterion runs at merge once all delivering tasks have landed; it does not replace that task-level proof. See the [AC trace table](../../docs/plan-format.md#ac-trace-table).
 
 | Proof path | What to supply |
 |---|---|
@@ -257,7 +259,7 @@ The tracker runs applicable automatic checks on lane and merged deployments. For
 
 If merge recording returns `pending: true`, the runtime proof job is still running; this is not a recorded merge or an evidence verdict. Set `async: true` to return without waiting, or use `wait_sec` to bound the wait (900 seconds by default). Poll `record_wave_merge` again with the same run ID; the tracker uses the existing job for that merge attempt rather than starting another deployment for each poll.
 
-To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest qualifying receipt for a claim must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. An evidence classification describes the execution, not the build's proof status. The report lists `unprovable` claims as “not shown locally” with their reasons, not as verified. Map QA can show that a user flow still works, but cannot substitute for any of these gates. See [Build Evidence](build-evidence.md).
+To complete, the tracker checks the merged proof, including claims recorded in the latest wave's merge evidence. The latest qualifying receipt for a claim must be verified: a later failed receipt supersedes an older verified one, and receipts from another revision or environment cannot carry the claim. An evidence classification describes the execution, not the build's proof status. The report lists `unprovable` claims as “not shown locally” with their reasons, not as verified. Map QA can show that a user flow still works, but cannot substitute for any of these gates. See [Build Evidence](build-evidence.md#close-the-build-and-interpret-the-report) for how closure validates the latest receipts.
 
 See the [preflight runner](../../plugins/spec-workflow/review-tracker/server/env-preflight.mjs#L108-L204) for disposition and prerequisite rules. The [receipt and baseline reference](../../plugins/spec-workflow/review-tracker/README.md#verification-receipts-and-baselines) explains the additional fields used for build Verification; mapped checks do not opt into that receipt lifecycle.
 

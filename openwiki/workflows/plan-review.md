@@ -1,6 +1,6 @@
 ---
 type: workflow
-title: Plan authoring and review gates
+title: Plan Contracts and Review
 description: How an approved specification becomes a build plan with explicit design, dependencies, pins, and checks, and how the tracker reviews and hands off that plan.
 tags: [planning, review-gates, acceptance-criteria, build-proof]
 sources:
@@ -18,6 +18,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/study-packet.mjs
   - id: openwiki-source-2791c59fa0612df59020bfee
     resource: repo://plugins/spec-workflow/review-tracker/server/defect-files.mjs
+  - id: openwiki-source-2d533c6d37d0aa50a1bd4f34
+    resource: repo://plugins/spec-workflow/review-tracker/server/effect-surface.mjs
   - id: openwiki-source-efd2e911ae2341b142b78273
     resource: repo://plugins/spec-workflow/review-tracker/server/failure-tables.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
@@ -34,6 +36,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-87c45e0d18792bb4bb407bc3
     resource: repo://plugins/spec-workflow/review-tracker/test/build-creation.test.mjs
+  - id: openwiki-source-b6312d8ab1ca7c6e1fa2d4ac
+    resource: repo://plugins/spec-workflow/review-tracker/test/f031-effects-prose.test.mjs
   - id: openwiki-source-9d9e79fb5f8c7b725c6e1ab2
     resource: repo://plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs
   - id: openwiki-source-4ad086c3b185343e1a430cb0
@@ -48,13 +52,13 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 ---
 
-# Plan authoring and review gates
+# Plan Contracts and Review
 
 The approved spec says **what must be true**. The plan says **which steps deliver it and how to tell**. The review gate decides whether the plan still has unresolved defects; the operator decides whether to approve it. Neither a gate result nor approval proves that the implementation works. The build checks the approved plan again and collects evidence on the revisions it actually builds.
 
@@ -69,8 +73,11 @@ Number the top-level steps under `## Steps` (the parser also accepts `### Step n
 | Author in every step | How the tracker uses it |
 |---|---|
 | `Depends on: step 2, step 4` or `Depends on: none` | `route_wave` waits for dependencies to land (or be skipped). Ranges such as `steps 3-5` parse; unknown step numbers and cycles block creation. A plan with no dependency lines at all warns and routes by plan order and file overlap rather than inferred dependencies. |
+| `Effects: none` or `Effects: fs, clock` (optional) | Declare what the step’s production code may newly reach. The names are `fs`, `net`, `clock`, `env`, `process`, `db`, and `deps`; every lockfile edit counts as `deps`, including a version bump. `none` stands alone. Omitting the line leaves effects undeclared. |
 | `Files:` with backticked repo-relative paths to create or edit | Use this explicit write declaration, including continuation bullets if useful. `route_wave` keeps two tasks with overlapping stored paths in the same repo out of one wave, subject also to `max_lanes`. A step with no recognized path warns: routing cannot infer its overlap. |
 | `Builds on:` with backticked repo-relative paths, or `Builds on: nothing (new)` | Cite what the step relies on, not what it writes. Put line ranges or symbol notes **outside** the path's backticks. Each citation must be in the step repo's base commit tree or on the `Files:` line of a direct or transitive dependency in that repo. Untracked or checkout-only files, another repo's tree, and unrelated steps' declarations do not count. Matching is literal: a directory can match an exact tree entry, but a citation is not a glob or a path prefix. The parser strips surrounding plain spaces and one leading `./`; it rejects absolute paths, trailing slashes, control characters, and empty, `.` or `..` segments rather than cleaning them up. |
+
+**How `Effects:` is parsed.** The preview reports `declared_effects` per task: `null` means undeclared, `[]` means `none`, and an array of names records declared effects. A value is treated as a declaration if its first parsed word is a known effect or `none`, or if every comma-separated item is a single word containing a letter. An unknown name in a declaration, such as `disk`, or a mixed declaration such as `none, fs`, is a plan problem. Values like `—`, `…`, or `pending,, review` instead remain step prose and produce a warning, not a problem. To declare purity, write `Effects: none` rather than a placeholder. See the [prose regression test](../../plugins/spec-workflow/review-tracker/test/f031-effects-prose.test.mjs#L5-L29).
 
 **Make design choices explicit.** In each step, name the functions, mechanisms, and files the implementation should use. In each pin, state the expected observable values rather than asking the executor to infer them from its own code. The [build's plan-adherence attestation](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md#plan-holds) compares the diff against both. `PLAN: DEVIATES`, or a second missing `PLAN` line after re-attestation, holds the lane even if the verdict says `FIXED`. This is a build-time decision, not a reopening of the plan review. By default the operator chooses whether to send it back to the plan, accept the deviation, or return it to routing. An operator-selected `hold_policy` can instead time out to back-to-plan or resolve the hold automatically; `--auto` alone does not authorize an answer.
 
@@ -130,7 +137,7 @@ Write one bullet per oracle, starting with a plain `AC-n:` after `-`, `*`, or `+
 
 ### Legacy model-checker pins are not accepted in new builds
 
-For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5503-L5551) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
+For new builds (`rules: 2`, introduced in 1.26.0), [`propertyPlanProblems`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L5601-L5653) refuses a `[property: ...]` marker immediately after a pin ID, a `## Property files` section, or a check that names `tlc-check.sh` in the command text it scans. The scan covers selected AC commands, the parser's **active** Verification commands (not deferred or blocked obligation text), and `runtime.checks` argv. It ignores ordinary pin descriptions, criterion prose, manual bullets, and top-level shell comments; it does not inspect the bodies of indirectly invoked scripts. The refusal points to `spec-guard`. This is a new-build admission check, not a migration of saved runs.
 
 Use [`/spec-guard`](../../plugins/spec-workflow/skills/spec-guard/SKILL.md) after a build closes `complete`: the operator picks known issues, then the guard checks bounded rules and records results (including counterexamples) in `<slug>.guards.md` and the known-issue status. This never gates the build or edits implementation code. [Saved legacy builds](../../docs/plan-format.md#property-pins-in-runs-created-before-1260) resume under their original rules: a property pin's static-assertion runner needs the `P-n.n: holds` output, and missing, altered, or symlinked bound property files can invalidate evidence and pause the run. Legacy parsing is not permission to put property checks in a new plan. See [property guards](property-guards.md) for the separate post-build workflow.
 
@@ -140,7 +147,7 @@ Use the preview's `planning_profile` to scope the review. Cross-repo work, prote
 
 [`/spec-ralplan` run setup](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#2-run-setup) confirms the paid review configuration with the operator before `create_run`. In default `adversary` mode the verify lane sees the ledger and checks the AC trace, check strength, and past fixes; the discover lane is blind to earlier findings. `combo` adds attack coverage. Both normally use diff-scoped confirmation and a cap of three cycles; cycle one reviews the full plan unless verified continuation supplies a prior target. `advisory` stays full-scope, defaults to two cycles and is attack-only with no merits gate, though missing reconciliation or runtime evidence can still produce `HELD`. `--cycles` sets the cap for normal runs; operator-selected `light` uses one verifier, one full-scope cycle, and no blind confirmation. See [model lanes](../integrations/model-lanes.md) for dispatch and failover.
 
-New plan reviews, including light reviews, [require tracker 1.52.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, check `list_runs` and pass `min_server_version: "1.52.0"` as a second guard. `list_runs` must also report `effort_only_routing` and `auto_mode_audit`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
+New plan reviews, including light reviews, [require tracker 1.53.0 or later and request runtime evidence](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md#local-deployment-evidence). Before creation, check `list_runs` and pass `min_server_version: "1.53.0"` as a second guard. `list_runs` must also report `effort_only_routing`, `auto_mode_audit`, and `effect_surface`; a version check alone is not enough. If `auto` is passed, a fresh run must echo that boolean before any lane is dispatched. Review deployments use the approved `.spec-ralph/environment.json` when available and refuse inline `recipe` or `compose_file` overrides. If no target repo has an approved recipe, review can discover Compose or use a disposable recipe for test-only evidence. A workspace with some approvals but no usable combined recipe fails rather than falling back. This review fallback is not available to new builds.
 
 ### Choose the evidence path
 
@@ -184,7 +191,9 @@ flowchart TD
     Receipts --> Gate
     Gate -->|Unresolved evidence or fix| Decision
     Gate -->|Confirmation needed under cap| Review
-    Gate -->|Open or capped with residue| Contracts{"Contract check passes on current files"}
+    Gate -->|Open| Contracts{"Contract check passes on current files"}
+    Gate -->|Capped with unresolved findings| Residue["Disclose unresolved findings and require explicit override"]
+    Residue --> Contracts
     Contracts -->|No| Blocked["Do not offer approval"]
     Contracts -->|Yes| OwnerIssues{"Operator accepts owner-marked known issues"}
     OwnerIssues -->|No| Draft

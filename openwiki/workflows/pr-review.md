@@ -1,14 +1,16 @@
 ---
 type: workflow
-title: Pull request review and fix rounds
+title: Pull Request Review
 description: Review another author's PR at a pinned head and hand off a draft, or route findings on your own PR into a spec with a pinned branch, base commit, and failing tests.
 tags: [pull request review, fix rounds, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-861d0e9a3bfeba063d9c5641
     resource: repo://plugins/spec-workflow/references/codex-runtime.md
+  - id: openwiki-source-15b30ec78bb1ff741042d2bb
+    resource: repo://plugins/spec-workflow/review-tracker/bin/effect-surface.mjs
   - id: openwiki-source-2aa3f04b18c443c70a627a36
     resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
@@ -21,16 +23,18 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-18c3333f3780edce71e433fb
+    resource: repo://plugins/spec-workflow/review-tracker/test/build-effect-surface.test.mjs
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
 ## Choose the workflow
 
-`/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's Go on the PR brief. For a review of your own PR, `/spec-pr-review` redirects you to `/code-review`. If you bring findings on your own PR to `spec-flow`, it opens a **fix round** instead. A request to change a PR, rather than review it, belongs in the [spec lifecycle](spec-lifecycle.md).
+`/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's Go on the PR brief. For a review of your own PR, `/spec-pr-review` redirects you to `/code-review`. If you bring findings on your own PR to `spec-flow`, it opens a **fix round** instead. In `spec-flow`, an operator-authored PR without review findings, or a request to change a PR rather than review it, goes to the [spec lifecycle](spec-lifecycle.md).
 
 ```mermaid
 flowchart TD
@@ -70,7 +74,7 @@ sequenceDiagram
     participant D as OrbStack Compose
     participant Q as Draft queue
     S->>G: Read PR metadata and optional ticket
-    S->>S: Prepare brief and detached head worktree
+    S->>S: Pin detached head and measure PR effect surface for the brief
     S->>S: Check what the proposed deployment exposes to PR code
     S->>O: Show lanes, cost, deployment, checks and delivery
     O-->>S: Go for this brief
@@ -129,7 +133,7 @@ sequenceDiagram
         S->>S: Return to spec-flow for spec-interview
     end
 ```
-*PR review from target resolution through cleanup. Go authorizes the review described in the brief, not publication of the head-bound draft.*
+*PR review from measuring the pinned head through draft handoff and cleanup. Go covers the review in the brief, not publication or follow-up fixes.*
 
 ## Resolve the target and get Go
 
@@ -144,6 +148,14 @@ The operator sees the author and revision, scope and stakes, models and lenses, 
 ## Pin the head and run the review lanes
 
 Find the checkout via the project workspace or current repo; ask for the path if it is missing. The durable `base_dir` is `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`, not a session scratchpad. Fetch `headRefName` from `origin` to obtain the objects, then create `<base_dir>/head` as a detached worktree at the recorded `headRefOid`, not at the possibly moving branch tip. Write `pr-brief.md` beside it and review `git -C <base_dir>/head diff <baseRefOid>...<headRefOid>`.
+
+Before asking for Go, measure the PR’s **effect surface** from the commits with the [effect-surface CLI](../../plugins/spec-workflow/review-tracker/bin/effect-surface.mjs):
+
+```sh
+node "${CLAUDE_SKILL_DIR}/../../review-tracker/bin/effect-surface.mjs" --repo <base_dir>/head --base <baseRefOid> --head <headRefOid> --merge-base
+```
+
+`--merge-base` matches the three-dot diff: it excludes changes that landed only on base after the branches diverged. Put the output under `## Effect surface (measured)` in `pr-brief.md`. It lists detected effects in changed production code (such as filesystem, network, clock, environment, process and database access), dependency changes, and files the scanner cannot read. It is not a runtime check or a finding, and no detected effects does not rule out effects in unscanned files. On exit 1, report the measurement error and continue. The [diverged-base regression](../../plugins/spec-workflow/review-tracker/test/build-effect-surface.test.mjs#L667-L692) checks that the documented command reports the PR’s changes, not base-only changes.
 
 The skill calls `create_run` with `name: "pr-<repo>-<N>"`, the absolute `base_dir`, the approved lanes, and the full `headRefOid` as `snapshot`. Set `skeleton_stage: "pr"`, `require_skeleton: true`, `gate_rule: "consensus"`, `cycle_cap: 1`, `confirmation_scope: "full"`, and `convergence_check: false`. Use `mode: "adversary"`, or `"combo"` with an approved attack lane. Unlike [plan review](plan-review.md), there is no `artifact_path` or plan acceptance-criteria input.
 
@@ -217,7 +229,7 @@ Stop at adjudication. The shared tracker's `next_action` can suggest editing, pr
 
 ## Hand off the draft and close
 
-Write `<base_dir>/evidence.md` first: per finding, record the receipt ID, level and exact assertion, the source line read, and what is inferred. Claims about scale need their own check. Then write `<base_dir>/review.md` with the head, checks and modes actually run, findings in the operator's scope, and limitations. Trace each sentence to a receipt-backed finding, a confirmed and labelled code read, or another labelled read. Validate inline anchors against GitHub's patch hunks using `gh api repos/<repo>/pulls/<N>/files --paginate`; move anything outside the diff into the body, since a bad anchor can reject the entire review. Before handoff, a final read-only Codex call compares every sentence to the evidence; narrow or cut overclaims and include the check result in the draft's `why`.
+Write `<base_dir>/evidence.md` first: per finding, record the receipt ID, level and exact assertion, the source line read, and what is inferred. Claims about scale need their own check. Then write `<base_dir>/review.md` with the head, checks and modes actually run, findings in the operator's scope, and limitations. After the findings, summarize the measured effect surface from `pr-brief.md`: list detected effects with their files and dependency changes with versions, or say none were detected. If measurement failed, say it was unavailable rather than reporting none. For a different head, rerun the scan with `--merge-base`; do not reuse the previous head’s summary. Treat the scan as context, not proof of a defect. Trace each sentence to a receipt-backed finding, a confirmed and labelled code read, or another labelled read. Validate inline anchors against GitHub's patch hunks using `gh api repos/<repo>/pulls/<N>/files --paginate`; move anything outside the diff into the body, since a bad anchor can reject the entire review. Before handoff, a final read-only Codex call compares every sentence to the evidence; narrow or cut overclaims and include the check result in the draft's `why`.
 
 When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; use `request-changes` only when selected, and `approve` only with explicit operator direction (`--event approve` or an explicit answer). Neither the brief's Go nor the tracker's gate result selects or sends the GitHub event. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, keep `review.md` and `evidence.md` in the run directory, tell the operator where to find the draft, and record delivery as local draft only when closing. The same cleanup applies, and posting stays with the operator. In Codex, follow the [Codex runtime conventions](../../plugins/spec-workflow/references/codex-runtime.md).
 

@@ -1,11 +1,11 @@
 ---
 type: workflow concept
-title: Build evidence and ship records
-description: How contracts and checks become revision-bound evidence in the build report, and how the tracker records a separate operator decision about opening a pull request.
+title: Build Evidence and Proof
+description: How lane checks, reproductions, effect observations, and gate receipts feed separate build records, and how the final Proof table selects saved evidence.
 tags: [spec-workflow, acceptance-contracts, build-evidence, reference-oracles, runtime-receipts]
 verified:
   - by: openwiki/0.11.0
-    at: 2027-01-01T08:12:21.803Z
+    at: 2027-01-02T08:11:11.057Z
 sources:
   - id: openwiki-source-db1a3dcf4a011d7372a37d95
     resource: repo://docs/plan-format.md
@@ -13,6 +13,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
   - id: openwiki-source-5d92cc3f94124a65f41cba13
     resource: repo://plugins/spec-workflow/review-tracker/bin/contract-check.mjs
+  - id: openwiki-source-42f793cd665ef55d39602bce
+    resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
   - id: openwiki-source-75a3a5540287f9fe2a48f0fc
     resource: repo://plugins/spec-workflow/review-tracker/bin/mutation-run.mjs
   - id: openwiki-source-b24c53ae7c5813203df7124f
@@ -27,6 +29,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/check-identity.mjs
   - id: openwiki-source-19a29c2a8a8a2a89bda81b2b
     resource: repo://plugins/spec-workflow/review-tracker/server/contract.mjs
+  - id: openwiki-source-2d533c6d37d0aa50a1bd4f34
+    resource: repo://plugins/spec-workflow/review-tracker/server/effect-surface.mjs
   - id: openwiki-source-eb9640afef6c6f7b340210e5
     resource: repo://plugins/spec-workflow/review-tracker/server/evidence-report.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -67,10 +71,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/structured-receipt-credit.test.mjs
   - id: openwiki-source-6d689d0d727aaf0397237328
     resource: repo://plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs
-generated: { by: "openwiki/0.11.0", at: "2027-01-01T08:12:21.803Z" }
+generated: { by: "openwiki/0.11.0", at: "2027-01-02T08:11:11.057Z" }
 ---
 
-# Build evidence and ship records
+# Build Evidence and Proof
 
 A receipt records a check on a particular source. Whether it counts depends on what you want to establish: acceptance requires a matching check at the current integration head, a wave-gate finding requires a receipt recorded for that finding, and the report’s Proof table displays saved receipt IDs rather than searching for new evidence. Use `impl_status.contract_obligations` for clause status and `verification_obligations` for the separate dispositions of verification commands. See [Tracker Runtime](../architecture/tracker-runtime.md) for how runtime receipts are produced.
 
@@ -86,6 +90,11 @@ The [contract checker](../../plugins/spec-workflow/review-tracker/bin/contract-c
 flowchart TD
     AC[Contract clauses] --> Pins[Retained pins for plan coverage]
     AC --> Machine[Tracker checks and receipts]
+    Repro[Strict reproduction rows] --> Iteration[Iteration verdict]
+    Diff[Measured lane diff] --> Iteration
+    Diff --> EffectFlags[Effect review flags]
+    EffectFlags --> Review
+    EffectFlags --> EffectReport[Effect surface report]
     AC --> Review[Aggregate review task standings]
     Freeze[Frozen reference and harness] --> Machine
     Review --> Landing[Landing revisions and operator rulings]
@@ -110,9 +119,7 @@ flowchart TD
     Executions[Recorded check executions] --> Timing[Tests and check time]
     Runtime -->|Container execution records| Timing
 ```
-The ledger, wave gate, Proof table, and timing report use different records, even when those records come from the same check.
-
-The ledger, finding gate, and criterion Proof table use different rules: a receipt that exists is not automatically credited by any of them.
+The ledger, wave gate, Proof table, effect report, and timing report use separate records; a receipt’s existence does not automatically give it credit.
 
 ### Passing checks do not settle test integrity
 
@@ -132,11 +139,13 @@ For reproduction credit, a test summary is not enough to attribute a failure to 
 
 A check row passes only if it ran, its acceptance is valid, any attached oracle passed, and it either exited zero or earned delta credit against the baseline. Delta credit cannot rescue a failed oracle. See [check verdicts](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1963-L1966).
 
-Test integrity is a separate review of the lane’s test edits. The attester answers each flagged edit with `FLAG J-n: OK|PROBLEM`. The first missing answer triggers re-attestation without recording the verdict. A `PROBLEM` downgrades `FIXED` to `PARTIAL`; a flag still unanswered on the second attestation of the same head also downgrades `FIXED` when the task has an agreed review rule or the run uses `monotonic_gate`. Passing execution does not override those review decisions. See [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9546-L9695).
+Test integrity is a separate review of the lane’s test edits. The attester answers each flagged edit with `FLAG J-n: OK|PROBLEM`. The first missing answer triggers re-attestation without recording the verdict. A `PROBLEM` downgrades `FIXED` to `PARTIAL`; a flag still unanswered on the second attestation of the same head also downgrades `FIXED` when the task has an agreed review rule or the run uses `monotonic_gate`. Passing execution does not override those review decisions. See [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9937-L10017).
 
 An open flag from an earlier wave can also block linked clauses. A later attester reviewing changes to the flagged file is asked about the original edit under its full flag name, not just `J-n`. An `EARLIER` answer of `OK` for that exact flag clears it only when the reviewed repair is the lane’s final work and lands. Write `EARLIER <task>/<lane>/<flag>: OK — <why>` as a standalone line before the deciding `ATTEST` line. An OK quoted in code, an image description, link text, or a title is not an answer. The later task can still be `FIXED` while the original clause remains blocked and prevents complete close. See the [quoted-answer regression tests](../../plugins/spec-workflow/review-tracker/test/quoted-earlier-ok.test.mjs#L189-L214). An `OK` for the later lane’s own flag or a repair dropped in a merge conflict does not clear the earlier flag. See the [earlier flag tests](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L332-L360) and [merge and answer cases](../../plugins/spec-workflow/review-tracker/test/earlier-test-flags.test.mjs#L515-L590).
 
 ### Replay a stored reproduction
+
+The tracker marks merge reproduction rows as behavioral tests with `require_ran: true`. A zero exit does not establish a pass: the row needs a recognized positive executed-test count, and a reported failure behind a zero exit invalidates acceptance. Cached Go results and Node file-only entries do not count as executed tests on these strict rows. A recognized Node report with zero executed tests is rejected even on a row tagged as non-behavioral. See [merge reproduction rows](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L8185-L8195) and [check classification](../../plugins/spec-workflow/review-tracker/bin/check-delta.mjs#L1626-L1719).
 
 Use [`temporary-run.mjs`](../../plugins/spec-workflow/review-tracker/bin/temporary-run.mjs#L1-L8) with `<tracker.json> <task>/<id> --commit <sha>` to rerun a stored reviewer test in a throwaway worktree after setup, or use `--here` to insert and remove the test in the current worktree. The JSON result identifies the test, commit, stored content hash, command, exit, and pass verdict; command output goes to stderr. With `--here`, the commit field identifies HEAD, not a snapshot of local edits. This replay is a diagnostic result, not a runtime claim receipt or an entry in the build report’s Proof table.
 
@@ -144,7 +153,7 @@ With `test_lifecycle` enabled, a later pass must show that every case that faile
 
 ### Check that the test can detect a wrong answer
 
-A must-fail twin applies one pin’s planned wrong answer in a throwaway worktree at the lane’s committed head, leaving the lane untouched. The [twin runner](../../plugins/spec-workflow/review-tracker/bin/twin-run.mjs#L450-L494) compares a passing unedited control, the patched run, and a fresh unedited confirmation. At least one named test must pass in both unedited runs and fail by assertion in the patched run; a crash or syntax error does not count. An owed twin that is not rejected fails the iteration. Attesters answer `TWIN <pin>: OK|WRONG`; an unconfirmed twin can turn `FIXED` into `PARTIAL`. See the [plan format](../../docs/plan-format.md#L299-L324), [twin verdicts](../../plugins/spec-workflow/review-tracker/server/twins.mjs#L75-L89), and [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9546-L9695).
+A must-fail twin applies one pin’s planned wrong answer in a throwaway worktree at the lane’s committed head, leaving the lane untouched. The [twin runner](../../plugins/spec-workflow/review-tracker/bin/twin-run.mjs#L450-L494) compares a passing unedited control, the patched run, and a fresh unedited confirmation. At least one named test must pass in both unedited runs and fail by assertion in the patched run; a crash or syntax error does not count. An owed twin that is not rejected fails the iteration. Attesters answer `TWIN <pin>: OK|WRONG`; an unconfirmed twin can turn `FIXED` into `PARTIAL`. See the [plan format](../../docs/plan-format.md#L299-L324), [twin verdicts](../../plugins/spec-workflow/review-tracker/server/twins.mjs#L75-L89), and [attestation handling](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9937-L10017).
 
 Twin and mutation verdicts rely on reports that identify individual tests. The [runner adapter](../../plugins/spec-workflow/review-tracker/server/test-reports.mjs#L81-L93) requests JUnit for recognized Vitest, Encore, pytest, and PHPUnit-family calls, or [uses the harness’s Node report](../../plugins/spec-workflow/review-tracker/server/test-reports.mjs#L136-L151) for supported Node commands. A wrapper that prevents the tracker from attaching its reporter can leave a check unjudgeable. A nonzero exit is not enough: the [patched-run judge](../../plugins/spec-workflow/review-tracker/bin/twin-run.mjs#L334-L364) distinguishes a newly failing assertion from an already failing test, an ambiguous identity, or a load error.
 
@@ -168,9 +177,15 @@ The plan's `## Reference oracles` section uses one declaration bullet per AC, na
 
 The plan parser rejects multiple level-two headings starting with `Reference oracles`. Preview surfaces unread declarations as plan problems, and `create_impl_run` refuses such plans without creating a run. A declaration wholly inside a comment or fenced example, or in a table row, is intentionally excluded; a trailing comment on a valid bullet is fine. Ordinary mentions elsewhere do not count as declarations. See [heading validation](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L1537-L1539) and [parser regression tests](../../plugins/spec-workflow/review-tracker/test/oracle-unread-lines.test.mjs#L397-L474).
 
-The [landing merge](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9460-L9479) freezes the files at the merged head, not at attestation time. Naming a frozen path in a step does not authorize editing it: `approve_protected_edit` is specific to the task, path, and integration base. Approval at an older base does not carry forward; the merge landing an approved edit refreezes the reference. The corpus is append-only and replayed by the harness. See the [tracker reference](../../plugins/spec-workflow/review-tracker/README.md#L82).
+The [landing merge](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L10519-L10544) freezes the files at the merged head, not at attestation time. Naming a frozen path in a step does not authorize editing it: the iteration fails with `frozen-reference` unless the edit is approved. `approve_protected_edit` is specific to the task, path, and integration base. Approval at an older base does not carry forward; the merge landing an approved edit refreezes the reference. The corpus is append-only and replayed by the harness. See the [tracker reference](../../plugins/spec-workflow/review-tracker/README.md#L82).
 
 A zero exit alone does not earn oracle credit. The [row judge](../../plugins/spec-workflow/review-tracker/server/reference-oracle.mjs#L411-L433) rejects counterexamples and reference files that change during the check or differ from the freeze outside approved paths. It requires the `holds` line, a seed, at least the minimum number of cases, and a replay count equal to the tracked corpus size. An oracle-backed machine obligation is pending before the freeze and needs a qualifying tracker-run result at the current head and frozen digest to earn property-tested credit.
+
+## Read the measured effect surface
+
+An optional step `Effects:` line declares `none` or a list drawn from `fs`, `net`, `clock`, `env`, `process`, `db`, and `deps`. `none` declares an empty boundary; omitting the line makes the scan observe-only. The [lane runner](../../plugins/spec-workflow/review-tracker/bin/lane-iter.mjs#L909-L945) can include a diagnostic `effect_surface` in `result.json`; the tracker recomputes the measurement instead of trusting that field. For a declared boundary, an unmeasurable diff fails the iteration; dependency or lockfile changes fail when `deps` is undeclared unless the operator approved that file for the task at the wave base. See [iteration recording](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9227-L9245) and the [effect regression tests](../../plugins/spec-workflow/review-tracker/test/build-effect-surface.test.mjs).
+
+Other undeclared effects go to the attester as `E-n` flags. Write `FLAG E-n: OK|PROBLEM — reason` as a visible standalone answer before `ATTEST`. The first missing answer requests re-attestation; on the same head a second missing effect answer, or a `PROBLEM`, downgrades `FIXED` to `PARTIAL` even without `monotonic_gate`. The report’s separate **Effect surface** section scans the run-base-to-final-head diff per repository and includes recorded flag verdicts, including earlier snapshots. The scan reports capabilities it recognizes on changed production lines, dependency changes, and files it did not scan. “Pure” means no capability was detected by that scan, not that the code was proved free of side effects. See [attestation recording](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L9860-L9863) and [effect reporting](../../plugins/spec-workflow/review-tracker/server/effect-surface.mjs#L870-L918).
 
 ## Distinguish dispositions from receipts
 
@@ -196,7 +211,7 @@ A `no test` entry is an outside-scope classification in [Evidence by class](../.
 
 A hold or a violated linked assumption blocks an obligation even when evidence is present. For `close_impl_run` with `outcome: complete`, the [contract gate](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L3758-L3764) treats only `satisfied` and `operator_accepted` as settled. The latest merge must also pass its checks. Verification dispositions other than `verified` and `waived` are separate blockers. On runtime builds, close also rechecks required claims on the current merged target, including claims recorded in the latest merge's runtime evidence. An operator-supplied `unprovable` reason explains why evidence is not shown locally; it is not evidence. See the [completion checks](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L6330-L6408) and [plan format](../../docs/plan-format.md#L267-L281).
 
-- **Proof** is the criterion-level view in a rules-2 report. [`proofSection`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13653-L13678) lists claims not shown locally and their reasons, then renders one row per AC in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. Criterion rows do not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (repository aliases and heads in a workspace); without a reason or receipt, the row says `no proof recorded`. If any verification disposition is waived, Proof also includes a **Verified obligations** list from the computed dispositions, with receipt IDs where present.
+- **Proof** is the criterion-level view in a rules-2 report. Legacy reports omit this section. [`proofSection`](../../plugins/spec-workflow/review-tracker/server/impl.mjs#L13860-L13880) lists claims not shown locally and their reasons, then renders one row per AC in plan order. An explicit reason produces `not shown locally: <reason>`; otherwise the row uses the receipt recorded on the last merge, with saved final manual receipts taking precedence. Criterion rows do not look up live receipts or fall back to earlier merges. Receipt rows show the merged revision (repository aliases and heads in a workspace); without a reason or receipt, the row says `no proof recorded`. If any verification disposition is waived, Proof also includes a **Verified obligations** list from the computed dispositions, with receipt IDs where present.
 - **Evidence by class** is the [clause-level view](../../plugins/spec-workflow/review-tracker/server/evidence-report.mjs#L1-L119). The headings retain their labels even when empty: tracker-run checks are **Tested**; reviewer judgment, operator acceptance, and unverified environmental assumptions are **Trusted**; bounded models are **Checked within bounds**; outside scope is **Not applicable**; and unsettled obligations are **Not established**. These labels do not say **Proven** ([report regression tests](../../plugins/spec-workflow/review-tracker/test/evidence-labels.test.mjs#L9-L57)). It separates satisfied machine checks, satisfied reviewer judgments, and **Accepted by the operator**. An operator-accepted clause appears once, with its revision and ruling reason, not as reviewer proof or under **Not established**. Unsettled clauses show their status and reason. Unverified environmental assumptions are listed separately; waived checks, attest-only tasks, no-test criteria, and undefined assumptions are outside verification scope. Property-tested entries show case count, seed, and a reference digest prefix: evidence from a finite run, not a general proof.
 
 Read both views together. A Proof receipt does not establish every clause, and an obligation can remain satisfied through carried evidence without a new Proof receipt. At build close, **Checked within bounded models** says `none recorded`. After close, `/spec-guard` can update that section with checked and not-checked entries; it does not turn bounded results into tracker-run checks or change the build verdict. See the [guard report writer](../../plugins/spec-workflow/skills/spec-guard/scripts/guard-report.mjs#L290-L344) and [Property Guards](property-guards.md).
