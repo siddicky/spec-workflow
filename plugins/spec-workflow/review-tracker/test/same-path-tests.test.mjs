@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { commandClaim } from "../server/orbstack.mjs";
 import { setupTestEnv } from "./helpers/env.mjs";
-import { checkFor, claimsOf, createNewRulesBuild, drivers, execRules, installFakeDocker, makeWorkspace, read, refused, runtimeFor, write } from "./helpers/realign.mjs";
+import { checkFor, claimsOf, createNewRulesBuild, drivers, execRules, git, installFakeDocker, makeWorkspace, read, refused, runtimeFor, write } from "./helpers/realign.mjs";
 
 const T = setupTestEnv("rt-same-path-tests-");
 const testPath = process.env.PATH;
@@ -111,11 +110,12 @@ async function proveInContainer(run, task, lane_id) {
 /**
  * A try of each named task. `work`: the files that its executor leaves. `status`: how the tracker records it.
  * First tries run one after another, because parallel `git worktree add` calls in one repository can fail; later ones run side by side.
+ * `then`: what the executor of a task does after leaving its files.
  */
-async function tryAll(run, work, status) {
+async function tryAll(run, work, status, then = () => "") {
   const lanes = {};
   for (const task of Object.keys(work)) lanes[task] = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
-  const start = (task) => D.runShellAsync(lanes[task].command, { SPEC_RALPH_EXECUTOR_CMD: workOn(task, work[task]) });
+  const start = (task) => D.runShellAsync(lanes[task].command, { SPEC_RALPH_EXECUTOR_CMD: workOn(task, work[task]) + then(task) });
   const firstTries = Object.keys(lanes).filter((task) => !fs.existsSync(lanes[task].worktree));
   for (const task of firstTries) await start(task);
   await Promise.all(Object.keys(lanes).filter((task) => !firstTries.includes(task)).map(start));
@@ -130,17 +130,19 @@ async function tryAll(run, work, status) {
   return tried;
 }
 
-/** A try whose executor commits its files and is stopped: the lane keeps them, and no try recorded them. Returns the lane's worktree. */
-async function interruptedTry(run, task, files) {
-  const { command } = await D.call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
-  const started = path.join(T.root, `started-${task}`);
-  const ended = D.runShellAsync(command, { SPEC_RALPH_EXECUTOR_CMD: `${workOn(task, files)} && git add -A && git commit -qm wip && touch ${started} && exec sleep 60` }).catch(() => {});
-  while (!fs.existsSync(started)) await sleep(20);
-  await reset(run, task);
-  await ended;
-  const { status, worktree } = laneOf(run, task);
-  assert.equal(status, "interrupted");
-  return worktree;
+// The commit holds the other bytes and the working file the test itself, so the try's record sees no edit of the test. The
+// index flag keeps the harness's commit from taking the working file, and is cleared before the next try checks the tree out.
+const commitsOtherBytes = (task) => {
+  const { file } = SWAPPED[task];
+  return ` && git add -A && git commit -qm wip && git show HEAD~1:${file} > ${file} && git update-index --assume-unchanged ${file}`;
+};
+
+/** Tries of T-1 and T-2 that bring other bytes to a test's path in a commit of the lane. Returns the worktree of T-1. */
+async function bringOtherBytes(run) {
+  const tasks = Object.keys(SWAPPED);
+  await tryAll(run, Object.fromEntries(tasks.map((task) => [task, { [SWAPPED[task].file]: STRANGE }])), "checking", commitsOtherBytes);
+  for (const task of tasks) git(laneOf(run, task).worktree, "update-index", "--no-assume-unchanged", SWAPPED[task].file);
+  return laneOf(run, "T-1").worktree;
 }
 
 async function attest(run, task, verdict, tests = []) {
@@ -292,8 +294,7 @@ async function changeTestFiles(run) {
     "T-3": { [EDITED["T-3"].file]: edited(EDITED["T-3"]) },
   }, "checking");
   const recordedEdit = reproOf(run, "T-1/R-1").edits;
-  const worktree = await interruptedTry(run, "T-1", { [SWAPPED["T-1"].file]: STRANGE });
-  await interruptedTry(run, "T-2", { [SWAPPED["T-2"].file]: STRANGE });
+  const worktree = await bringOtherBytes(run);
   await tryAll(run, { "T-3": {} }, "checking");
   forgetDigests(run, ["T-2", "T-3"]);
   fs.rmSync(path.join(editingTry["T-3"].out_dir, "result.json"));

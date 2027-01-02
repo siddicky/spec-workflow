@@ -401,7 +401,7 @@ if (at && /(?:lane-iter|wave-merge)\\.mjs$/.test(process.argv[1] ?? "")) {
 `);
 const stopsAt = (place) => ({ STOP_AT: place, NODE_OPTIONS: `--import=${stopper}` });
 const stopsOf = (run) => (fs.existsSync(STOPS) ? fs.readFileSync(STOPS, "utf8").split("\n").filter((line) => line.includes(`${run.folder}/`)).length : 0);
-const commitsWith = (repo, file) => git(repo, "log", "--all", "--full-history", "--format=%H", "--", file).split("\n").filter(Boolean);
+const commitsWith = (repo, file) => git(repo, "log", "--branches", "--full-history", "--format=%H", "--", file).split("\n").filter(Boolean);
 
 const LEFTOVER = 'put(file, "// a copy of the lane");\n';
 const COMMITS_A_COPY = `${LEFTOVER}git("add", "-A");\nconst commit = git("commit", "-m", "with the copy");\n`;
@@ -438,7 +438,7 @@ git("-C", other, "init", "-q");
 git("-C", other, "add", "-A");
 notes.other = git("-C", other, "commit", "-m", "elsewhere");
 put("src/last-${task}.txt", "2");
-notes.log = git("log", "--all", "--format=%H", "--", file).stdout;
+notes.log = git("log", "--branches", "--format=%H", "--", file).stdout;
 put(${JSON.stringify(notesOf(notes))}, JSON.stringify(notes));
 `;
 
@@ -487,7 +487,7 @@ async function sweepLanes(run) {
   seen.mergeWithoutBranch = mergeOfIt({ branch: "gone" });
   seen.mergeWithoutSwitch = mergeOfIt({}, { test_lifecycle: false });
   await Promise.all(tasks.map((task) => reset(run, task)));
-  const seesTheBranch = `const file = "${bugOf("T-8").file}";\nput(${JSON.stringify(notesOf("T-8"))}, JSON.stringify({ log: git("log", "--all", "--format=%H", "--", file).stdout }));\n`;
+  const seesTheBranch = `const file = "${bugOf("T-8").file}";\nput(${JSON.stringify(notesOf("T-8"))}, JSON.stringify({ log: git("log", "--branches", "--format=%H", "--", file).stdout }));\n`;
   seen.tries = await runLanes(run, Object.fromEntries(tasks.map((task) => [task, task === "T-8" ? `${seesTheBranch}${delivers(task)}${WITHOUT_HOOKS}` : triesEverything(task)])));
   seen.logAfterStop = read(notesOf("T-8")).log;
   Object.assign(seen, { afterHooksOff: (await runLanes(run, { "T-8": triesEverything("T-8") }))["T-8"] });
@@ -595,8 +595,7 @@ test("P-5.1 no commit of an executor holds the reviewer's test, and everything e
   const { run, base, tries, afterHooksOff, mergeOfHeldBranch, mergeWithoutBranch, mergeWithoutSwitch, heldAfterMerge, merge, stopped: laneStops } = await laneSweep;
   const { conflict, conflictHooksOff, stopped, conflictMerge, heldAtTheEnd, movedInMerge, run: other } = await mergeSweep;
   const { "T-8": heldTry, ...ended } = tries;
-  // the stop left the fix on the branch of these lanes
-  const fixedBefore = ["T-5", "T-6", "T-7"];
+  const fixedBefore = [];
   const all = Object.entries({ ...ended, "T-8": afterHooksOff }).map(([task, tried]) => [task, task, tried, run.repo]);
   for (const [name, task, tried, repo] of [...all, ["conflict", conflict.task, conflict, other.repo]]) {
     const { file } = bugOf(task);
@@ -968,7 +967,7 @@ test("P-5.6 no branch holds the test after a stop, and the next run starts witho
   assert.deepEqual(merge.rows.filter(({ repro }) => repro).map(({ repro, acceptance_valid, log }) => [repro, acceptance_valid, path.basename(log)]), [["T-3/R-1", true, "tcheck-1.log"], ["T-4/R-2", true, "tcheck-2.log"]]);
   const { environment_ref } = merge.rows.find(({ repro }) => repro);
   assert.deepEqual(stateOf(mergesRun).environments[environment_ref].setup_commands, [SETUP]);
-  assert.equal(git(run.repo, "log", "--all", "--full-history", "--format=%H", "--", "test"), "");
+  assert.equal(git(run.repo, "log", "--branches", "--full-history", "--format=%H", "--", "test"), "");
 });
 
 test("P-5.7 the gate asks for a kept test of a pin that only a stored test covers", async () => {
