@@ -135,9 +135,11 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     laneBranches.push(first.branch);
     const old = await killedTry(first, "p12", `${commit("src/early.txt", "early")}; ${noteHead("p12")}`, commit("src/late-commit.txt", "late"));
     mainAsAtStart();
+    const others = mainCheckout([first.branch]).branches;
     await reset(first);
     const next = await assign("T-2");
     finish(next, write1("src/f2.txt"));
+    assert.deepEqual(mainCheckout([first.branch]).branches, others);
     mainAsAtStart();
     await record(next);
     assert.equal(branchHas(first.branch, "src/early.txt"), false);

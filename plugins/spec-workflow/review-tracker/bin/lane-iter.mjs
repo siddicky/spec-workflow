@@ -480,7 +480,7 @@ export function stopOnSignals(release, extraStop) {
 }
 
 // Shared main: take the out-dir pidfile, run body, write result.json atomically, map to exit codes.
-export async function runMain({ name, pidfile, flagNames, body, onStop = async () => {}, admit = async () => {} }) {
+export async function runMain({ name, pidfile, flagNames, body, onStop = async () => {}, screen = () => {}, admit = async () => {} }) {
   const { flags, problems } = parseFlags(process.argv.slice(2), flagNames);
   if (!flags["out-dir"]) {
     process.stderr.write(`${name}: --out-dir is required${problems.length ? ` (${problems.join("; ")})` : ""}\n`);
@@ -495,6 +495,7 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
   let code = 1;
   try {
     fs.mkdirSync(outDir, { recursive: true });
+    screen(flags, outDir);
     release = await takePidfile(path.join(outDir, pidfile));
     stopOnSignals(release, () => onStop(outDir));
     const admitted = await admit(flags, outDir, release, partial);
@@ -1819,11 +1820,15 @@ function latestAssignment(outDir) {
   }
 }
 
+function refuseSuperseded(flags, outDir) {
+  if (!flags["checks-only"] && flags.assignment && flags.assignment !== latestAssignment(outDir))
+    throw new SupersededLaunch("the lane was assigned again after this command was written: launch the command that the latest assignment returned, or call reset_lane, then assign the lane again");
+}
+
 // Refuses a launch that must change no tree and no ref, and marks the output folder as launched.
 function admitLaunch(flags, outDir, { replacedStale }, partial) {
   if (flags["checks-only"]) return { second: false };
-  if (flags.assignment && flags.assignment !== latestAssignment(outDir))
-    throw new SupersededLaunch("the lane was assigned again after this command was written: launch the command that the latest assignment returned, or call reset_lane, then assign the lane again");
+  refuseSuperseded(flags, outDir);
   const has = (name) => fs.existsSync(path.join(outDir, name));
   let earlier = null;
   try {
@@ -2575,6 +2580,7 @@ if (isMain())
     pidfile: "lane.pid",
     flagNames: FLAGS,
     body: laneTry,
+    screen: refuseSuperseded,
     admit: admitLaunch,
     onStop: (outDir) => stopRecorded(path.join(outDir, "child.pid")),
   });

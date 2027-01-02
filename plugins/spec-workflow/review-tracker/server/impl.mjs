@@ -2955,8 +2955,13 @@ export function registerImplTools(tools, H) {
     let complete = true;
     if (H.git) return { rows, complete };
     const folder = realPath(sr(s, "worktrees"));
-    const lanes = new Map(s.lanes.map((l) => [l.id, l]));
-    const laneFolder = new RegExp(`^(L-\\d+)(?:-${s.run8}-t\\d+.*|-(?:twin|mutation|reviewed|base))?$`);
+    const owners = new Map();
+    for (const lane of s.lanes) {
+      const offered = (lane.attempts ?? []).flatMap(({ next_worktree: next }) => (next ? [next, `${next}-again`] : []));
+      for (const tree of [sr(s, "worktrees", lane.id), lane.worktree, ...offered])
+        for (const suffix of ["", "-twin", "-mutation", "-reviewed", "-base"])
+          owners.set(path.join(folder, `${path.basename(tree)}${suffix}`), lane);
+    }
     for (const id of repoIds(s)) {
       const out = git(repoPath(s, id), ["worktree", "list", "--porcelain", "-z"], { allowFail: true, raw: true, timeout: LIST_TIMEOUT_MS });
       const records = out === null ? null : out.split("\0\0").filter(Boolean);
@@ -2967,8 +2972,8 @@ export function registerImplTools(tools, H) {
       }
       for (const record of records) {
         const directory = record.split("\0")[0].slice("worktree ".length);
-        const lane = lanes.get(path.basename(directory).match(laneFolder)?.[1]);
-        if (lane && path.dirname(directory) === folder && fs.existsSync(directory)) rows.push({ lane_id: lane.id, path: directory });
+        const lane = owners.get(directory);
+        if (lane && fs.existsSync(directory)) rows.push({ lane_id: lane.id, path: directory });
       }
     }
     return { rows, complete };
