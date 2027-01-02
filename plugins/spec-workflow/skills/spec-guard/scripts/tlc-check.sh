@@ -11,12 +11,13 @@
 #   Normal.cfg   the bounds. Its INVARIANT(S) names are the rules. Also SPECIFICATION (or INIT/NEXT) and CONSTANTS.
 #   Broken.cfg   Normal.cfg with the guard switched off and nothing else changed: the same directives, exactly one CONSTANT
 #                value different. The runner compares the two (after comments) and refuses any other difference.
-#   Broken.<R>.cfg  optional, one per rule R: needed for every rule of Normal.cfg that Broken.cfg does not violate (TLC stops
-#                at the first violation, so one broken config credits one rule). Same one-constant rule as Broken.cfg.
+#   Broken.<R>.cfg  one per rule R when Normal.cfg names more than one rule: then each rule needs its own file, beside
+#                Broken.cfg (TLC stops at the first violation, so one broken config credits one rule). Same one-constant rule
+#                as Broken.cfg.
 #   <body>.tla   the model body (the actions), whatever Rules EXTENDS.
 # The directory may hold regular files only: a symlink (or fifo, socket) anywhere in it makes the pin NOT CHECKED, because
 # the runner writes its own files next to the copy of the model and a link could aim one of those writes elsewhere.
-# Normal.cfg and Broken.cfg: one directive per line (an INVARIANT on the same line as another keyword is not understood).
+# Normal.cfg and Broken.cfg: one directive per line.
 # A CONSTANTS value that is a "double-quoted string" is one token, internal whitespace included ("a b" and "a  b" differ); a
 # string that never closes makes the pin NOT CHECKED ("<cfg>: cannot read its CONSTANTS"). A Normal.cfg with a PROPERTY or
 # PROPERTIES directive is NOT CHECKED: the guard checks safety invariants only.
@@ -36,10 +37,12 @@
 #     other than tab, line feed and carriage return.
 #   - the path of a .tla file under the model directory holds a line break.
 #
-# Per pin, three TLC runs, each in its own private temp copy of the directory (nothing is written to the repo):
+# Per pin up to three steps, each TLC run in its own private temp copy of the directory (nothing is written to the repo):
 #   1. normal   Rules + Normal.cfg. Holds only if TLC completed with no error and explored at least one state.
-#               A violated rule -> VIOLATED, with the counterexample path.
-#   2. witness  Normal.cfg with its INVARIANT lines dropped and `NotWitness == ~Witness` as the only invariant. Reached
+#               A violated rule -> VIOLATED, with the counterexample path. Then the witness run of step 2 is made, under a
+#               time limit, to tell whether the scenario is reached in the failing model; it never changes the outcome, and
+#               no broken config is run.
+#   2. witness  Normal.cfg with its INVARIANT directives dropped and `NotWitness == ~Witness` as the only invariant. Reached
 #               only if TLC reports NotWitness violated. Otherwise the model proves nothing (it may have no retries at all).
 #   3. broken   Rules + Broken.cfg. Must violate a rule named in Normal.cfg. Deadlock, parse error, another invariant or a
 #               clean pass do not count. Then, for each rule Broken.cfg did not violate, Rules + Broken.<rule>.cfg, which
@@ -50,6 +53,10 @@
 # 150 to 153 and 255 setup errors, which keep their diagnostic), an unfinished one, or any other pairing is NOT CHECKED with
 # the reason. With -continue TLC prints its violations, then "No error has been found", and exits 0: never a pass. It never
 # passes -continue.
+#
+# After a violation the order is: "<pin>: scenario after the violation: reached", "... : not reached (<why>)" (only a clean,
+# finished search that never meets the witness) or "... : not established (<why>)"; "<pin>: normal config: rule <R> is
+# violated; counterexample path:"; the path of the normal run; "<pin>: VIOLATED".
 #
 # Output: detail lines, then per pin the counterexample path (one line per state, changed variables only) printed last
 # before the outcome, then exactly one outcome line, anchored and alone on its line:
@@ -65,13 +72,18 @@
 #   TLA2TOOLS_JAR         use this jar as given
 #   TLC_FORCE_CONTAINER=1 use docker even when a local java works
 #   TLC_IMAGE             container image (default below)
+#   TLC_SCENARIO_LIMIT_SEC  seconds the witness run after a violation may take: a whole number above 0, default 300 (any other
+#                         value means 300). Then, and when the runner is interrupted, the run's whole process group is killed, so
+#                         a wrapper leaves no checker behind (setsid, or the shell's job control where there is none). In a
+#                         container the checker runs under `timeout -s KILL` in the image. No other run has a limit.
 #   TLC_CMD               test hook: replaces the whole TLC invocation; run as `$TLC_CMD <tlc args>` with the current
 #                         directory set to the run's temp copy. No java, jar or docker is needed then.
 #   TMPDIR                where the temp copies go (removed on exit)
 #   TLC_EVIDENCE_DIR      when set, every TLC run writes its combined output straight to <pin>.<run>.out there (opened
 #                         with noclobber in a subshell around that one redirect, so a run killed mid-way leaves its partial
 #                         output) and the runner writes the exit code to <pin>.<run>.rc once TLC returns (run: normal,
-#                         witness, broken, broken.<rule>). A file of either name that exists makes the pin NOT CHECKED. It
+#                         witness, broken, broken.<rule>). A file of either name that exists makes the pin NOT CHECKED (for
+#                         the witness run after a violation: the scenario is not established, and the pin stays VIOLATED). It
 #                         must not be inside the model directory (the recording script puts it beside the guards file).
 # Detail lines the recording script reads, printed before the first "<pin>:" line, once: "tlc-check: checker mode
 # <custom|local|container>", "tlc-check: checker jar sha256 <hex|none> pinned <yes|no> tla2tools <1.7.4|unknown>",
@@ -96,6 +108,9 @@ MODE=""               # custom | local | container
 EVDIR=""              # TLC_EVIDENCE_DIR as an absolute path, once check_pin has accepted it
 JAR=""
 RUN_N=0
+RUN_LIMIT=""          # seconds the next TLC run may take; empty: no limit
+CHECKER_PID=""        # a TLC run in the background, which has a limit; it leads its own process group
+OWN_GROUP=""          # "setsid" when that is what starts the group
 
 usage() {
   echo "usage: tlc-check.sh P-3.1                          (model in this script's directory)" >&2
@@ -119,7 +134,16 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/tlc-check.XXXXXX") || { echo "tlc-check: cannot
 TMP=$(cd "$TMP" && pwd -P)
 # Exit 1 means VIOLATED and nothing else: a shell error or a signal on the way ends the run with 2.
 FINISHED=""
-cleanup() { rm -rf "$TMP"; [ -n "$FINISHED" ] || exit 2; }
+# the pid as well as its group, for a run that is not yet in a group of its own
+kill_checker() {
+  kill -s KILL -- "-$CHECKER_PID" 2>/dev/null
+  kill -s KILL "$CHECKER_PID" 2>/dev/null
+}
+cleanup() {
+  trap '' HUP INT TERM
+  if [ -n "$CHECKER_PID" ]; then kill_checker; wait "$CHECKER_PID" 2>/dev/null; fi
+  rm -rf "$TMP"; [ -n "$FINISHED" ] || exit 2
+}
 trap cleanup EXIT
 trap 'exit 2' HUP INT TERM
 mkdir "$TMP/out" || { echo "tlc-check: cannot create a temp directory" >&2; exit 2; }
@@ -220,25 +244,59 @@ prepare_runner() { # decides how TLC runs; once
   return 0
 }
 
-# tlc_exec <workdir> <module> <config>: TLC with the workdir as its current directory and metadir; its output is the caller's
+# tlc_exec <workdir> <module> <config>: replaces the calling subshell with TLC, the workdir as its current directory and
+# metadir; its output is the caller's
 tlc_exec() {
   wd=$1 mod=$2 cfg=$3
   case $MODE in
-    custom) ( cd "$wd" && $TLC_CMD -workers 1 -metadir states -config "$cfg" "$mod" ) ;;
-    local) ( cd "$wd" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" ) ;;
+    custom) cd "$wd" && exec $OWN_GROUP $TLC_CMD -workers 1 -metadir states -config "$cfg" "$mod" ;;
+    local) cd "$wd" && exec $OWN_GROUP java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" ;;
     container)
-      docker run --rm --network none --user "$(id -u):$(id -g)" -v "$wd:/work" -v "$JAR:/opt/tla2tools.jar:ro" -w /work         "$TLC_IMAGE" java -XX:+UseParallelGC -cp /opt/tla2tools.jar tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" ;;
+      set -- java -XX:+UseParallelGC -cp /opt/tla2tools.jar tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod"
+      [ -z "$RUN_LIMIT" ] || set -- timeout -s KILL "$RUN_LIMIT" "$@"
+      exec docker run --rm --network none --user "$(id -u):$(id -g)" -v "$wd:/work" -v "$JAR:/opt/tla2tools.jar:ro" -w /work \
+        "$TLC_IMAGE" "$@" ;;
   esac
+}
+
+# tlc_into <workdir> <module> <config> <outfile> [noclobber]: to be called in a subshell
+tlc_into() {
+  [ -z "${5:-}" ] || set -C
+  exec >"$4" 2>&1
+  tlc_exec "$1" "$2" "$3"
+}
+
+# end_within: waits for the checker started in the background, kills its group after RUN_LIMIT seconds or once it has ended,
+# returns its exit code
+end_within() {
+  waited=0
+  while kill -0 "$CHECKER_PID" 2>/dev/null; do
+    if [ "$waited" = "$RUN_LIMIT" ]; then kill_checker; break; fi
+    sleep 1; waited=$((waited + 1))
+  done
+  wait "$CHECKER_PID" 2>/dev/null; ended=$?
+  kill -s KILL -- "-$CHECKER_PID" 2>/dev/null
+  CHECKER_PID=""
+  return "$ended"
 }
 
 # run_tlc <workdir> <module> <config> <outfile> [noclobber]: sets TLC_RC. With noclobber the output file is opened in a subshell
 # that has `set -C` and nothing else does: the run fails to start rather than overwrite a file, and the runner's other
-# temp writes are never affected.
+# temp writes are never affected. A container ends its own run at the limit.
 run_tlc() {
-  if [ -n "${5:-}" ]; then ( set -C; exec >"$4" 2>&1; tlc_exec "$1" "$2" "$3" ) </dev/null 2>/dev/null
-  else tlc_exec "$1" "$2" "$3" >"$4" 2>&1 </dev/null
+  if [ -n "$RUN_LIMIT" ] && [ "$MODE" != container ]; then
+    # dash has no job control without a terminal, and macOS has no setsid
+    if command -v setsid >/dev/null 2>&1; then OWN_GROUP=setsid; else set -m; fi
+    ( tlc_into "$@" ) </dev/null 2>/dev/null &
+    CHECKER_PID=$!
+    set +m
+    end_within
+    TLC_RC=$?
+    OWN_GROUP=""
+  else
+    ( tlc_into "$@" ) </dev/null 2>/dev/null
+    TLC_RC=$?
   fi
-  TLC_RC=$?
 }
 
 # phys_path <path>: the absolute physical path, for a path that need not exist yet (its nearest existing ancestor is resolved)
@@ -257,14 +315,14 @@ phys_path() {
 # tlc_run <pin> <run> <workdir> <module> <config>: one TLC run, sets TLC_RC and OUTF (the file the output is in). With
 # $TLC_EVIDENCE_DIR (EVDIR) the combined output is written straight to <pin>.<run>.out there, so a run killed mid-way leaves
 # its partial output, and the exit code to <pin>.<run>.rc once TLC returns. Prints "<pin>: evidence <run>" when both files are
-# written, "<pin>: evidence <run> not written" when either is not (the run goes on in the temp dir). Returns 1, after reporting
-# the pin NOT CHECKED, when a file of either name already exists.
+# written, "<pin>: evidence <run> not written" when either is not (the run goes on in the temp dir). Returns 1, without a run,
+# with TAKEN saying so, when a file of either name already exists.
 tlc_run() {
   tpin=$1 trun=$2
   if [ -z "$EVDIR" ]; then run_tlc "$3" "$4" "$5" "$OUTF"; return 0; fi
   evo=$EVDIR/$tpin.$trun.out evr=$EVDIR/$tpin.$trun.rc
   for evf in "$evo" "$evr"; do
-    if [ -e "$evf" ] || [ -L "$evf" ]; then not_checked "$tpin" "evidence file ${evf##*/} already exists"; return 1; fi
+    if [ -e "$evf" ] || [ -L "$evf" ]; then TAKEN="evidence file ${evf##*/} already exists"; return 1; fi
   done
   if [ ! -d "$EVDIR" ] || [ ! -w "$EVDIR" ]; then
     run_tlc "$3" "$4" "$5" "$OUTF"
@@ -311,7 +369,7 @@ tlc_text() {
 }
 
 # cfg_tool <names|strip|norm|temporal> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its comments
-# and its INVARIANT lines (a comment may open on a line that is dropped and close on one that is kept);
+# and its INVARIANT directives, wherever on a line they stand (a line that held nothing else is dropped);
 # temporal -> "PROPERTY" when the cfg has a PROPERTY or PROPERTIES directive;
 # lint -> nothing when every line of its CONSTANT(S) section is blank, a full-line \* comment or one plain "Name = value" binding
 # (the CONSTANTS header may carry that binding), else "line <n> (<the line>): <what>" and exit 4 (an allowlist, so any other form,
@@ -346,7 +404,7 @@ cfg_tool() {
         if (c == " " || c == "\t" || c == "\r") { i++; continue }
         if (c == "\"") {
           e = string_end(s, i)
-          if (e == 0) { lastbad = 1; tok[++nt] = substr(s, i); break }
+          if (e == 0) { lastbad = 1; tok[++nt] = substr(s, i); tpos[nt] = i; break }
           len = e - i + 1
         }
         else if (is_eq(s, i)) len = 1
@@ -357,9 +415,10 @@ cfg_tool() {
         }
         else if (match(substr(s, i), /^[WS]F_/) || match(substr(s, i), /^[A-Za-z0-9_]+/) || match(substr(s, i), /^[^ -~\t\r]+/)) len = RLENGTH
         else len = 1
-        tok[++nt] = substr(s, i, len); i += len
+        tok[++nt] = substr(s, i, len); tpos[nt] = i; i += len
       }
     }
+    function blanked(s, i,   n) { n = length(tok[i]); return substr(s, 1, tpos[i] - 1) sprintf("%" n "s", "") substr(s, tpos[i] + n) }
     function is_eq(s, j,   pv, nx) {
       if (substr(s, j, 1) != "=") return 0
       pv = substr(s, j - 1, 1); nx = substr(s, j + 1, 1)
@@ -491,26 +550,22 @@ cfg_tool() {
       if (mode == "lint") lint_line()
       # every token belongs to a directive: a keyword anywhere on the line (not only first) starts a new one, so an inline
       # CHECK_DEADLOCK, INVARIANT, CONSTRAINT... after a constant is its own directive and never part of that constant value
-      first = ""; startinv = inv
+      kept = out; cut = 0
       for (i = 1; i <= nt; i++) {
         if (tok[i] == "") continue
-        if (first == "") first = tok[i]
         if (tok[i] in iskw) {
           cur = tok[i]; nd++; dk[nd] = cur; dn[nd] = 0
           inv = (cur == "INVARIANT" || cur == "INVARIANTS")
           if (cur == "PROPERTY" || cur == "PROPERTIES") temporal = 1
+          if (inv) { kept = blanked(kept, i); cut = 1 }
           continue
         }
         if (cur == "") { cur = "?"; nd++; dk[nd] = cur; dn[nd] = 0 }
         dtk[nd, ++dn[nd]] = tok[i]
-        if (inv) names[++nn] = tok[i]
+        if (inv) { names[++nn] = tok[i]; kept = blanked(kept, i); cut = 1 }
       }
       if (lastbad && (cur == "CONSTANT" || cur == "CONSTANTS")) bad = 1
-      # strip: a line is dropped only when it holds nothing but INVARIANT directives and their names
-      drop = 0
-      if (first != "") { drop = (startinv || first == "INVARIANT" || first == "INVARIANTS") }
-      for (i = 1; i <= nt; i++) if ((tok[i] in iskw) && tok[i] != "INVARIANT" && tok[i] != "INVARIANTS") drop = 0
-      if (mode == "strip" && !drop) print out
+      if (mode == "strip" && !(cut && kept ~ /^[ \t\r]*$/)) print kept
     }
     END {
       if (mode == "names") for (i = 1; i <= nn; i++) print names[i]
@@ -734,6 +789,10 @@ path_tool() {
       if (eq == 0) { nm = body; val = "" } else { nm = substr(body, 1, eq - 1); val = substr(body, eq + 3) }
       nv[cur]++; vn[cur, nv[cur]] = nm; vv[cur, nv[cur]] = val; next
     }
+    # TLC prints the only variable of a model without "/\"
+    /^[A-Za-z0-9_]+ = / && cur > 0 && nv[cur] == 0 {
+      eq = index($0, " = "); nv[cur] = 1; vn[cur, 1] = substr($0, 1, eq - 1); vv[cur, 1] = substr($0, eq + 3); next
+    }
     /^[ \t]*$/ { next }
     /^[ \t]/ && cur > 0 && nv[cur] > 0 { vv[cur, nv[cur]] = vv[cur, nv[cur]] " " trim($0); next }
     { done = 1 }
@@ -791,7 +850,7 @@ broken_run() {
   [ -z "$BP_REFUSE" ] || { not_checked "$bpin" "$BP_REFUSE"; return 1; }
   bl=$BP_LABEL brun=$BP_RUN bconst=$BP_CONST
   private_copy "$bdir" || { not_checked "$bpin" "cannot copy the model to a temp directory"; return 1; }
-  tlc_run "$bpin" "$brun" "$W" Rules "$bcfg" || return 1
+  tlc_run "$bpin" "$brun" "$W" Rules "$bcfg" || { not_checked "$bpin" "$TAKEN"; return 1; }
   IFS='|' read -r kind name distinct reason <<EOF
 $(classify "$OUTF" "$TLC_RC")
 EOF
@@ -826,7 +885,7 @@ EOF
 
 # pin_refusal <dir> <label>: sets PREFUSE (empty when TLC may run) and RULES, for every refusal that comes before any TLC run
 pin_refusal() {
-  PREFUSE="" RULES=""
+  PREFUSE="" PWHOLE="" RULES=""
   for f in Rules.tla Normal.cfg Broken.cfg Property.md; do
     [ -f "$1/$f" ] || { PREFUSE="$f not found in $2"; return; }
   done
@@ -856,22 +915,64 @@ pin_refusal() {
     [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
   done
   # the rule-to-control mapping, also decided from the files: one generic Broken.cfg covers a single-rule pin only; a pin with
-  # several rules needs a Broken.<rule>.cfg for every one of them, so a missing one is refused here, before any TLC run. The
-  # refusal names the second rule without a file when two lack one, else the one that does
-  nr=0; nlack=0; lacking=""
+  # several rules needs a Broken.<rule>.cfg for every one of them, so missing ones are refused here, before any TLC run
+  nr=0 lacking="" missing=""
   for r in $RULES; do
     nr=$((nr + 1))
     [ -f "$1/Broken.$r.cfg" ] && continue
-    nlack=$((nlack + 1)); if [ "$nlack" -le 2 ]; then lacking=$r; fi
+    lacking="$lacking${lacking:+, }$r" missing="$missing${missing:+, }Broken.$r.cfg"
   done
-  if [ "$nr" -gt 1 ] && [ "$nlack" -gt 0 ]; then
-    PREFUSE="no broken config violates $lacking: add Broken.$lacking.cfg (Normal.cfg with the guard of $lacking switched off)"; return
+  if [ "$nr" -gt 1 ] && [ -n "$lacking" ]; then
+    PREFUSE="no broken config for $lacking: add $missing (each is Normal.cfg with the guard of its rule switched off)" PWHOLE=1
   fi
+}
+
+# witness_run <pin> <dir> <label> [seconds]: the witness, in the normal bounds. Sets WIT to reached (OUTF holds TLC's output),
+# unreached (a clean, finished search never met it), undecided, or blocked (no run was made), and WHY unless it is reached
+witness_run() {
+  private_copy "$2" || { WIT=blocked WHY="cannot copy $3 to a temp directory"; return; }
+  printf -- '---- MODULE TlcWitnessCheck ----\nEXTENDS Rules\nNotWitness == ~Witness\n====\n' > "$W/TlcWitnessCheck.tla"
+  { cfg_tool strip "$2/Normal.cfg"; printf 'INVARIANT NotWitness\n'; } > "$W/Witness.cfg"
+  RUN_LIMIT=${4:-}
+  tlc_run "$1" witness "$W" TlcWitnessCheck Witness.cfg; started=$?
+  RUN_LIMIT=""
+  [ "$started" -eq 0 ] || { WIT=blocked WHY=$TAKEN; return; }
+  IFS='|' read -r kind name distinct reason <<EOF
+$(classify "$OUTF" "$TLC_RC")
+EOF
+  WIT=undecided
+  case $kind in
+    violated)
+      if [ "$name" = NotWitness ]; then WIT=reached; else WHY="TLC reported $name, not NotWitness"; fi ;;
+    clean) WIT=unreached WHY="the normal bounds never reach it ($distinct distinct states)" ;;
+    *)
+      WHY=$reason
+      [ -z "${4:-}" ] || [ "$TLC_RC" -ne 137 ] || WHY="$WHY; the limit of this run is $4 seconds" ;;
+  esac
+}
+
+scenario_limit() {
+  case ${TLC_SCENARIO_LIMIT_SEC:-} in
+    ""|*[!0-9]*) echo 300; return ;;
+  esac
+  seconds=${TLC_SCENARIO_LIMIT_SEC#"${TLC_SCENARIO_LIMIT_SEC%%[!0]*}"}
+  echo "${seconds:-300}"
+}
+
+# scenario_after_violation <pin> <dir> <label>: prints one line; it never decides the pin
+scenario_after_violation() {
+  witness_run "$1" "$2" "$3" "$(scenario_limit)"
+  case $WIT in
+    reached) say "$1: scenario after the violation: reached" ;;
+    unreached) say "$1: scenario after the violation: not reached ($(oneline "$WHY"))" ;;
+    *) say "$1: scenario after the violation: not established ($(oneline "$WHY"))" ;;
+  esac
 }
 
 check_pin() {
   pin=$1 dir=$2 label=$3
   pin_refusal "$dir" "$label"
+  if [ -n "$PWHOLE" ]; then NOTC=$((NOTC + 1)); say "$pin: NOT CHECKED ($PREFUSE)"; return; fi
   [ -z "$PREFUSE" ] || { not_checked "$pin" "$PREFUSE"; return; }
   rules=$RULES
   EVDIR=""
@@ -887,15 +988,17 @@ check_pin() {
 
   # 1. normal configuration
   private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
-  tlc_run "$pin" normal "$w" Rules Normal.cfg || return
+  tlc_run "$pin" normal "$w" Rules Normal.cfg || { not_checked "$pin" "$TAKEN"; return; }
   IFS='|' read -r kind name distinct reason <<EOF
 $(classify "$OUTF" "$TLC_RC")
 EOF
   case $kind in
     clean) say "$pin: normal config: no rule violated ($distinct distinct states)" ;;
     violated)
-      say "$pin: normal config: rule $name is violated; counterexample path:"
-      path_tool path "$OUTF"
+      broken_rule=$name normal_out=$OUTF
+      scenario_after_violation "$pin" "$dir" "$label"
+      say "$pin: normal config: rule $broken_rule is violated; counterexample path:"
+      path_tool path "$normal_out"
       violated "$pin"; return ;;
     deadlock)
       say "$pin: normal config: deadlock; path to it:"
@@ -905,23 +1008,12 @@ EOF
   esac
 
   # 2. the witness, in the normal bounds
-  private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
-  printf -- '---- MODULE TlcWitnessCheck ----\nEXTENDS Rules\nNotWitness == ~Witness\n====\n' > "$w/TlcWitnessCheck.tla"
-  { cfg_tool strip "$dir/Normal.cfg"; printf 'INVARIANT NotWitness\n'; } > "$w/Witness.cfg"
-  tlc_run "$pin" witness "$w" TlcWitnessCheck Witness.cfg || return
-  IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF" "$TLC_RC")
-EOF
-  if [ "$kind" = violated ] && [ "$name" = NotWitness ]; then
-    say "$pin: witness reached in the normal bounds: $(path_tool actions "$OUTF")"
-  else
-    case $kind in
-      clean) why="the normal bounds never reach it ($distinct distinct states)" ;;
-      violated) why="TLC reported $name, not NotWitness" ;;
-      *) why=$reason ;;
-    esac
-    not_checked "$pin" "witness never reached: $why"; return
-  fi
+  witness_run "$pin" "$dir" "$label"
+  case $WIT in
+    reached) say "$pin: witness reached in the normal bounds: $(path_tool actions "$OUTF")" ;;
+    blocked) not_checked "$pin" "$WHY"; return ;;
+    *) not_checked "$pin" "witness never reached: $WHY"; return ;;
+  esac
 
   # 3. the negative controls: Broken.cfg must violate a named rule; each rule it does not violate needs Broken.<rule>.cfg
   broken_run "$pin" "$dir" Broken.cfg "$rules" || return

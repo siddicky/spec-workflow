@@ -23,6 +23,7 @@ const RELATIVE_IMPORTS = [
   { specifier: "./guard-maintain.mjs", target: path.resolve(HERE, "../guard-maintain.mjs") },
   { specifier: "./mutation-results.mjs", target: path.resolve(HERE, "../mutation-results.mjs") },
   { specifier: "./replay-results.mjs", target: path.resolve(HERE, "../replay-results.mjs") },
+  { specifier: "./rule-reads.mjs", target: path.resolve(HERE, "../rule-reads.mjs") },
 ];
 const IMPORTING_NODES = new Set(["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration", "ImportExpression"]);
 

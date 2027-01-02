@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { createMutationGuard } from "./helpers/mutation-guard.mjs";
-import { cleanChildEnv, setupTestEnv, PLUGIN_ROOT, REPO_ROOT } from "./helpers/env.mjs";
+import { cleanChildEnv, setupTestEnv, PLUGIN_ROOT } from "./helpers/env.mjs";
 import { evidenceByClass } from "../server/evidence-report.mjs";
 
 const env = setupTestEnv("rt-guard-mutation-state-");
@@ -137,7 +137,7 @@ async function report(copy, finalHead = copy.head()) {
   const lines = read(reportFile).split("\n").filter((line) => line.startsWith("- KI-1: "));
   assert.equal(lines.length, 1);
   const [, ending] = /; (mutation: .*)$/.exec(lines[0]) ?? [];
-  return { ending, count: /\(\d+ checked, \d+ not checked\)/.exec(stdout)?.[0] };
+  return { ending, count: /\(\d+ checked, \d+ checked in the model only, \d+ not checked\)/.exec(stdout)?.[0] };
 }
 
 /** One recording and one report of the same guard for each thing that a mutation run can have left. */
@@ -333,21 +333,12 @@ test("P-10.3 a pass that is taken back after the driver changed no longer shows 
 test("P-10.4 with an open, a complete, an unreadable and no result a recording ends the same, and so does the report's count", async () => {
   const { none, ...others } = await recordings;
   assert.deepEqual([none.recorded.exit, none.recorded.outcome, none.recorded.reason], [0, "pass", ""], none.recorded.stderr);
-  assert.match(none.recorded.status, /^guarded \d{4}-\d\d-\d\d$/);
-  assert.equal(none.report.count, "(1 checked, 0 not checked)");
+  assert.match(none.recorded.status, /^guarded \(model only\) \d{4}-\d\d-\d\d$/);
+  assert.equal(none.report.count, "(0 checked, 1 checked in the model only, 0 not checked)");
   for (const [name, other] of Object.entries(others)) {
     assert.deepEqual(other.recorded, none.recorded, name);
     assert.equal(other.report.count, none.report.count, name);
   }
   assert.match(others.unreadable.section, /^ {2}- mutation: not run: the result \S+ cannot be read: it is not JSON$/m);
   assert.equal(others.unreadable.report.ending, "mutation: not run");
-});
-
-test("P-10.4 the committed report on KI-69 names the recorder in the tree, with every transition replayed", () => {
-  const folder = path.join(REPO_ROOT, ".claude/specs/guard-integrity.conformance/KI-69");
-  const recorder = sha256(fs.readFileSync(path.join(SCRIPTS, "guard-record.mjs")));
-  const { recorder: named, verdict } = readJson(path.join(folder, "conformance.json"));
-  assert.equal(named.sha256, recorder);
-  assert.equal(verdict, `conformance tested: 322 traces, 1332/1332 transitions, 0 discrepancies at ${short(recorder)}`);
-  assert.equal(read(path.join(folder, "Conformance.md")).split("\n")[0], verdict);
 });

@@ -103,8 +103,9 @@ const disagreementAt = (commit) => ({
 });
 const notEstablishedAt = (commit) => ({ ...recorded.result, commit, verdict: "not established", reason: "the driver ended with exit 7" });
 const checkedAt = (commit, ending, id = "KI-1") =>
-  `- ${id}: checked: NeverOverdrawn; bounds Limit = 4, MaxRefills = 3, CheckFunds = TRUE; at ${short(commit)}${ending}`;
+  `- ${id}: checked${ending === AGREES ? "" : " in the model only"}: NeverOverdrawn; bounds Limit = 4, MaxRefills = 3, CheckFunds = TRUE; at ${short(commit)}${ending}`;
 const checked = (ending) => checkedAt(finalHead, ending);
+const coverageChanged = `- KI-1: not checked: Coverage.json changed since the recording; record it again${NOT_COMPARED}`;
 
 function storeReplays(...results) {
   fs.rmSync(resultsDir, { recursive: true, force: true });
@@ -144,21 +145,22 @@ test("P-7.2 a recorded pass whose replay ran on the build's final head says that
   assert.deepEqual(recorded.linesAfterReplay, [checked(AGREES)]);
 });
 
-test("P-7.2 a replay on a later commit agrees only when that commit changed nothing but .claude/specs/", () => {
+test("P-7.2 a replay on a later commit agrees whatever else that commit changed outside the covered files", () => {
   const specsOnly = commitAfterFinal({ ".claude/specs/later.md": "later\n" });
   const withSource = commitAfterFinal({ ".claude/specs/later.md": "later\n", "src/other.mjs": "export const other = 1;\n" });
   assert.deepEqual(linesWith(agreementAt(specsOnly)), [checked(AGREES)]);
-  assert.deepEqual(linesWith(agreementAt(withSource)), [checked(NOT_COMPARED)]);
+  assert.deepEqual(linesWith(agreementAt(withSource)), [checked(AGREES)]);
 });
 
-test("P-7.2 a replay on the commit before the final head does not count, whether or not the last fix changed the covered code", () => {
-  assert.deepEqual(linesWith(agreementAt(beforeFinal)), [checked(NOT_COMPARED)]);
+test("P-7.2 a replay on the commit before the final head counts only while the covered files are the same", () => {
+  assert.deepEqual(linesWith(agreementAt(beforeFinal)), [checked(AGREES)]);
 
-  const fixed = commitAfterFinal({ "src/spend.mjs": `${read(path.join(repo.dir, "src/spend.mjs"))}// fixed\n` });
+  const fixed = commitAfterFinal({ "src/spend.mjs": `// fixed\n${read(path.join(repo.dir, "src/spend.mjs"))}` });
   storeReplays(agreementAt(finalHead));
   build.closeAt({ repo: fixed });
   try {
-    assert.deepEqual(build.lines(), [`- KI-1: not checked: passed on another commit (${short(finalHead)})${NOT_COMPARED}`]);
+    const sameCovered = `; the covered code is the same as in the build (${short(fixed)})`;
+    assert.deepEqual(build.lines(), [checkedAt(finalHead, NOT_COMPARED).replace("; the model", `${sameCovered}; the model`)]);
     withAttempt({ repos: [{ ...recorded.attempt.repos[0], head: fixed }] }, () => {
       assert.deepEqual(build.lines(), [checkedAt(fixed, NOT_COMPARED)]);
       assert.deepEqual(linesWith(agreementAt(fixed)), [checkedAt(fixed, NOT_COMPARED)], "the digests are of the code before the fix");
@@ -209,13 +211,13 @@ test("P-7.2 an entry whose replay has not finished or could not save its result 
   const claim = claimReplay(conformanceDir, { commit: finalHead, repo: repo.dir, date: new Date().toISOString() });
 
   assert.deepEqual(build.lines(), [unfinished]);
-  assert.match(summary(), /\(0 checked, 1 not checked\)/);
+  assert.match(summary(), /\(0 checked, 0 checked in the model only, 1 not checked\)/);
   withAttempt({ outcome: "failed" }, () => assert.deepEqual(build.lines(), [`- KI-1: not checked: failed${NOT_COMPARED}`]));
 
   addResult(conformanceDir, agreementAt(finalHead));
   assert.ok(fs.existsSync(claim), "the claim is still there");
   assert.deepEqual(build.lines(), [checked(AGREES)]);
-  assert.match(summary(), /\(1 checked, 0 not checked\)/);
+  assert.match(summary(), /\(1 checked, 0 checked in the model only, 0 not checked\)/);
 });
 
 test("P-7.2 an open disagreement comes before the claim of a replay that has not finished", () => {
@@ -229,7 +231,7 @@ test("P-7.2 an agreement counts only for the model that the listed attempt passe
   for (const model_digest of ["0".repeat(64), null, undefined]) {
     withAttempt({ model_digest }, () => assert.deepEqual(build.lines(), [checked(NOT_COMPARED)], String(model_digest)));
   }
-  withAttempt({ outcome: "failed" }, () => assert.deepEqual(build.lines(), [`- KI-1: not checked: failed${NOT_COMPARED}`]));
+  withAttempt({ outcome: "failed" }, () => assert.deepEqual(build.lines(), [`- KI-1: not checked: failed${AGREES}`]));
   withChange(recorded.attemptFile, () => "{", () => assert.deepEqual(build.lines(), [`- KI-1: not checked: the attempt cannot be read${NOT_COMPARED}`]));
 });
 
@@ -242,7 +244,7 @@ test("P-7.2 an agreement no longer counts when the model changed since, and coun
 
   withChange(rules, (text) => text.replace("~Overdrawn", "TRUE"), () => assertNotCompared("a changed rule file"));
   assertAgreesAgain();
-  withChange(path.join(modelDir, "Coverage.json"), appendByte, () => assertNotCompared("Coverage.json with the same paths"));
+  withChange(path.join(modelDir, "Coverage.json"), appendByte, () => assert.deepEqual(build.lines(), [coverageChanged], "Coverage.json with the same paths"));
   assertAgreesAgain();
   withChange(rules, (text) => text, () => {
     fs.rmSync(rules);
@@ -265,7 +267,7 @@ test("P-7.2 an agreement does not count without the list of the covered files or
     return JSON.stringify({ ...rest, repos: { other: repos.repo }, items: items.map((item) => ({ ...item, repo: "other" })) });
   };
   for (const damage of [() => "{", ofAnotherRepo]) {
-    withChange(path.join(modelDir, "Coverage.json"), damage, () => assert.deepEqual(build.lines(), [checked(NOT_COMPARED)]));
+    withChange(path.join(modelDir, "Coverage.json"), damage, () => assert.deepEqual(build.lines(), [coverageChanged]));
   }
 });
 
@@ -273,6 +275,8 @@ test("P-7.2 replays that cannot be asked never agree and leave the other entries
   const unprintable = { toString: null };
   storeReplays({ ...disagreementAt(finalHead), facts: { first_rejected: { run: unprintable, line: unprintable } } });
   const other = path.join(recorded.specsDir, "demo.guards.evidence", "KI-2");
+  const otherModel = path.join(path.dirname(modelDir), "KI-2");
+  fs.cpSync(modelDir, otherModel, { recursive: true });
   writeJson(path.join(other, "20261225T100000Z-001", "result.json"), { ...recorded.attempt, entry: "KI-2" });
   try {
     const [damaged, ...others] = build.lines();
@@ -280,6 +284,7 @@ test("P-7.2 replays that cannot be asked never agree and leave the other entries
     assert.deepEqual(others, [checkedAt(finalHead, NOT_COMPARED, "KI-2")]);
   } finally {
     fs.rmSync(other, { recursive: true });
+    fs.rmSync(otherModel, { recursive: true });
   }
 });
 
@@ -292,7 +297,12 @@ test("P-7.2 in a workspace the repo that Coverage.json names decides, by its own
     storeReplays(agreementAt(finalHead));
     assert.deepEqual(workspace.lines(), [checkedAt(heads.web, AGREES)]);
     storeReplays(agreementAt(heads.web));
-    assert.deepEqual(workspace.lines(), [checkedAt(heads.web, NOT_COMPARED)]);
+    assert.deepEqual(workspace.lines(), [checkedAt(heads.web, AGREES)]);
+
+    const fixed = commitAfterFinal({ "src/spend.mjs": `// fixed\n${read(path.join(repo.dir, "src/spend.mjs"))}` });
+    workspace.closeAt({ ...heads, repo: fixed });
+    const sameCovered = `; the covered code is the same as in the build (${short(fixed)})`;
+    assert.deepEqual(workspace.lines(), [checkedAt(finalHead, NOT_COMPARED).replace("; the model", `${sameCovered}; the model`)]);
   });
 });
 
@@ -338,7 +348,8 @@ test("P-7.3 the section and the report say that the recorder's own model agrees 
   };
   const assertLines = (lines, sectionText, ending) => {
     assert.ok(lines.section.startsWith(`  - model and code: ${sectionText}`), lines.section);
-    assert.ok(lines.report.startsWith("- KI-69: checked: NoMasquerade; bounds "), lines.report);
+    const verdict = ending === ownAgrees ? "checked" : "checked in the model only";
+    assert.ok(lines.report.startsWith(`- KI-69: ${verdict}: NoMasquerade; bounds `), lines.report);
     assert.ok(lines.report.endsWith(`; at ${short(own.head())}${ending}`), lines.report);
   };
   const ownAgrees = "; the model agrees with the code (322 runs); mutation: not run";
