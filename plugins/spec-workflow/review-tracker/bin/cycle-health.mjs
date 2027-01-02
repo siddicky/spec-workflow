@@ -378,7 +378,14 @@ export function collect(run, { wave: asked, all = false, processes = processesOf
     return { wave: n, checks: rows.length, total_sec: sum(rows.map(({ sec }) => sec)), slowest: rows.toSorted((a, b) => b.sec - a.sec)[0] ?? null };
   });
   const root = run.layout >= 3 ? run.state_root : path.join(run.repo, ".spec-ralph");
-  const expected = new Set(["_merge", ...run.lanes.flatMap(({ id }) => [id, ...(run.lanes.find((l) => l.id === id).status === "running" ? [`${id}-twin`, `${id}-mutation`] : [])])]);
+  const withAgain = (tree) => (tree ? [tree, `${tree}-again`] : []);
+  // a lane's own folders: its first, current, old and offered worktrees, and beside the current one the throwaway trees
+  const foldersOf = ({ id, worktree, next_worktree: next, attempts = [] }) => {
+    const current = [worktree ?? id, ...withAgain(next)].map((dir) => path.basename(dir));
+    const offered = attempts.flatMap((attempt) => withAgain(attempt.next_worktree)).map((dir) => path.basename(dir));
+    return [id, ...offered, ...current.flatMap((name) => [name, `${name}-twin`, `${name}-mutation`])];
+  };
+  const expected = new Set(["_merge", ...run.lanes.flatMap(foldersOf)]);
   const leftovers = (orNull(() => fs.readdirSync(path.join(root, "worktrees"))) ?? []).filter((name) => !expected.has(name) && !name.startsWith("."));
 
   const lines = repos.map((repo) => linesOf(changes.get(repo), repo.isTest));

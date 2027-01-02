@@ -28,15 +28,15 @@ Ignored == IF QuotesIgnored = "all" THEN Places
 Read(o, q) == IF o = "PROBLEM" THEN "PROBLEM"
               ELSE IF o = "OK" \/ q \notin Ignored THEN "OK"
               ELSE "NONE"
-\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:1960 "if (child.type === EARLIER_OK_START && openLinks === 0) oks.add("
-\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:1972 ".filter(({ line, at }) => !EARLIER_OK_RE.test(line) || (at < verdictAt && inText.has(at)))"
-\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:1978 "if (problem) return { ...flag, answer: "PROBLEM", words: problem[1] || null };"
+\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:2023 "if (child.type === EARLIER_OK_START && openLinks === 0) oks.add("
+\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:2035 ".filter(({ line, at }) => !EARLIER_OK_RE.test(line) || (at < verdictAt && inText.has(at)))"
+\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:2041 "if (problem) return { ...flag, answer: "PROBLEM", words: problem[1] || null };"
 
 \* clearedByLaterReview: of the landed lanes whose review has an answer, all of the newest wave say OK.
 Counted == {l \in Lanes : lane[l] = "landed" /\ stored[l] # "NONE"}
 Newest(l) == \A k \in Counted : wave[k] <= wave[l]
 Cleared == Counted # {} /\ \A l \in Counted : Newest(l) => stored[l] = "OK"
-\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:3669 "return landed.length > 0 && landed.every(({ answer, wave }) => wave !== newest || answer === "OK");"
+\* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:3878 "return landed.length > 0 && landed.every(({ answer, wave }) => wave !== newest || answer === "OK");"
 
 Init == /\ asked = 0
         /\ lane = [l \in Lanes |-> "idle"]
@@ -53,7 +53,7 @@ Ask(l) == /\ lane[l] = "idle"
           /\ asked' = asked + 1
           /\ lane' = [lane EXCEPT ![l] = "asked"]
           /\ UNCHANGED <<own, quote, stored, wave, waves>>
-          \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9182 ".flatMap((t) => openTestFlags(s, t))"
+          \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9671 ".flatMap((t) => openTestFlags(s, t))"
 
 \* record_lane_attest stores the answer that it reads from the review.
 Review(l, o, q) == /\ lane[l] = "asked"
@@ -62,7 +62,7 @@ Review(l, o, q) == /\ lane[l] = "asked"
                    /\ quote' = [quote EXCEPT ![l] = q]
                    /\ stored' = [stored EXCEPT ![l] = Read(o, q)]
                    /\ UNCHANGED <<asked, wave, waves>>
-                   \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:9672 "...(earlierFlags.length ? { earlier_flags: earlierFlags } : {}),"
+                   \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:10199 "...(earlierFlags.length ? { earlier_flags: earlierFlags } : {}),"
 
 \* The lane gets another iteration: the review of the earlier one no longer counts.
 Iterate(l) == /\ lane[l] = "reviewed"
@@ -72,7 +72,7 @@ Iterate(l) == /\ lane[l] = "reviewed"
               /\ quote' = [quote EXCEPT ![l] = "none"]
               /\ stored' = [stored EXCEPT ![l] = "NONE"]
               /\ UNCHANGED <<asked, wave, waves>>
-              \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:3659 "return coversLatest ? review : null;"
+              \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:3868 "return coversLatest ? review : null;"
 
 \* A wave merge lands one or more reviewed lanes.
 Land(S) == /\ S # {}
@@ -81,7 +81,7 @@ Land(S) == /\ S # {}
            /\ lane' = [l \in Lanes |-> IF l \in S THEN "landed" ELSE lane[l]]
            /\ wave' = [l \in Lanes |-> IF l \in S THEN waves + 1 ELSE wave[l]]
            /\ UNCHANGED <<asked, own, quote, stored>>
-           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:3666 "return counts ? [{ answer: said.answer, wave: landingWave(s, lane) }] : [];"
+           \* mirrors: plugins/spec-workflow/review-tracker/server/impl.mjs:3875 "return counts ? [{ answer: said.answer, wave: landingWave(s, lane) }] : [];"
 
 \* Nothing is under way and no review can be asked any more. The stutter is gated on this terminal state.
 Done == /\ \A l \in Lanes : lane[l] \in {"idle", "landed"}

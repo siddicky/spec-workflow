@@ -31,6 +31,7 @@ import { gitReportedPath } from "../server/reference-oracle.mjs";
 import { parseEffectsLine, scanEffectSurface } from "../server/effect-surface.mjs";
 import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
+import { ASSIGNMENT_FILE, moveLane } from "../server/lane-retry.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, STATIC_TOOLS, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
@@ -90,10 +91,16 @@ const FLAGS = [
   "try-base",
   // the effects the task's step declares ("none" or a comma-separated list): result.json's effect_surface then names the undeclared ones
   "declared-effects",
+  // what a try needs to leave the lane's worktree behind: the path of a new one, the last recorded head of the lane's branch,
+  // the ref that keeps what the branch drops, and "1" when the lane's last try was interrupted
+  "next-worktree", "recorded-head", "dropped-ref", "after-interrupt", "assignment",
 ];
 
 export class InfraError extends Error {}
 class BusyError extends Error {}
+class RefusedLaunch extends InfraError {}
+// the output folder can be the one of the current assignment, so not even the refusal is written there
+class SupersededLaunch extends RefusedLaunch {}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -195,8 +202,8 @@ export function placeSecretFiles(repo, wt, files) {
 
 // ---- git
 
-export function git(cwd, args, ok = [0]) {
-  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+export function git(cwd, args, ok = [0], options = {}) {
+  const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...options });
   if (r.error) throw new InfraError(`git ${args.join(" ")}: ${r.error.message}`);
   const res = { status: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   if (ok && !ok.includes(r.status))
@@ -249,19 +256,23 @@ export function isLive(rec) {
 }
 
 // O_EXCL create; a holder that is not live (dead, or its pid since reused) is stale and taken over.
-// Returns the release function, which only removes the file while it still holds our record.
+// Returns the release function, which only removes the file while it still holds our record, and whose `replacedStale` says
+// that it took over the record of a holder that has ended.
 export async function takePidfile(file) {
   const mine = processRecord(process.pid);
+  let replacedStale = false;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       const fd = fs.openSync(file, "wx");
       fs.writeSync(fd, `${mine}\n`);
       fs.closeSync(fd);
-      return () => {
+      const release = () => {
         try {
           if (fs.readFileSync(file, "utf8").trim() === mine) fs.rmSync(file, { force: true });
         } catch {}
       };
+      release.replacedStale = replacedStale;
+      return release;
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
     }
@@ -272,6 +283,7 @@ export async function takePidfile(file) {
       holder = readRecord(file);
     }
     if (isLive(holder)) throw new BusyError(`${file} is held by live pid ${holder.pid} (started ${holder.lstart})`);
+    replacedStale ||= fs.existsSync(file);
     fs.rmSync(file, { force: true });
   }
   throw new BusyError(`${file}: lost the race to take it`);
@@ -468,7 +480,7 @@ export function stopOnSignals(release, extraStop) {
 }
 
 // Shared main: take the out-dir pidfile, run body, write result.json atomically, map to exit codes.
-export async function runMain({ name, pidfile, flagNames, body, onStop = async () => {} }) {
+export async function runMain({ name, pidfile, flagNames, body, onStop = async () => {}, screen = () => {}, admit = async () => {} }) {
   const { flags, problems } = parseFlags(process.argv.slice(2), flagNames);
   if (!flags["out-dir"]) {
     process.stderr.write(`${name}: --out-dir is required${problems.length ? ` (${problems.join("; ")})` : ""}\n`);
@@ -483,11 +495,13 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
   let code = 1;
   try {
     fs.mkdirSync(outDir, { recursive: true });
+    screen(flags, outDir);
     release = await takePidfile(path.join(outDir, pidfile));
     stopOnSignals(release, () => onStop(outDir));
+    const admitted = await admit(flags, outDir, release, partial);
     fs.rmSync(resultFile, { force: true }); // never let a reader take an earlier run's verdict for this one
     if (problems.length) throw new InfraError(problems.join("; "));
-    writeJsonAtomic(resultFile, { ...await body(flags, outDir, partial), ...timing() });
+    writeJsonAtomic(resultFile, { ...await body(flags, outDir, partial, admitted), ...timing() });
     code = 0;
   } catch (e) {
     if (e instanceof BusyError) {
@@ -496,7 +510,7 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
     }
     process.stderr.write(`${name}: ${e instanceof InfraError ? e.message : e.stack}\n`);
     try {
-      writeJsonAtomic(resultFile, { ...partial, error: e.message, ...timing() });
+      if (!(e instanceof SupersededLaunch || (e instanceof RefusedLaunch && fs.existsSync(resultFile)))) writeJsonAtomic(resultFile, { ...partial, error: e.message, ...timing() });
     } catch {}
   } finally {
     release();
@@ -1773,12 +1787,77 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
     ...mcp, prompt];
 }
 
+const LAUNCHED = "launched";
+const LAUNCHED_AGAIN = "launched-again";
+const REASSIGNED = "reassigned";
+
+/** Why this try needs a new worktree, and where; null when it runs in the lane's own. */
+function worktreeMove(flags, second) {
+  if (!flags["next-worktree"]) return null;
+  const tip = () => git(flags.repo, ["rev-parse", "-q", "--verify", `refs/heads/${flags.branch}`], null).out;
+  const reason = second ? "second launch"
+    : flags["after-interrupt"] ? "after an interrupted try"
+    : tip() && tip() !== flags["recorded-head"] ? "the branch left its recorded head"
+    : null;
+  const again = second ? "-again" : "";
+  return reason && { reason, tree: path.resolve(`${flags["next-worktree"]}${again}`), droppedRef: `${flags["dropped-ref"]}${again}` };
+}
+
+const movedTo = (move, recordedHead) => ({ worktree: move.tree, moved: { reason: move.reason, recorded_head: recordedHead } });
+
+// lstat: a link to nothing takes the path as well
+function refuseTakenPath(move) {
+  if (!move || !fs.lstatSync(move.tree, { throwIfNoEntry: false })) return;
+  throw new RefusedLaunch(`${move.tree}, the new worktree of this try, exists already: call reset_lane, then assign the lane again`);
+}
+
+// the id that assign_lane_iteration wrote last, beside the lane's output folders
+function latestAssignment(outDir) {
+  try {
+    return fs.readFileSync(path.join(path.dirname(outDir), ASSIGNMENT_FILE), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function refuseSuperseded(flags, outDir) {
+  if (!flags["checks-only"] && flags.assignment && flags.assignment !== latestAssignment(outDir))
+    throw new SupersededLaunch("the lane was assigned again after this command was written: launch the command that the latest assignment returned, or call reset_lane, then assign the lane again");
+}
+
+// Refuses a launch that must change no tree and no ref, and marks the output folder as launched.
+function admitLaunch(flags, outDir, { replacedStale }, partial) {
+  if (flags["checks-only"]) return { second: false };
+  refuseSuperseded(flags, outDir);
+  const has = (name) => fs.existsSync(path.join(outDir, name));
+  let earlier = null;
+  try {
+    earlier = JSON.parse(fs.readFileSync(path.join(outDir, "result.json"), "utf8"));
+  } catch {}
+  if (earlier && !earlier.error)
+    throw new RefusedLaunch(`an earlier launch has finished: record_lane_iteration records ${path.join(outDir, "result.json")}; reset_lane is refused while that result can be recorded`);
+  if (has(REASSIGNED) && !flags["after-interrupt"])
+    throw new RefusedLaunch("this command is older than the lane's last interrupted try: launch the command that the latest assignment returned, or call reset_lane, then assign the lane again");
+  // every runner, older ones too, leaves `hooks` and `executor.out`; a builder can remove `hooks`, and SIGTERM removes lane.pid
+  const second = replacedStale || [LAUNCHED, "hooks", "executor.out"].some(has);
+  if (second && has(LAUNCHED_AGAIN)) throw new RefusedLaunch("this command was launched twice already: call reset_lane, then assign the lane again");
+  if (second && !flags["next-worktree"])
+    throw new RefusedLaunch("this command was launched before and offers no new worktree: call reset_lane, then assign the lane again");
+  const move = worktreeMove(flags, second);
+  if (move) Object.assign(partial, movedTo(move, flags["recorded-head"]));
+  refuseTakenPath(move);
+  fs.writeFileSync(path.join(outDir, LAUNCHED), "");
+  if (second) fs.writeFileSync(path.join(outDir, LAUNCHED_AGAIN), "");
+  return { second };
+}
+
 // Steps 2-3. Returns whether the worktree was created by this invocation.
-function prepareWorktree({ repo, wt, branch, base, conflictBranch }) {
+function prepareWorktree({ repo, wt, branch, base, conflictBranch, force = false }) {
   git(repo, ["worktree", "prune"]);
   let fresh = false;
   if (!fs.existsSync(wt)) {
-    git(repo, branchExists(repo, branch) ? ["worktree", "add", wt, branch] : ["worktree", "add", "-b", branch, wt, base]);
+    const add = ["worktree", "add", ...(force ? ["--force"] : [])];
+    git(repo, branchExists(repo, branch) ? [...add, wt, branch] : [...add, "-b", branch, wt, base]);
     fresh = true;
   }
   assertWorktree(wt, branch);
@@ -2006,7 +2085,12 @@ export function agreedBaselineFailed(row, output, observation) {
     output.split(/\r?\n/).includes(observation);
 }
 
-async function laneIter(flags, outDir, partial) {
+async function laneTry(flags, outDir, partial, launch) {
+  const result = await laneIter(flags, outDir, partial, launch);
+  return { ...result, worktree: partial.worktree, ...(partial.moved && { moved: partial.moved }) };
+}
+
+async function laneIter(flags, outDir, partial, { second }) {
   const override = process.env.SPEC_RALPH_EXECUTOR_CMD;
   required(flags, ["repo", "worktree", "branch", "base", "prompt-file", "checks-file", "iter", "path-env", "hooks-dir",
     ...(override ? [] : ["executor", "executor-lane"])]);
@@ -2023,8 +2107,11 @@ async function laneIter(flags, outDir, partial) {
   const execTimeout = seconds(flags, "executor-timeout-sec", 1800);
   const setupTimeout = seconds(flags, "setup-timeout-sec", 900);
   const abs = (k) => flags[k] && path.resolve(flags[k]);
-  const [repo, wt, promptFile, hooksDir, executor, qaDir, mcpConfig] =
+  const [repo, lanePath, promptFile, hooksDir, executor, qaDir, mcpConfig] =
     ["repo", "worktree", "prompt-file", "hooks-dir", "executor", "qa-dir", "qa-mcp-config"].map(abs);
+  let wt = lanePath;
+  partial.worktree ??= lanePath;
+  if (flags["next-worktree"]) required(flags, ["recorded-head", "dropped-ref"]);
   const { branch, base, "conflict-branch": conflictBranch, "path-env": pathEnv } = flags;
   const checks = checkList(readJson(abs("checks-file"), "checks file"), `checks file ${abs("checks-file")}`);
   let testGlobs = [];
@@ -2065,6 +2152,17 @@ async function laneIter(flags, outDir, partial) {
   fs.rmSync(tagFileFor(childPidfile), { force: true });
   const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
 
+  const move = flags["checks-only"] ? null : worktreeMove(flags, second);
+  // the branch can have come back to its recorded head since the admission
+  partial.worktree = lanePath;
+  delete partial.moved;
+  if (move) {
+    Object.assign(partial, movedTo(move, flags["recorded-head"]));
+    refuseTakenPath(move);
+    wt = move.tree;
+    moveLane({ git, repo, branch, recordedHead: flags["recorded-head"], droppedRef: move.droppedRef, worktreesDir: path.dirname(move.tree) });
+  }
+
   const testLifecycle = flags["test-lifecycle"] === "1";
   const reproList = readRepros(abs("repros-file"));
   const judge = reproJudge(abs("repros-file"));
@@ -2072,7 +2170,7 @@ async function laneIter(flags, outDir, partial) {
   if (storedTests.length && branchExists(repo, branch) && commitWithTest(repo, flags["try-base"], branch, storedTests))
     moveBranchBack({ repo, wt, branch, start: flags["try-base"], conflictBranch });
 
-  const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch });
+  const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch, force: Boolean(move) });
   takeOut(wt, storedTests);
   const base_sha = (partial.base_sha = headSha(wt));
   const changedFrom = flags["changed-from"] || flags["diff-base"] || base_sha;
@@ -2481,6 +2579,8 @@ if (isMain())
     name: "lane-iter",
     pidfile: "lane.pid",
     flagNames: FLAGS,
-    body: laneIter,
+    body: laneTry,
+    screen: refuseSuperseded,
+    admit: admitLaunch,
     onStop: (outDir) => stopRecorded(path.join(outDir, "child.pid")),
   });
