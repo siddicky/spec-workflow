@@ -83,7 +83,7 @@ const everything = () => {
   return { refs: git(repo, "for-each-ref", "--format=%(refname) %(objectname)"), list, files: dirs.map((dir) => filesOf(dir, [".git", ".spec-ralph"])) };
 };
 // the command as an older tracker wrote it, and the output folder as an older runner leaves it
-const older = (command) => command.replace(/ '--(next-worktree|recorded-head|dropped-ref|after-interrupt)' '[^']*'/g, "");
+const older = (command) => command.replace(/ '--(next-worktree|recorded-head|dropped-ref|after-interrupt|assignment)' '[^']*'/g, "");
 const asOlderRunner = (lane) => fs.rmSync(path.join(lane.out_dir, "launched"), { force: true });
 
 async function refusedLaunch(lane, command) {
@@ -131,16 +131,17 @@ describe("a second launch without a reset", () => {
     await released("p22a");
     await reset(first);
     const next = await assign("T-2");
-    const second = await endedTry(next.command, "p22b", { before: commit("src/early.txt", "early"), late: commit("src/late-commit.txt", "late") });
+    const second = await endedTry(next.command, "p22b", { before: `${commit("src/early.txt", "early")}; git rev-parse HEAD > '${mark("p22b")}.sha'`, late: commit("src/late-commit.txt", "late") });
     const here = mark("p22.third");
     const ran = launch(next.command, `printf %s "$PWD" > '${here}'; ${write1("src/f2.txt")}`);
     assert.equal(ran.status, 0, ran.stderr);
     assert.notEqual(fs.readFileSync(here, "utf8"), second);
     assert.notEqual(fs.readFileSync(here, "utf8"), original);
+    assert.notEqual(second, original);
     assert.equal(branchHas(next.branch, "src/early.txt"), false);
-    const kept = git(repo, "for-each-ref", "--format=%(refname)", "refs/spec-ralph/dropped").split("\n")
-      .filter((ref) => ref.includes(`/${next.lane_id}/`) && branchHas(ref, "src/early.txt"));
-    assert.equal(kept.length, 1, "no backup ref names the commit");
+    const kept = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/spec-ralph/dropped").split("\n")
+      .filter((row) => row.includes(`/${next.lane_id}/`)).map((row) => row.split(" ")[1]);
+    assert.deepEqual(kept, [fs.readFileSync(`${mark("p22b")}.sha`, "utf8").trim()]);
     assert.equal(detached(second), true);
     const tip = git(repo, "rev-parse", next.branch);
     await released("p22b");

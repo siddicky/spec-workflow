@@ -31,7 +31,7 @@ import { gitReportedPath } from "../server/reference-oracle.mjs";
 import { parseEffectsLine, scanEffectSurface } from "../server/effect-surface.mjs";
 import { addsACase, changesCode, declaresACase, hasNewAssertion } from "../server/test-lifecycle.mjs";
 import { twinRunner } from "../server/test-reports.mjs";
-import { moveLane } from "../server/lane-retry.mjs";
+import { ASSIGNMENT_FILE, moveLane } from "../server/lane-retry.mjs";
 import { launchIdentity, recordOf, recordedRow, setupRow } from "../server/check-identity.mjs";
 import { checkResult, checkPassed, commandRunsFile, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, RUNTIME_CANNOT_START, nodeFailedEntries, isNodeRun, nodeReporterRefusal, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, STATIC_TOOLS, propertyBinding, propertyBindingRow, withOracleSnapshots } from "./check-delta.mjs";
 import { PROC_TAG_ENV, newProcTag, readTagFile, tagFileFor, groupAlive, stopTree } from "../companions/_shared/process-tree.mjs";
@@ -93,12 +93,14 @@ const FLAGS = [
   "declared-effects",
   // what a try needs to leave the lane's worktree behind: the path of a new one, the last recorded head of the lane's branch,
   // the ref that keeps what the branch drops, and "1" when the lane's last try was interrupted
-  "next-worktree", "recorded-head", "dropped-ref", "after-interrupt",
+  "next-worktree", "recorded-head", "dropped-ref", "after-interrupt", "assignment",
 ];
 
 export class InfraError extends Error {}
 class BusyError extends Error {}
 class RefusedLaunch extends InfraError {}
+// the output folder can be the one of the current assignment, so not even the refusal is written there
+class SupersededLaunch extends RefusedLaunch {}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -507,7 +509,7 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
     }
     process.stderr.write(`${name}: ${e instanceof InfraError ? e.message : e.stack}\n`);
     try {
-      if (!(e instanceof RefusedLaunch && fs.existsSync(resultFile))) writeJsonAtomic(resultFile, { ...partial, error: e.message, ...timing() });
+      if (!(e instanceof SupersededLaunch || (e instanceof RefusedLaunch && fs.existsSync(resultFile)))) writeJsonAtomic(resultFile, { ...partial, error: e.message, ...timing() });
     } catch {}
   } finally {
     release();
@@ -1803,15 +1805,25 @@ function worktreeMove(flags, second) {
 const movedTo = (move, recordedHead) => ({ worktree: move.tree, moved: { reason: move.reason, recorded_head: recordedHead } });
 
 // lstat: a link to nothing takes the path as well
-function refuseTakenPath(move, partial, recordedHead) {
+function refuseTakenPath(move) {
   if (!move || !fs.lstatSync(move.tree, { throwIfNoEntry: false })) return;
-  Object.assign(partial, movedTo(move, recordedHead));
   throw new RefusedLaunch(`${move.tree}, the new worktree of this try, exists already: call reset_lane, then assign the lane again`);
+}
+
+// the id that assign_lane_iteration wrote last, beside the lane's output folders
+function latestAssignment(outDir) {
+  try {
+    return fs.readFileSync(path.join(path.dirname(outDir), ASSIGNMENT_FILE), "utf8");
+  } catch {
+    return null;
+  }
 }
 
 // Refuses a launch that must change no tree and no ref, and marks the output folder as launched.
 function admitLaunch(flags, outDir, { replacedStale }, partial) {
   if (flags["checks-only"]) return { second: false };
+  if (flags.assignment && flags.assignment !== latestAssignment(outDir))
+    throw new SupersededLaunch("the lane was assigned again after this command was written: launch the command that the latest assignment returned, or call reset_lane, then assign the lane again");
   const has = (name) => fs.existsSync(path.join(outDir, name));
   let earlier = null;
   try {
@@ -1826,7 +1838,9 @@ function admitLaunch(flags, outDir, { replacedStale }, partial) {
   if (second && has(LAUNCHED_AGAIN)) throw new RefusedLaunch("this command was launched twice already: call reset_lane, then assign the lane again");
   if (second && !flags["next-worktree"])
     throw new RefusedLaunch("this command was launched before and offers no new worktree: call reset_lane, then assign the lane again");
-  refuseTakenPath(worktreeMove(flags, second), partial, flags["recorded-head"]);
+  const move = worktreeMove(flags, second);
+  if (move) Object.assign(partial, movedTo(move, flags["recorded-head"]));
+  refuseTakenPath(move);
   fs.writeFileSync(path.join(outDir, LAUNCHED), "");
   if (second) fs.writeFileSync(path.join(outDir, LAUNCHED_AGAIN), "");
   return { second };
@@ -2090,7 +2104,8 @@ async function laneIter(flags, outDir, partial, { second }) {
   const abs = (k) => flags[k] && path.resolve(flags[k]);
   const [repo, lanePath, promptFile, hooksDir, executor, qaDir, mcpConfig] =
     ["repo", "worktree", "prompt-file", "hooks-dir", "executor", "qa-dir", "qa-mcp-config"].map(abs);
-  let wt = (partial.worktree = lanePath);
+  let wt = lanePath;
+  partial.worktree ??= lanePath;
   if (flags["next-worktree"]) required(flags, ["recorded-head", "dropped-ref"]);
   const { branch, base, "conflict-branch": conflictBranch, "path-env": pathEnv } = flags;
   const checks = checkList(readJson(abs("checks-file"), "checks file"), `checks file ${abs("checks-file")}`);
@@ -2133,9 +2148,12 @@ async function laneIter(flags, outDir, partial, { second }) {
   const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
 
   const move = flags["checks-only"] ? null : worktreeMove(flags, second);
+  // the branch can have come back to its recorded head since the admission
+  partial.worktree = lanePath;
+  delete partial.moved;
   if (move) {
-    refuseTakenPath(move, partial, flags["recorded-head"]);
     Object.assign(partial, movedTo(move, flags["recorded-head"]));
+    refuseTakenPath(move);
     wt = move.tree;
     moveLane({ git, repo, branch, recordedHead: flags["recorded-head"], droppedRef: move.droppedRef, worktreesDir: path.dirname(move.tree) });
   }

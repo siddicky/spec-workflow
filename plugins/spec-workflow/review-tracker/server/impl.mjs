@@ -57,7 +57,7 @@ import { sourceFilesAt, transitiveClosure } from "./reachability.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
-import { LIST_BOUND, LIST_TIMEOUT_MS, RETRY_FLAGS, realPath } from "./lane-retry.mjs";
+import { ASSIGNMENT_FILE, LIST_BOUND, LIST_TIMEOUT_MS, RETRY_FLAGS, realPath } from "./lane-retry.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -5524,7 +5524,9 @@ export function registerImplTools(tools, H) {
   // worktrees of an earlier run of the same plan still checked out in a repo
   const leftoversIn = (repo, slug) => {
     const own = path.join(realPath(repo), ".spec-ralph", "worktrees");
-    return git(repo, ["worktree", "list", "--porcelain", "-z"]).split("\0\0").flatMap((record) => {
+    const records = git(repo, ["worktree", "list", "--porcelain", "-z"], { timeout: LIST_TIMEOUT_MS }).split("\0\0").filter(Boolean);
+    if (records.length > LIST_BOUND) throw new Error(`more than ${LIST_BOUND} worktrees`);
+    return records.flatMap((record) => {
       const fields = record.split("\0");
       const directory = fields.find((field) => field.startsWith("worktree "))?.slice(9);
       const branch = fields.find((field) => field.startsWith("branch "))?.slice(7);
@@ -5552,8 +5554,12 @@ export function registerImplTools(tools, H) {
         if (!(err instanceof ToolError)) throw err;
         problems.push(err.message);
       }
-      for (const { directory, owner, dirty } of leftoversIn(repo, slugOf(cfg.planPath))) {
-        problems.push(`leftover spec-ralph worktree ${directory} (repo ${repo}, run ${owner}, dirty: ${dirty}); inspect before removing`);
+      try {
+        for (const { directory, owner, dirty } of leftoversIn(repo, slugOf(cfg.planPath))) {
+          problems.push(`leftover spec-ralph worktree ${directory} (repo ${repo}, run ${owner}, dirty: ${dirty}); inspect before removing`);
+        }
+      } catch (err) {
+        problems.push(`leftover spec-ralph worktrees were not checked (repo ${repo}): ${err.message}`);
       }
     }
     const baseTable = sections(cfg.planText)["research bases"];
@@ -8915,6 +8921,8 @@ export function registerImplTools(tools, H) {
       }
       const fixedExe = cappedFixed.choice;
       fs.mkdirSync(outDir, { recursive: true });
+      // before the traces go: from here on the runner refuses the command of every earlier assignment
+      fs.writeFileSync(path.join(laneDir, ASSIGNMENT_FILE), dispatchId);
       // refuses the saved command of an earlier assignment, which would run in the worktree of the interrupted try
       if (afterInterrupt) fs.writeFileSync(path.join(outDir, "reassigned"), "");
       // a run with review_contract_version 0 uses the folder again after a reset: the traces of that launch go with its result
@@ -9061,6 +9069,7 @@ export function registerImplTools(tools, H) {
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         "--next-worktree", lane.next_worktree, "--recorded-head", recordedHead,
         "--dropped-ref", `refs/spec-ralph/dropped/${s.run8}/${lane.id}/${dispatchId}`,
+        "--assignment", dispatchId,
         ...(afterInterrupt ? ["--after-interrupt", "1"] : []),
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),

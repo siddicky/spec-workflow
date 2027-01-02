@@ -32,6 +32,8 @@ let repo, run, mainAtStart;
 const until = (file) => `n=0; while [ ! -e '${file}' ] && [ -d '${marks}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done`;
 const commit = (file, text) => `mkdir -p src; echo ${text} > ${file}; git add ${file}; git -c commit.gpgsign=false commit -qm ${text}`;
 const write1 = (file) => `mkdir -p src; echo own > ${file}`;
+const noteHead = (name) => `git rev-parse HEAD > '${mark(name)}.sha'`;
+const notedHead = (name) => fs.readFileSync(`${mark(name)}.sha`, "utf8").trim();
 
 async function appears(file, writerEnded = () => false) {
   for (let i = 0; i < 600 && !fs.existsSync(file) && !writerEnded(); i++) await new Promise((r) => setTimeout(r, 50));
@@ -131,7 +133,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
   test("P-1.2 a commit of the killed try is kept under a backup ref and leaves the branch", async () => {
     const first = await assign("T-2");
     laneBranches.push(first.branch);
-    const old = await killedTry(first, "p12", commit("src/early.txt", "early"), commit("src/late-commit.txt", "late"));
+    const old = await killedTry(first, "p12", `${commit("src/early.txt", "early")}; ${noteHead("p12")}`, commit("src/late-commit.txt", "late"));
     mainAsAtStart();
     await reset(first);
     const next = await assign("T-2");
@@ -141,7 +143,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     assert.equal(branchHas(first.branch, "src/early.txt"), false);
     const ref = dropped(next, next.attempt_id);
     const kept = tipOf(ref);
-    assert.equal(git(repo, "show", `${kept}:src/early.txt`), "early");
+    assert.equal(kept, notedHead("p12"));
     const lane = stateLane(next.lane_id);
     assert.ok(lane.history.some((h) => h.dropped_ref === ref && h.commit === kept), "the history holds the ref and its commit");
     assert.ok(lane.history.some((h) => h.worktree_from === old && h.worktree === lane.worktree && lane.worktree !== old), "the history holds both paths");
@@ -164,7 +166,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     await record(first);
     const reported = stateLane(first.lane_id).last_head_sha;
     const second = await assign("T-3");
-    const midRebase = [commit("src/mid.txt", "mid"), "git checkout -q --detach HEAD~1", commit("src/mid.txt", "other"), "other=$(git rev-parse HEAD)",
+    const midRebase = [commit("src/mid.txt", "mid"), noteHead("p14"), "git checkout -q --detach HEAD~1", commit("src/mid.txt", "other"), "other=$(git rev-parse HEAD)",
       `git checkout -q ${first.branch}`, `git rebase -q --apply $other >/dev/null 2>&1 || git diff --name-only --diff-filter=U > '${mark("p14")}.conflict'`,
       "echo resolved > src/mid.txt", "git add src/mid.txt"].join("; ");
     const old = await killedTry(second, "p14", midRebase);
@@ -174,7 +176,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     finish(next, write1("src/f3.txt"));
     assert.equal(tipOf(`${first.branch}~1`), reported);
     assert.equal(git(repo, "show", `${first.branch}:src/first.txt`), "own");
-    assert.equal(git(repo, "show", `${dropped(next, next.attempt_id)}:src/mid.txt`), "mid");
+    assert.equal(tipOf(dropped(next, next.attempt_id)), notedHead("p14"));
     const tip = tipOf(first.branch);
     const went = spawnSync("git", ["-C", old, "rebase", "--continue"], { env: { ...process.env, GIT_EDITOR: "true" } });
     assert.notEqual(went.status, 0);
@@ -194,7 +196,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     foreign = tipOf(first.branch);
     sh("git bisect start >/dev/null; git bisect bad HEAD >/dev/null; git bisect good HEAD~2 >/dev/null");
     const next = await assign("T-4");
-    const ran = await killedTry(next, "p15", commit("src/second.txt", "second")).catch((error) => error);
+    const ran = await killedTry(next, "p15", `${commit("src/second.txt", "second")}; ${noteHead("p15")}`).catch((error) => error);
     assert.equal(ran.message, undefined);
     assert.equal(branchHas(first.branch, "src/foreign.txt"), false, "src/foreign.txt is in a commit of the lane's branch");
     assert.equal(tipOf(dropped(next, next.attempt_id)), foreign);
@@ -217,7 +219,7 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     await record(next);
     const refs = held();
     assert.equal(refs.length, 2, JSON.stringify(refs));
-    assert.equal(git(repo, "show", `${refs[1].commit}:src/second.txt`), "second");
+    assert.equal(refs[1].commit, notedHead("p15"));
     for (const { dropped_ref: ref, commit: sha } of refs) assert.equal(tipOf(ref), sha);
   });
 

@@ -69,7 +69,7 @@ describe("an iteration after a recorded one", () => {
 
   test("P-3.3 a command of an older version runs to its end and its lane gets its next iteration", async () => {
     const first = await assign("T-3");
-    const command = first.command.replace(/ '--(next-worktree|recorded-head|dropped-ref|after-interrupt)' '[^']*'/g, "");
+    const command = first.command.replace(/ '--(next-worktree|recorded-head|dropped-ref|after-interrupt|assignment)' '[^']*'/g, "");
     assert.equal(ranIn(command, "src/other.txt"), first.worktree);
     await record(first);
     assert.equal((await assign("T-3")).iteration, 2);
