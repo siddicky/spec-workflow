@@ -31,8 +31,8 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 Four items are still open:
 
-1. A file can still get into a commit: a try that ends normally can leave a hidden process. Its late file can be in the next iteration's commit without any sign. Check commits for files that the builder did not write.
-2. A killed runner does not stop its builder: a builder whose runner was killed goes on running and costs money. It can hold the lane's port or write into its QA folder, or into the logs and test reports of a try that is launched again. End the process by hand.
+1. Even a try that ends normally can leave a hidden process. Its late file can be in the next iteration's commit without any sign. Check commits for files that the builder did not write.
+2. Today a builder whose runner was killed goes on running and costs money. It can hold the lane's port or write into its QA folder, or into the logs and test reports of a try that is launched again. End the process by hand.
 3. The agy, grok and muse companions can end an unrelated process that has the same inherited tag. Start the ended process again.
 4. The Rex cleanup at a close can end an unrelated process that got a recorded process id. Start the ended process again.
 
