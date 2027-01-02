@@ -5,6 +5,8 @@ import path from "node:path";
 
 export const LIST_BOUND = 1000;
 export const LIST_TIMEOUT_MS = 10_000;
+// the launch arguments that only a try of the lane itself takes: a rerun of its checks runs in the worktree that it left
+export const RETRY_FLAGS = ["--next-worktree", "--recorded-head", "--dropped-ref", "--after-interrupt"];
 
 const readText = (file) => {
   try {

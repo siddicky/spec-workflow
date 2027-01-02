@@ -57,6 +57,7 @@ import { sourceFilesAt, transitiveClosure } from "./reachability.mjs";
 import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, readBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 import { synthesizeCheckArgv } from "./runtime-proof-batch.mjs";
+import { LIST_BOUND, LIST_TIMEOUT_MS, RETRY_FLAGS, realPath } from "./lane-retry.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -2906,6 +2907,73 @@ export function registerImplTools(tools, H) {
     if (!memo) callScope.runs.set(s, (memo = { blockers: null, receipts: new Map(), env: new Map(), allReceipts: null, contractStatuses: null, assumptionStatuses: null }));
     return memo;
   };
+  // The paths a result of the lane's current try may name: the lane's own and those offered to the try.
+  const offeredTrees = (lane) => [lane.worktree, ...(lane.next_worktree ? [lane.next_worktree, `${lane.next_worktree}-again`] : [])];
+  // The worktree a lane has. Until its try is recorded that is the one its result.json says the runner used.
+  const laneTree = (lane) => {
+    if (lane.status !== "running" && lane.status !== "interrupted") return lane.worktree;
+    let used;
+    try {
+      used = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8")).worktree;
+    } catch {}
+    return offeredTrees(lane).includes(used) ? used : lane.worktree;
+  };
+  // The backup refs of the run's lane runners, copied into their lanes' histories: also those of a runner that was killed
+  // before it reported. Each read that is not complete is noted and made again at the next assignment, record or close.
+  const noteDroppedRefs = (s) => {
+    if (H.git) return true;
+    const prefix = `refs/spec-ralph/dropped/${s.run8}/`;
+    let complete = true;
+    for (const id of repoIds(s)) {
+      const out = git(repoPath(s, id), ["for-each-ref", `--count=${LIST_BOUND + 1}`, "--format=%(objectname) %(refname)", prefix], { allowFail: true, timeout: LIST_TIMEOUT_MS });
+      const rows = out === null ? null : out.split("\n").filter(Boolean);
+      if (rows === null || rows.length > LIST_BOUND) {
+        complete = false;
+        H.pushEvent(s, `the backup refs below ${prefix} were not read: ${rows === null ? "git for-each-ref failed" : `more than ${LIST_BOUND}`}`);
+        continue;
+      }
+      const held = new Map();
+      for (const row of rows) {
+        const [commit, ref] = row.split(" ");
+        const lane = s.lanes.find((l) => l.id === ref.slice(prefix.length).split("/")[0]);
+        if (!lane) continue;
+        if (!held.has(lane)) {
+          const full = lane.history.length > LIST_BOUND;
+          if (full) {
+            complete = false;
+            H.pushEvent(s, `lane ${lane.id} has more than ${LIST_BOUND} history rows: its backup refs were not added`);
+          }
+          held.set(lane, full ? null : new Set(lane.history.map((h) => h.dropped_ref)));
+        }
+        const refs = held.get(lane);
+        if (refs && !refs.has(ref)) lane.history.push({ ts: H.nowIso(), dropped_ref: ref, commit });
+      }
+    }
+    return complete;
+  };
+  // Every worktree of the run's lanes that is still on disk, old ones included.
+  const laneWorktrees = (s) => {
+    const rows = [];
+    let complete = true;
+    if (H.git) return { rows, complete };
+    const folder = realPath(sr(s, "worktrees"));
+    const namedFor = (lane) => new RegExp(`^${lane.id}(-${s.run8}-t\\d+.*|-(twin|mutation|reviewed|base))?$`);
+    for (const id of repoIds(s)) {
+      const out = git(repoPath(s, id), ["worktree", "list", "--porcelain", "-z"], { allowFail: true, raw: true, timeout: LIST_TIMEOUT_MS });
+      const records = out === null ? null : out.split("\0\0").filter(Boolean);
+      if (records === null || records.length > LIST_BOUND) {
+        complete = false;
+        H.pushEvent(s, `the worktrees of ${repoPath(s, id)} were not read: ${records === null ? "git worktree list failed" : `more than ${LIST_BOUND}`}`);
+        continue;
+      }
+      for (const record of records) {
+        const directory = record.split("\0")[0].slice("worktree ".length);
+        const lane = s.lanes.find((l) => namedFor(l).test(path.basename(directory)));
+        if (lane && path.dirname(directory) === folder && fs.existsSync(directory)) rows.push({ lane_id: lane.id, path: directory });
+      }
+    }
+    return { rows, complete };
+  };
   const implRuntimeTarget = (s, laneId, expected) => {
     const lane = laneId ? laneOf(s, laneId) : null;
     const wave = lane ? s.waves.find((w) => w.n === lane.wave) : needWave(s);
@@ -2917,7 +2985,7 @@ export function registerImplTools(tools, H) {
     const repos = repoIds(s).map((id) => {
       const rel = multi(s) ? repoOf(s, id).rel : ".";
       const own = lane && laneRepo(s, lane) === id;
-      const dir = own ? lane.worktree : lane && !fs.existsSync(mergeWt(s, id)) ? repoPath(s, id) : mergeWt(s, id);
+      const dir = own ? laneTree(lane) : lane && !fs.existsSync(mergeWt(s, id)) ? repoPath(s, id) : mergeWt(s, id);
       const head = own ? expected ?? lane.last_head_sha : lane ? waveBase(s, wave, id) : multi(s) ? expected?.[id] ?? wave.merge?.heads?.[id] : expected ?? wave.merge?.head_sha;
       // PD-10: a snapshot of a new-rules run leaves the recipe's secret files out by name, whatever the worktree's ignore rules say
       return { alias: aliasOf(s, id), rel, dir, head, exclude: secretFilesOf(s, id).map((f) => path.resolve(dir, f)) };
@@ -3414,12 +3482,13 @@ export function registerImplTools(tools, H) {
     return path.resolve(e);
   };
 
-  const git = (repo, args, { allowFail = false, env, raw = false } = {}) => {
+  const git = (repo, args, { allowFail = false, env, raw = false, timeout } = {}) => {
     if (H.git) return H.git(repo, args, { allowFail, env }); // test seam: the generated-sequence tests run without a repository
     const r = spawnSync("git", ["-C", repo, ...args], {
       encoding: "utf8",
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
       maxBuffer: 64 * 1024 * 1024,
+      timeout,
     });
     if (r.status !== 0) {
       if (allowFail) return null;
@@ -5455,11 +5524,14 @@ export function registerImplTools(tools, H) {
       .slice(0, 40) || "plan";
   // worktrees of an earlier run of the same plan still checked out in a repo
   const leftoversIn = (repo, slug) => {
+    const own = path.join(realPath(repo), ".spec-ralph", "worktrees");
     return git(repo, ["worktree", "list", "--porcelain", "-z"]).split("\0\0").flatMap((record) => {
       const fields = record.split("\0");
       const directory = fields.find((field) => field.startsWith("worktree "))?.slice(9);
       const branch = fields.find((field) => field.startsWith("branch "))?.slice(7);
       const prefix = `refs/heads/spec-ralph/${slug}-`;
+      if (directory && fields.includes("detached") && path.dirname(directory) === own && /^L-\d+$/.test(path.basename(directory)))
+        return [{ directory, owner: "unknown", dirty: "unknown" }];
       if (!directory || !branch?.startsWith(prefix)) return [];
       const owner = branch.slice(prefix.length).match(/^([a-f0-9]{8})\//)?.[1] ?? "unknown";
       const status = fs.existsSync(directory)
@@ -7576,7 +7648,7 @@ export function registerImplTools(tools, H) {
     if (lane.conflict_branch) {
       out.push("");
       out.push("## Merge conflict to resolve");
-      out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started${lane.start_from && task.last_branch && lane.start_from === task.last_branch ? " on top of an earlier lane's branch for this task (if that branch already holds the merge, nothing new was merged)" : ""}. Conflict markers it left are listed by the harness below (see also \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
+      out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started${task.last_branch && (lane.from_branch ?? lane.start_from) === task.last_branch ? " on top of an earlier lane's branch for this task (if that branch already holds the merge, nothing new was merged)" : ""}. Conflict markers it left are listed by the harness below (see also \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
       const prior = lastResult && isPlainObj(lastResult.conflict) ? lastResult.conflict : null;
       if (prior && typeof prior.failure === "string" && prior.failure) {
         const still = Array.isArray(prior.unresolved) ? prior.unresolved.filter((f) => typeof f === "string") : [];
@@ -8479,6 +8551,8 @@ export function registerImplTools(tools, H) {
       if (!lane.conflict_branch)
         return { ok: false, reason: `result.json skipped setup and baselines before the executor for a merge conflict, but lane ${lane.id} has no conflict branch` };
     }
+    if (r.worktree !== undefined && !offeredTrees(lane).includes(r.worktree))
+      return { ok: false, reason: `result.json names a worktree that the try was not offered: ${String(r.worktree).slice(0, 200)}` };
     if (typeof r.head_sha !== "string" || !r.head_sha)
       return { ok: false, reason: "result.json has no head_sha" };
     if (r.head_sha.includes("\0"))
@@ -8692,6 +8766,21 @@ export function registerImplTools(tools, H) {
       return sha256(JSON.stringify(result)) === entry.result_sha256 && !result.error && result.review_baseline?.cmd === task.review_rule.command;
     });
 
+  const commitOf = (repo, revision) => git(repo, ["rev-parse", "-q", "--verify", `${revision}^{commit}`], { allowFail: true });
+  // Where a new lane starts. One that goes on from an earlier lane of its task starts at the last head that a recorded try of
+  // that lane reported, not at whatever its branch holds now.
+  const startOfLane = (s, task, tr, wb) => {
+    if (!task.last_branch) return { start_from: wb };
+    const prior = s.lanes.find((l) => l.branch === task.last_branch);
+    const recorded = prior && (prior.last_head_sha ?? commitOf(repoPath(s, tr), prior.start_from));
+    return { start_from: recorded ?? task.last_branch, from_branch: task.last_branch };
+  };
+  const leftOutOf = (s, lane, tr) => {
+    if (!lane.from_branch || lane.start_from === lane.from_branch) return null;
+    const tip = commitOf(repoPath(s, tr), `refs/heads/${lane.from_branch}`);
+    return tip && tip !== lane.start_from ? tip : null;
+  };
+
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
@@ -8755,7 +8844,7 @@ export function registerImplTools(tools, H) {
           worktree: sr(s, "worktrees", `L-${n}`),
           branch: `spec-ralph/${s.slug}-${s.run8}/${task.id}-l${n}`,
           ...(multi(s) ? { repo: tr } : {}),
-          start_from: task.last_branch ?? wb,
+          ...startOfLane(s, task, tr, wb),
           conflict_branch: useConflict ? task.conflict_branch : null,
           port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
@@ -8776,6 +8865,8 @@ export function registerImplTools(tools, H) {
           status: "interrupted", // placeholder, set to running below
           history: [],
         };
+        const leftOut = leftOutOf(s, lane, tr);
+        if (leftOut) lane.history.push({ ts: H.nowIso(), from_branch: lane.from_branch, left_out: leftOut });
         s.lanes.push(lane);
         wave.lanes.push(lane.id);
       }
@@ -8790,6 +8881,7 @@ export function registerImplTools(tools, H) {
       const k = lane.status === "interrupted" && lane.current_iter > lane.iterations ? lane.current_iter : lane.iterations + 1;
       const laneDir = od(s, "lanes", lane.id);
       const dispatchId = crypto.randomUUID();
+      const afterInterrupt = lane.status === "interrupted" && lane.current_iter > 0;
       const outDir = path.join(laneDir, s.review_contract_version !== 0 && lane.status === "interrupted" && lane.current_iter > 0 ? `iter-${k}-${dispatchId}` : `iter-${k}`);
       const previous = lane.iterations;
       let lastResult = null;
@@ -8824,7 +8916,8 @@ export function registerImplTools(tools, H) {
       }
       const fixedExe = cappedFixed.choice;
       fs.mkdirSync(outDir, { recursive: true });
-      fs.rmSync(path.join(outDir, "result.json"), { force: true });
+      // a run with review_contract_version 0 uses the folder again after a reset: the traces of that launch go with its result
+      for (const name of ["result.json", "launched", "launched-again", "hooks", "executor.out", "lane.pid"]) fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
       const checksFile = path.join(laneDir, "checks.json");
       const checks = task.local_checks;
       const laneApproved = approvedEditsAt(task, waveBase(s, wave, laneRepo(s, lane)));
@@ -8903,6 +8996,10 @@ export function registerImplTools(tools, H) {
         attempt_id: dispatchId, iter: k, assigned_at: assignedAt, out_dir: outDir,
         executor_timeout_sec: effectiveTimeout, executor_timeout_reason: lane.executor_timeout_reason,
       });
+      // counted over the lane's assignments, so that no path is offered twice
+      lane.next_worktree = sr(s, "worktrees", `${lane.id}-${s.run8}-t${lane.attempts.length + 1}`);
+      lane.attempts.at(-1).next_worktree = lane.next_worktree;
+      const recordedHead = lane.last_head_sha ?? commitOf(repoPath(s, lr), lane.start_from) ?? lane.start_from;
       task.status = "active";
       // model routing (plan step 4): one decision per assignment, before the command is built. Off: nothing is recorded and the
       // settings are today's. Shadow: the decision is recorded and its `ran` is the fixed settings. Live: the command carries `ran`.
@@ -8961,6 +9058,9 @@ export function registerImplTools(tools, H) {
       });
       const args = [
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
+        "--next-worktree", lane.next_worktree, "--recorded-head", recordedHead,
+        "--dropped-ref", `refs/spec-ralph/dropped/${s.run8}/${lane.id}/${dispatchId}`,
+        ...(afterInterrupt ? ["--after-interrupt", "1"] : []),
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
         ...(exe && launchExe.model ? ["--executor-model", launchExe.model] : []),
@@ -9010,13 +9110,14 @@ export function registerImplTools(tools, H) {
       });
       const command = launchCommand(s, lane.launch_spec);
       H.pushEvent(s, `lane ${lane.id} (${task.id}) iteration ${k} assigned`);
+      noteDroppedRefs(s);
       H.saveRun(s);
       return {
         lane_id: lane.id,
         task_id: task.id,
         iteration: k,
         branch: lane.branch,
-        worktree: lane.worktree,
+        worktree: afterInterrupt ? lane.next_worktree : lane.worktree,
         start_from: lane.start_from,
         out_dir: outDir,
         prompt_file: promptFile,
@@ -9163,6 +9264,7 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
+      const tree = laneTree(lane);
       r = withoutRunsOfOtherTests(s, task, result);
       // The task may have retired a reproduction while deployment or review was in flight.
       const claims = s.runtime && pendingClaims.length ? laneRuntimeClaims(s, task, r.checks) : [];
@@ -9281,7 +9383,7 @@ export function registerImplTools(tools, H) {
       const emptyDiff = r.committed === false && Array.isArray(effResult.changed_files) && effResult.changed_files.length === 0 && !lane.conflict_branch;
       // an empty diff with a failing check is a different case from a step already on base: the executor did nothing
       // useful, so the lane iterates again (the next prompt says so); twice in a row it goes back to routing
-      const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
+      const lastEmpty = lane.history.findLast((row) => Array.isArray(row.failing))?.empty_diff === true;
       // the whole-lane empty diff keeps the empty-diff rules, so no commit fails only a lane that has a diff
       if (museOutcomeFailure)
         failing.push({ ac: "executor", cmd: "executor", exit: museOutcomeFailure.exit, reason: museOutcomeFailure.reason });
@@ -9356,6 +9458,11 @@ export function registerImplTools(tools, H) {
         lane.status = "checking";
         next = "assign_lane_iteration";
       }
+      if (tree !== lane.worktree) {
+        lane.history.push({ ts: H.nowIso(), worktree_from: lane.worktree, worktree: tree, reason: r.moved?.reason ?? null });
+        lane.worktree = tree;
+      }
+      noteDroppedRefs(s);
       H.pushEvent(s, `lane ${lane.id} iteration ${r.iter} recorded: ${failing.length ? `${failing.length} failing` : "all checks passed"} -> ${lane.status}`);
       pauseOnBinding(s, r.checks ?? [], `lane ${lane.id} iteration ${r.iter}`);
       H.saveRun(s);
@@ -12705,7 +12812,7 @@ export function registerImplTools(tools, H) {
       if (lane.status === "running" && resultExists(lane)) {
         let pre = null;
         try { pre = readJson(path.join(lane.out_dir, "result.json"), "result"); } catch {}
-        const now = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
+        const now = git(laneTree(lane), ["rev-parse", "HEAD"], { allowFail: true });
         if (pre?.head_sha && now !== pre.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${now ?? "(unreadable)"} is not the iteration's head ${pre.head_sha}: the head moved`);
       }
       if (!laneFinishedUnrecorded(s, lane)) throw new ToolError(`lane ${lane.id} is ${lane.status}${lane.status === "running" ? " with no usable result.json" : ""}: only a finished, unrecorded iteration's checks can be rerun (record_lane_iteration records a finished one)`);
@@ -12727,7 +12834,8 @@ export function registerImplTools(tools, H) {
       }
       const noCommit = executorRunFailure(s, r, lane);
       if (noCommit) throw new ToolError(`lane ${lane.id}: ${noCommit.reason}; rerunning the checks cannot change that (record it, or reset_lane)`);
-      const head = git(lane.worktree, ["rev-parse", "HEAD"], { allowFail: true });
+      const tree = laneTree(lane);
+      const head = git(tree, ["rev-parse", "HEAD"], { allowFail: true });
       if (!head || head !== r.head_sha) throw new ToolError(`lane ${lane.id}: the worktree head ${head ?? "(unreadable)"} is not the iteration's head ${r.head_sha}: the head moved`);
       const failing = (r.checks ?? []).filter((row) => !checkOk(row));
       if (!failing.length) throw new ToolError(`lane ${lane.id}: no check failed in iteration ${r.iter}; record it`);
@@ -12741,11 +12849,12 @@ export function registerImplTools(tools, H) {
       const superseded = prior ? [...(prior.superseded ?? []), { n: prior.n, dir: prior.dir, reason: prior.reason, at: prior.at }] : [];
       const dir = path.join(lane.out_dir, `rerun-${n}`);
       fs.mkdirSync(dir, { recursive: true });
-      const drop = new Set(["--baseline", "--repros-file", "--place-file", "--out-dir"]);
+      const drop = new Set(["--baseline", "--repros-file", "--place-file", "--out-dir", ...RETRY_FLAGS]);
       const base = lane.launch_spec?.args ?? [];
       if (!base.length) throw new ToolError(`lane ${lane.id} has no recorded launch arguments to rerun from`);
       const args = [];
       for (let i = 0; i < base.length; i++) { if (drop.has(base[i])) { i++; continue; } args.push(base[i]); }
+      args[args.indexOf("--worktree") + 1] = tree;
       args.push("--out-dir", dir, "--checks-only", "1", "--expect-head", head);
       const spec = { bin: "lane-iter.mjs", args, out: path.join(dir, "lane-iter.out"), err: path.join(dir, "lane-iter.err") };
       const entry = { n, pending: true, iter: r.iter, head_sha: head, dir, reason: params.reason, by: params.by ?? "operator", at: H.nowIso(),
@@ -12817,7 +12926,7 @@ export function registerImplTools(tools, H) {
         attester_effort: { type: "string", description: "default: kept when the attester is unchanged, else the build effort for that vendor" },
         reason: { type: "string", maxLength: 2000, description: "why (kept in executor_changes and the event log)" },
         by: { type: "string", maxLength: 200, description: "who asked for it (default: operator)" },
-        repin_lanes: { type: "boolean", description: "also move every existing lane with nothing in flight ('interrupted' or 'checking', not visual) to the run's executor after this call: it drops its executor_pinned and its next iteration (an interrupted one re-dispatched in the same worktree) runs on the new executor; lane.executor_repins keeps what it ran on before. Works when the settings themselves do not change. A 'running' or 'attesting' lane is not moved" },
+        repin_lanes: { type: "boolean", description: "also move every existing lane with nothing in flight ('interrupted' or 'checking', not visual) to the run's executor after this call: it drops its executor_pinned and its next iteration (an interrupted one re-dispatched in a new worktree) runs on the new executor; lane.executor_repins keeps what it ran on before. Works when the settings themselves do not change. A 'running' or 'attesting' lane is not moved" },
       },
     },
     run(params) {
@@ -12962,7 +13071,7 @@ export function registerImplTools(tools, H) {
 
   tools.reset_lane = {
     description:
-      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration reuses the worktree and does not count the interrupted iteration. Refuses when the iteration already finished (record it instead), unless its result only says the runner failed (record_lane_iteration refuses that one: reset, then assign again). A lane with no iteration in flight, between iterations ('checking') or awaiting attestation ('attesting'), has no runner to interrupt: it is retired as 'returned' and its task goes back to routing with the lane's branch kept (resolve_task it, or assign_lane_iteration / route_wave it again: the new lane continues from that branch); an attestation still running for it is ignored. Also accepts an unmerged 'done' lane blocked by stale or invalid divergent merge-base diff evidence (retiring it to 'returned', clearing any pending unrecorded wave merge assignment, and restoring any reproductions retired by a revoked operator acceptance).",
+      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration does not count the interrupted iteration; its try runs in a new worktree, with the lane's branch back at its last recorded head (commits that this drops are kept under refs/spec-ralph/dropped/), and the old worktree stays on disk. Refuses when the iteration already finished (record it instead), unless its result only says the runner failed (record_lane_iteration refuses that one: reset, then assign again). A lane with no iteration in flight, between iterations ('checking') or awaiting attestation ('attesting'), has no runner to interrupt: it is retired as 'returned' and its task goes back to routing with the lane's branch kept (resolve_task it, or assign_lane_iteration / route_wave it again: the new lane continues from that branch); an attestation still running for it is ignored. Also accepts an unmerged 'done' lane blocked by stale or invalid divergent merge-base diff evidence (retiring it to 'returned', clearing any pending unrecorded wave merge assignment, and restoring any reproductions retired by a revoked operator acceptance).",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     async run(params) {
       const s0 = loadImpl(params.run_id);
@@ -13033,7 +13142,7 @@ export function registerImplTools(tools, H) {
       }
       H.pushEvent(s, `lane ${lane.id} reset (iteration ${lane.current_iter}, ${killed} process group(s) killed)`);
       H.saveRun(s);
-      return { lane_id: lane.id, status: "interrupted", killed, note: "assign_lane_iteration re-dispatches the same iteration in the same worktree" };
+      return { lane_id: lane.id, status: "interrupted", killed, note: "assign_lane_iteration re-dispatches the same iteration in a new worktree, from the lane's last recorded head" };
     },
   };
 
@@ -13906,7 +14015,7 @@ export function registerImplTools(tools, H) {
     repo: id, surface: measureEffects(s, { repo: id, base: repoOf(s, id).base_sha, head: finalHead(s, id) }), verdicts: effectVerdicts(s, id),
   })));
 
-  function writeReport(s, shipped) {
+  function writeReport(s, shipped, worktrees) {
     const md = [];
     md.push(`# spec-ralph report: ${s.slug}`, "");
     // PD-1: a run created under the legacy test rules says so on the first line after the title; it has no proof section
@@ -13970,6 +14079,9 @@ export function registerImplTools(tools, H) {
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
     if (s.routing) md.push(...routingReportLines(s));
+    if (worktrees.rows.length || !worktrees.complete)
+      md.push("", "## Worktrees to remove", "", ...worktrees.rows.map((w) => `- ${w.lane_id}: \`${w.path}\``),
+        ...(worktrees.complete ? [] : ["", "This list is not complete: see the events of the run."]));
     const open = s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped");
     md.push("", "## Unresolved items", "");
     if (!open.length) md.push("none");
@@ -14212,7 +14324,10 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `run closed: ${params.outcome}${s.close_reason ? ` (${s.close_reason})` : ""}`);
       syncContainerRuns(s);
       const shipped = s.ship_decision ? shipStateAtClose(s, gateFindings) : null;
-      const report = writeReport(s, shipped);
+      const refsRead = noteDroppedRefs(s);
+      const onDisk = laneWorktrees(s);
+      const worktrees = { rows: onDisk.rows, complete: onDisk.complete && refsRead };
+      const report = writeReport(s, shipped, worktrees);
       H.saveRun(s);
       syncWorkspace(s);
       keepCopy(s);
@@ -14225,6 +14340,8 @@ export function registerImplTools(tools, H) {
         open_risks: RE.openRisks(s),
         ...(shipped ? shipCloseFields(s, shipped.items, shipped.questions) : {}),
         report,
+        ...(worktrees.rows.length ? { worktrees_to_remove: worktrees.rows } : {}),
+        ...(worktrees.complete ? {} : { worktree_list_incomplete: true }),
         integration_branch: multi(s) ? null : s.integration_branch,
         head_sha: multi(s) ? null : s.final_head,
         ...(multi(s) ? { repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, head_sha: s.final_heads[id] }])) } : {}),
