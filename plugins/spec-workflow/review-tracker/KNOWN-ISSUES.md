@@ -4,8 +4,8 @@
 
 An interrupted try and a second launch now get a new worktree. These four items are still open.
 
-1. **Late files after a normal end.** Still open: a try that ends normally can leave a hidden process. Its late file can be in the next iteration's commit without any sign. Check the commit, remove the file and end the process by hand.
-2. **Builders that stay alive.** Still open: a builder whose runner was killed goes on running and costs money. It can hold the lane's port or write into its QA folder, or into the logs and test reports of a try that is launched again. End the process by hand.
+1. **Late files after a normal end.** As before, a try that ends normally can leave a hidden process. Its late file can be in the next iteration's commit without any sign. Check the commit, remove the file and end the process by hand.
+2. **Builders that stay alive.** As before, a builder whose runner was killed goes on running and costs money. It can hold the lane's port or write into its QA folder, or into the logs and test reports of a try that is launched again. End the process by hand.
 3. **Companions and inherited tags.** The agy, grok and muse companions can end an unrelated process that has the same inherited tag. Start the ended process again.
 4. **Rex cleanup and process ids.** The Rex cleanup at a close can end an unrelated process that got a recorded process id. Start the ended process again.
 
