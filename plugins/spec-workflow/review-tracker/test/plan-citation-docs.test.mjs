@@ -18,6 +18,13 @@ const VERDICT_RULE = "In a plan review, a fix for a finding with no pin is judge
 const ADOPTION_RULE = "A finding recorded with `coverage: true` can be adopted on such a citation; a finding about how code behaves still needs a receipt or a pin.";
 const RECEIPT_EXCEPTION = "In a plan review, a fix verdict on a finding with no pin and the adoption of a finding marked `coverage: true` take a plan line (`plan:<line>`) and no receipt.";
 const FIXED_BY = "fixed by rattle-s6-tracker-fixes (0.44.0 / 1.44.0)";
+const SKILL_MINIMUM = "1.53.0";
+const OPEN_ITEMS = [
+  "a try that ends normally can leave a hidden process",
+  "a builder whose runner was killed goes on running",
+  "can end an unrelated process that has the same inherited tag",
+  "can end an unrelated process that got a recorded process id",
+];
 
 const readText = (...parts) => fs.readFileSync(path.join(...parts), "utf8");
 const readJson = (...parts) => JSON.parse(readText(...parts));
@@ -108,22 +115,22 @@ test("P-7.2 the five known issues, and no other row of their files, name this sp
 
 test("P-14.1 the manifests, the marketplace entry, the server, the release notes and the skills agree on the version", async () => {
   for (const dir of ["", ".claude-plugin", ".codex-plugin", ".antigravity-plugin"]) {
-    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.54.0", dir || "plugin root");
+    assert.equal(readJson(PLUGIN_ROOT, dir, "plugin.json").version, "0.54.1", dir || "plugin root");
   }
   const entry = readJson(REPO_ROOT, ".claude-plugin", "marketplace.json").plugins.find((plugin) => plugin.name === "spec-workflow");
-  assert.equal(entry.version, "0.54.0");
-  includes(entry.description, "(tracker 1.53.0)");
+  assert.equal(entry.version, "0.54.1");
+  includes(entry.description, "(tracker 1.53.1)");
   const { server_version } = await tools.list_runs.run({});
-  assert.equal(server_version, "1.53.0");
+  assert.equal(server_version, "1.53.1");
   assert.equal(readJson(TRACKER_ROOT, "server", "package.json").version, server_version);
   const lock = readJson(TRACKER_ROOT, "server", "package-lock.json");
   assert.deepEqual([lock.version, lock.packages[""].version], [server_version, server_version]);
   const releases = visible(PLUGIN_ROOT, "README.md").filter((line) => /^## \d/.test(line));
-  assert.match(releases[0], /^## 0\.54\.0 .*\(review-tracker 1\.53\.0\)$/);
-  assert.match(releases[1], /^## 0\.53\.0 /);
+  assert.match(releases[0], /^## 0\.54\.1 .*\(review-tracker 1\.53\.1\)$/);
+  assert.match(releases[1], /^## 0\.54\.0 /);
   for (const name of ["spec-ralplan", "spec-ralph", "spec-flow"]) {
     const minimums = readText(PLUGIN_ROOT, "skills", name, "SKILL.md").match(/\b1\.5\d\.\d+/g);
-    assert.deepEqual([...new Set(minimums)], [server_version], name);
+    assert.deepEqual([...new Set(minimums)], [SKILL_MINIMUM], name);
   }
 });
 
@@ -136,9 +143,20 @@ test("P-14.1 each of the three skills asks for the version and the effect_surfac
     ["spec-flow", /`capabilities` must include [^.]*`"effect_surface"`/],
   ]) {
     const text = readText(PLUGIN_ROOT, "skills", name, "SKILL.md");
-    includes(text, 'min_server_version: "1.53.0"');
+    includes(text, `min_server_version: "${SKILL_MINIMUM}"`);
     assert.match(text, preflight, name);
   }
+});
+
+test("P-4.1 the 0.54.1 release notes and the known issues name the four open items", () => {
+  const readme = visible(PLUGIN_ROOT, "README.md");
+  const notes = section(readme, readme.find((line) => line.startsWith("## 0.54.1 "))).join("\n");
+  const knownIssues = section(visible(TRACKER_ROOT, "KNOWN-ISSUES.md"), "## A new worktree for a new try (tracker 1.53.1)").join("\n");
+  for (const item of OPEN_ITEMS) {
+    includes(notes, item);
+    includes(knownIssues, item);
+  }
+  includes(notes, "`reset_lane`");
 });
 
 const SPECS = path.join(".claude", "specs");

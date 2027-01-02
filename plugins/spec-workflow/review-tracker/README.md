@@ -62,6 +62,12 @@ The automatic container checks of a lane or a merge run on one deployment. Claim
 - **Whole-suite guard (`companions/_shared/no-test-run.mjs`).** In a repo with more than `MAX_FILES` (15) test files the hook also blocks `vitest`, `jest`, `pytest`, `phpunit` and `pest` without a test file, or with a directory, a glob or a missing path, also behind `npx`, `pnpm`, `uv run` and similar. In every repo it blocks more than 15 named files, or more than half of the test files of a folder with at least 3. Allowed are a few named files, a test-name selector, a run of related or changed tests, a listing, and `SPEC_RALPH_ALLOW_FULL_SUITE=1`, which does not lift the rules for `node --test` and `run-all.sh`.
 - **Edge fakes.** `EDGE_FAKES_RULE` in `server/prompts.mjs` is in the test rules of every executor prompt. An in-memory fake for an injected file, network or clock is no finding when an edge or integration check covers the real wiring; a mock of the unit under test is one.
 
+## A new worktree for a new try (1.53.1)
+
+- **When.** `assign_lane_iteration` offers every command a new path, the last recorded head and the name of a backup ref. `bin/lane-iter.mjs` moves the lane after an interrupted try, on a second launch, or when the branch is not at the recorded head.
+- **How (`server/lane-retry.mjs`).** Each worktree of the build that holds the lane's branch is detached where it stands, without Git running in it. An unfinished rebase or bisect there is dropped, so that it cannot take the branch back. When the branch is not at the recorded head, its tip is kept under the backup ref and the branch goes back. A tree outside the build that holds the branch stops the try before anything changes.
+- **After.** The runner makes the new worktree as for a first try and writes its path to `result.json`. `record_lane_iteration` stores it as the lane's worktree. The old one stays on disk and is listed at the close.
+
 ## Acceptance contracts (1.33.0)
 - **Capability.** A 1.33.0 server lists `"acceptance_contracts"` in `list_runs.capabilities`.
 - **Contract block format (`server/contract.mjs`, `bin/contract-check.mjs`).** Each AC under a spec's `## Acceptance criteria` carries a fenced ```` ```contract ```` YAML block parsed with duplicate keys rejected (`uniqueKeys: true`):

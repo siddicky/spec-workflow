@@ -2,7 +2,7 @@
   "schema_version": 1,
   "repos": {
     "repo": {
-      "synced": "246b6eb56bf5b4a09c51cf5963a3a49cd97721ce"
+      "synced": "0d6a242380b43455d93ac6811817a7636121358f"
     }
   },
   "items": [
@@ -12,8 +12,8 @@
       "symbol": "attesterOwnRows",
       "definition": "^function attesterOwnRows\\(text\\) \\{$",
       "lines": [
-        1971,
-        1990
+        1972,
+        1991
       ]
     },
     {
@@ -22,8 +22,8 @@
       "symbol": "EARLIER_OK_RE",
       "definition": "^const EARLIER_OK_RE = /\\^EARLIER T-\\\\d\\+\\\\/L-\\\\d\\+\\\\/J-\\\\d\\+: OK\\(\\?:\\\\s\\*\\[—–\\]\\|\\\\s\\+-\\+\\)\\\\s\\+\\(\\\\S\\.\\*\\)\\$/;$",
       "lines": [
-        1993,
-        1993
+        1994,
+        1994
       ]
     },
     {
@@ -32,8 +32,8 @@
       "symbol": "the parser rule that marks an OK line",
       "definition": "^MD_EARLIER_OKS\\.inline\\.ruler\\.before\\(\"text\", EARLIER_OK_START, \\(state, silent\\) => \\{$",
       "lines": [
-        1997,
-        2007
+        1998,
+        2008
       ]
     },
     {
@@ -42,8 +42,8 @@
       "symbol": "earlierOksInText",
       "definition": "^function earlierOksInText\\(text\\) \\{$",
       "lines": [
-        2012,
-        2026
+        2013,
+        2027
       ]
     },
     {
@@ -52,8 +52,8 @@
       "symbol": "readEarlierAnswers",
       "definition": "^function readEarlierAnswers\\(\\{ text, verdictAt, asked \\}\\) \\{$",
       "lines": [
-        2030,
-        2043
+        2031,
+        2044
       ]
     },
     {
@@ -62,8 +62,8 @@
       "symbol": "reviewOfLastIteration",
       "definition": "^    const reviewOfLastIteration = \\(lane\\) => \\{$",
       "lines": [
-        3790,
-        3796
+        3863,
+        3869
       ]
     },
     {
@@ -72,8 +72,8 @@
       "symbol": "clearedByLaterReview",
       "definition": "^    const clearedByLaterReview = \\(s, flag\\) => \\{$",
       "lines": [
-        3798,
-        3806
+        3871,
+        3879
       ]
     },
     {
@@ -82,8 +82,8 @@
       "symbol": "openTestFlags",
       "definition": "^    const openTestFlags = \\(s, task\\) => \\{$",
       "lines": [
-        3807,
-        3832
+        3880,
+        3905
       ]
     },
     {
@@ -92,8 +92,8 @@
       "symbol": "earlierFlagsToAsk",
       "definition": "^  const earlierFlagsToAsk = \\(s, lane, attestBase\\) => \\{$",
       "lines": [
-        9542,
-        9553
+        9664,
+        9675
       ]
     },
     {
@@ -102,8 +102,8 @@
       "symbol": "record_lane_attest reads the answers",
       "definition": "^      const earlierFlags = readEarlierAnswers\\(\\{ text, verdictAt, asked: lane\\.attest\\.earlier_flags \\?\\? \\[\\] \\}\\);$",
       "lines": [
-        9917,
-        9917
+        10039,
+        10039
       ]
     },
     {
@@ -112,8 +112,8 @@
       "symbol": "record_lane_attest stores the answers",
       "definition": "^        \\.\\.\\.\\(earlierFlags\\.length \\? \\{ earlier_flags: earlierFlags \\} : \\{\\}\\),$",
       "lines": [
-        10077,
-        10077
+        10199,
+        10199
       ]
     }
   ],

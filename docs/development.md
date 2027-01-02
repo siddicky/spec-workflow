@@ -23,6 +23,7 @@ plugins/spec-workflow/
       env-preflight.mjs               the preflight's end-to-end check of an approved recipe
       workspace.mjs                   workspace discovery, state.json, file locks
       ports.mjs                       lane port registry
+      lane-retry.mjs                  moves a lane off its worktree before a new try, and keeps the commits that this drops
       gate-model.mjs                  plan-review gate decisions
       run-records.mjs                 plugin version, and the copies of build records in the state folder
       ship-record.mjs                 what did not converge, owner questions, report sections of the ship decision (pure)
@@ -87,6 +88,10 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `build-loop-container-fail-e2e.test.mjs` | Container check failure cannot be masked by a passing host check |
 | `build-loop-plan-adherence-e2e.test.mjs` | `plan_adherence` hold, `auto: true` refusal, and `answer_plan_hold` resolution |
 | `build-loop-governance-e2e.test.mjs` | Shared-file conflict serialization, uncommitted executor work, and `reset_lane` |
+| `lane-fresh-tree.test.mjs` | A try after a killed runner or a foreign commit runs in a new worktree: late files, backup refs, the branch, the operator's checkout, the close list |
+| `lane-relaunch.test.mjs` | A command that is launched again: the new worktree, the refusals, a finished result |
+| `lane-ordinary-retry.test.mjs` | A try after a recorded one keeps its worktree, and a command of an older version still runs |
+| `lane-superseded-launch.test.mjs` | The command of a superseded assignment is refused |
 | `no-test-run-hook.test.mjs` | `no-test-run.mjs` / `no-test-run.sh` PreToolUse hook rules and exit codes |
 | `no-test-run-multi-runner.test.mjs` | The same hook for `vitest`, `jest`, `pytest`, `phpunit` and `pest`: bare runs behind launchers, named files, selectors, small repos, the override |
 | `no-test-run-launcher-boundary.test.mjs` | The hook counts no test files outside the worktree that a launcher's directory names |
@@ -107,7 +112,7 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `plan-citation-verdict.test.mjs` | FIXED, PARTIAL and NOT-FIXED from a plan line on a finding with no pin: `attest`, `record_result`, the gate, and how long a FIXED counts |
 | `plan-citation-adoption.test.mjs` | `adjudicate` ADOPTED from a plan line on a finding whose every report is marked `coverage` |
 | `plan-citation-prompt.test.mjs` | What the attest prompt and `next_action` ask for on a finding with no pin |
-| `plan-citation-docs.test.mjs` | The plan-citation rule in the skill, the tracker README and the `attest` description, the known-issues rows, version agreement, the capability that the skills require, no drift of the four guards on the tracker's code, unchanged dependencies |
+| `plan-citation-docs.test.mjs` | The plan-citation rule in the skill, the tracker README and the `attest` description, the known-issues rows, version agreement, the capability that the skills require, the open items in the release notes and known issues, no drift of the four guards on the tracker's code, unchanged dependencies |
 | `oracle-headings.test.mjs` | A plan with a second "Reference oracles" heading is refused |
 | `oracle-unread-lines.test.mjs` | Every oracle declaration that the section's reader does not get is reported; comments, fences and table rows are not |
 | `oracle-unread-repro-template-prefix.test.mjs` | Unread declarations beside template attributes whose value holds `<!--`, and a field name split by a tag |
