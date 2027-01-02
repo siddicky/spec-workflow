@@ -10,6 +10,9 @@
 //   nothing about the definitions those rules read. An approval also settles a pair in which neither attempt has a full hash; the
 //   recorder never writes an approval without full hashes. A pair prints one line at most:
 //     <slug> <KI>: <attempt> -> <attempt>: changed <the description, rule names, or the text of Rules.tla>
+//       when both attempts recorded what their rules read (rule_reads), each definition that differs is named `<name> in <file>`
+//       in the same line, and each `.tla` file below the top of the model that differs is named `the model file <file>`, unless the
+//       later one has a reads_approval of exactly its own definitions
 //       a rule that only one of them has is named too; the text of Rules.tla is named when the two files differ, no rule is named, and
 //       the description changed or every full hash is that file's
 //     <slug> <KI> <attempt>: cannot be compared: <why>
@@ -25,10 +28,15 @@
 //   An approval counts when all its parts are there and are those of its own attempt: by the full hashes when any rule has one (then
 //   all must), else by the shorter ones, which end at a rule's first blank line. A whole approval of other rules or of another
 //   description does not count; its attempt is listed as one that cannot be compared when its pair prints no line.
+//   A decided attempt with a baseline_approval and an approval that counts starts the history anew: it is not compared with the
+//   attempts before it, and an id in its `missing` is not listed as one that cannot be read. Without such an approval the
+//   baseline_approval changes nothing.
 //   Results are read here and not with readAttempts, which lists the folder again and takes one that is gone by then as empty.
 //   Exit 0: nothing to list. Exit 1: the list was printed. Exit 2: usage error or internal error.
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { changedDefinitions, changedModules } from "./rule-reads.mjs";
 import { approvalToken, orderAttempts, recordedRules } from "./guard-record.mjs";
 
 const USAGE = "usage: guard-changes.mjs <specs dir>";
@@ -211,6 +219,7 @@ const isDecided = ({ outcome, checker }) => RESULT_OUTCOMES.includes(outcome) &&
 const hasWholeApproval = ({ property_approval: approval }) =>
   approval !== undefined && APPROVAL_PARTS.every((part) => approval[part] !== undefined);
 const isApproved = (record) => hasWholeApproval(record) && record.property_approval.token === ownToken(record);
+const startsBaseline = (record) => isDecided(record) && isApproved(record) && isObject(record.baseline_approval);
 const approvesOthers = (record) => hasWholeApproval(record) && !isApproved(record);
 const hasFullHash = (record) => recordedRules(record).some((rule) => rule[FULL_HASH] !== undefined);
 const fullHashesCoverFile = (record) => recordedRules(record).every((rule) => rule[FULL_HASH] === rulesFileHash(record));
@@ -252,8 +261,18 @@ function comparePair(earlier, later) {
   return { changed: [], problem: scopes.includes("none") ? SHORT_HASHES_UNDECIDED : FULL_HASHES_UNDECIDED };
 }
 
+function changedReads(earlier, later) {
+  const [was, now] = [earlier, later].map((record) => record.rule_reads);
+  if (!isObject(was) || !isObject(now) || isDeepStrictEqual(later.reads_approval?.definitions, now.definitions)) return [];
+  const definitions = isObject(was.definitions) && isObject(now.definitions) ? changedDefinitions(was.definitions, now.definitions) : [];
+  const below = changedModules(earlier.model, later.model).filter((name) => name.includes("/"));
+  return [...definitions.map(({ name, file }) => `${name} in ${file}`), ...below.map((name) => `the model file ${name}`)];
+}
+
 function pairFinding(guard, earlier, later) {
-  const { changed, problem } = comparePair(earlier, later);
+  const compared = comparePair(earlier, later);
+  const { problem } = compared;
+  const changed = [...compared.changed, ...changedReads(earlier, later)];
   if (problem) return `${guard} ${later.attempt}: cannot be compared: ${problem}`;
   return changed.length ? `${guard}: ${earlier.attempt} -> ${later.attempt}: changed ${changed.join(", ")}` : null;
 }
@@ -268,17 +287,26 @@ function entryFindings(entryDir, slug, id) {
   const findings = names
     .filter((name) => !attemptIds.includes(name) && holdsRecording(path.join(entryDir, name)))
     .map((name) => `${guard} ${name}: cannot be compared: the folder name is not an attempt id`);
+  const unreadableLines = new Map();
+  const accepted = new Set();
   let earlier = null;
   for (const attempt of attemptIds) {
     const { record, problem: unreadable } = readAttempt(entryDir, attempt);
     const isInPair = record && isDecided(record);
-    const finding = isInPair && earlier ? pairFinding(guard, earlier, record) : null;
+    const isNewStart = isInPair && startsBaseline(record);
+    if (isNewStart) {
+      const { missing } = record.baseline_approval;
+      for (const lost of Array.isArray(missing) ? missing : []) accepted.add(unreadableLines.get(lost));
+    }
+    const finding = isInPair && earlier && !isNewStart ? pairFinding(guard, earlier, record) : null;
     const why = unreadable ?? (!finding && approvesOthers(record) ? APPROVES_OTHERS : null);
+    const notCompared = why && `${guard} ${attempt}: cannot be compared: ${why}`;
+    if (unreadable) unreadableLines.set(attempt, notCompared);
     if (finding) findings.push(finding);
-    if (why) findings.push(`${guard} ${attempt}: cannot be compared: ${why}`);
+    if (notCompared) findings.push(notCompared);
     else if (isInPair) earlier = record;
   }
-  return findings;
+  return findings.filter((line) => !accepted.has(line));
 }
 
 function evidenceFindings(specsDir, folder) {

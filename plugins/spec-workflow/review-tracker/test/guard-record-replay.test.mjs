@@ -274,7 +274,7 @@ test("P-6.2 a replay that disagrees takes the pass back, under the publication l
   const passed = await guard.record();
   assertPassed(passed);
   const { date } = passed.result;
-  assert.equal(guard.status(), `guarded ${date}`);
+  assert.equal(guard.status(), `guarded (model only) ${date}`);
   const inRepo = (file) => path.relative(repo.dir, file);
 
   const beforeAgreement = snapshot(repo.dir);
@@ -345,7 +345,7 @@ test("P-6.3 a guard with no conformance folder is recorded as before, but for th
   assertPassed(recorded);
   const { date } = recorded.result;
   assert.match(date, /^\d{4}-\d\d-\d\d$/);
-  assert.equal(guard.status(), `guarded ${date}`);
+  assert.equal(guard.status(), `guarded (model only) ${date}`);
 
   const head = guard.repo.head();
   const synced = JSON.parse(read(path.join(guard.modelDir, "Coverage.json"))).repos.repo.synced;
@@ -367,7 +367,6 @@ test("P-6.3 a guard with no conformance folder is recorded as before, but for th
 - Evidence classes:
   - model checker: model checked
   - counterexample replay: not run
-  - implementation verifier: unavailable (no implementation verifier configured)
   - model and code: model not compared with the code
   - mutation: not run
 - Date: ${date}

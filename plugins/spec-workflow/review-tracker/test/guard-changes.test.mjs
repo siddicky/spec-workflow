@@ -701,7 +701,7 @@ function makeRecorder() {
       delete childEnv.TLC_FORCE_CONTAINER;
       if (custom) childEnv.TLC_CMD = custom;
       const args = [GUARD_RECORD, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()];
-      const { stdout, stderr } = spawnSync(process.execPath, [...args, ...(token ? ["--approve-property", token] : [])], {
+      const { stdout, stderr } = spawnSync(process.execPath, [...args, ...(token ? ["--approve-property", token, "--go", "Approved"] : [])], {
         encoding: "utf8", env: childEnv,
       });
       assert.ok(attempts().length > 0, stdout + stderr);

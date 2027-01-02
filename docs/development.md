@@ -126,6 +126,15 @@ node --test plugins/spec-workflow/review-tracker/test/*.test.mjs
 | `guard-bounds-approval.test.mjs` | `guard-record.mjs`: changed constants are blocked until their token is given, older attempts as the baseline |
 | `guard-conformance-current.test.mjs` | The committed KI-69 conformance report is bound to the recorder that ships |
 | `guard-report.test.mjs` | `guard-report.mjs`: which attempts read as checked, the refusals, and that the rest of the report stays as it was |
+| `guard-scenario.test.mjs` | `tlc-check.sh` after a violation: whether the scenario is reached, the time limit of that search, and the refusal that names every missing broken configuration |
+| `guard-labels.test.mjs` | `guard-record.mjs`: the Status and Disposition of a pass and a failure, what confirms a failure, and the `--commit` form after a squash merge |
+| `guard-rule-reads.test.mjs` | `rule-reads.mjs`: a changed definition that a rule or `Witness` reads needs approval, the warning on a switched-off rule, and the lines of `guard-changes.mjs` for it |
+| `guard-report-binding.test.mjs` | `guard-report.mjs`: when a pass counts for a build, a renamed repo folder and the tracker's copy of the report |
+| `guard-approval-words.test.mjs` | `guard-record.mjs`: `--go`, and a missing history with its new baseline |
+| `guard-label-texts.test.mjs` | The guard texts on the Statuses, `--go`, the broken configurations of several rules and the evidence classes |
+| `guard-history-hint-repro.test.mjs` | A squash-merged workspace member that holds the specs is offered `--commit <sha>` without an alias |
+| `guard-changes-new-baseline-repro.test.mjs` | `guard-changes.mjs` lists nothing across an approved new baseline, also beside an empty attempt folder or with definitions that cannot be read |
+| `guard-status-only-baseline-repro.test.mjs` | A new baseline that was blocked or interrupted does not lift the demand for a lost pass that only the Status shows |
 | `guard-rule-baseline.test.mjs` | `guard-record.mjs`: a changed rule or description is blocked until its token is given, on every guard, also after a failed first attempt |
 | `guard-changes.test.mjs` | `guard-changes.mjs`: which pairs of attempts are listed as changed without an approval, which attempts cannot be compared, and that nothing is written |
 | `guard-changes-approval-scope.test.mjs` | An approval of older text does not cover a recorded full definition |

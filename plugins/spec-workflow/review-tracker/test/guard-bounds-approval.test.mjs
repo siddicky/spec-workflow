@@ -122,7 +122,7 @@ function makeGuard({ covered }) {
       delete childEnv.TLC_CMD;
       delete childEnv.TLC_FORCE_CONTAINER;
       const args = [GUARD_RECORD, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()];
-      if (token) args.push("--approve-property", token);
+      if (token) args.push("--approve-property", token, "--go", "Approved");
       const run = spawnSync(process.execPath, args, { encoding: "utf8", env: childEnv });
       const added = attempts().filter((a) => !before.includes(a));
       assert.ok(added.length <= 1);
@@ -146,7 +146,7 @@ function assertBoundsBlocked(run, changes, token) {
   assert.equal(run.exit, 2, run.output);
   assert.equal(run.started, false, "the checker must not be started");
   assert.equal(run.result.outcome, "blocked");
-  assert.equal(run.result.reason, `bounds changed; not approved: ${changes} (approve with --approve-property ${token})`);
+  assert.equal(run.result.reason, `bounds changed; not approved: ${changes} (approve with --approve-property ${token} --go "<the operator's words>")`);
   assert.equal("bounds_approval" in run.result, false);
 }
 
@@ -318,7 +318,7 @@ test("P-11.2 the token also approves a property changed at the same time, under 
   assert.equal(blocked.result.outcome, "blocked");
   assert.equal(
     blocked.result.reason,
-    `property changed; not approved: the description; bounds changed; not approved: MaxAttempts 2 -> 1 (approve with --approve-property ${token})`,
+    `property changed; not approved: the description; bounds changed; not approved: MaxAttempts 2 -> 1 (approve with --approve-property ${token} --go "<the operator's words>")`,
   );
   assert.equal("bounds_approval" in blocked.result, false);
   assert.equal(guard.record({ token: beforePropertyChange }).exit, 3);
@@ -337,7 +337,7 @@ test("P-11.2 a property changed alone keeps its own reason and token", () => {
   guard.changePropertyText();
   const blocked = guard.record();
   assert.equal(blocked.started, false);
-  assert.equal(blocked.result.reason, `property changed; not approved: the description (approve with --approve-property ${guard.propertyToken()})`);
+  assert.equal(blocked.result.reason, `property changed; not approved: the description (approve with --approve-property ${guard.propertyToken()} --go "<the operator's words>")`);
   const approved = guard.record({ token: guard.propertyToken() });
   assertRecorded(approved, "pass");
   assert.equal("bounds_approval" in approved.result, false);

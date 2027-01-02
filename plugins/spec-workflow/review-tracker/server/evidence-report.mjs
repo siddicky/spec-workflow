@@ -70,14 +70,15 @@ const sectionLines = (key, body) => [`### ${TITLES[key]}`, `Label: ${LABELS[key]
 function boundedModelLine(entry) {
   const head = `- ${oneLine(entry.id)}`;
   if (entry.checked !== true) return `${head}: not checked: ${oneLine(entry.why)}`;
-  return `${head}: checked: ${entry.rules.map(oneLine).join(", ")}; bounds ${oneLine(entry.bounds)}; at ${oneLine(entry.commit).slice(0, 12)}`;
+  const verdict = entry.model_only === true ? "checked in the model only" : "checked";
+  return `${head}: ${verdict}: ${entry.rules.map(oneLine).join(", ")}; bounds ${oneLine(entry.bounds)}; at ${oneLine(entry.commit).slice(0, 12)}`;
 }
 
 /**
  * The bounded-models section of "Evidence by class" as markdown lines: title, label, blank line, then one line
  * per entry, with no trailing blank. An entry is { id, checked: true, rules: string[], bounds: string,
- * commit: string } or { id, checked: false, why: string }. Only `checked: true` renders as checked; an empty
- * list renders the "none recorded" sentence.
+ * commit: string, model_only?: boolean } or { id, checked: false, why: string }. Only `checked: true` renders as
+ * checked, and with `model_only: true` as checked in the model only; an empty list renders the "none recorded" sentence.
  */
 export function boundedModelsSection(entries = []) {
   return sectionLines("bounded_models", entries.length ? entries.map(boundedModelLine) : [BOUNDED_MODELS_NONE]);

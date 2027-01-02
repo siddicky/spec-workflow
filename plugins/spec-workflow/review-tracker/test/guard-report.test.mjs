@@ -141,8 +141,11 @@ function makeBuild({ workspace = null } = {}) {
   return build;
 }
 
+const onlySpecsDiffer = (finalHead) => `; nothing outside .claude/specs/ differs from the build (${short(finalHead)})`;
+const noRepoMatches = "- KI-2: not checked: no repo of the build matches other";
+const notInRepo = (sha) => `- KI-2: not checked: the build's commit ${short(sha)} is not in this repo`;
 const anotherCommit = (head) => `- KI-2: not checked: passed on another commit (${short(head)})`;
-const checkedAt = (head) => `- KI-2: checked: AtMostOneCharge; bounds UseKey = TRUE, MaxAttempts = 2; at ${short(head)}`;
+const checkedAt = (head) => `- KI-2: checked in the model only: AtMostOneCharge; bounds UseKey = TRUE, MaxAttempts = 2; at ${short(head)}`;
 
 test("P-14.1 a pass by a pinned checker at the build's final head is listed as checked", () => {
   const build = makeBuild();
@@ -152,7 +155,7 @@ test("P-14.1 a pass by a pinned checker at the build's final head is listed as c
 test("P-14.1 a pass one commit later that changes only .claude/specs/x.md is listed as checked", () => {
   const build = makeBuild();
   const head = build.commit({ ".claude/specs/x.md": "later\n" });
-  assert.equal(build.entryFor({ head }), checkedAt(head));
+  assert.equal(build.entryFor({ head }), checkedAt(head) + onlySpecsDiffer(build.run.final_head));
 });
 
 test("P-14.1 a pass recorded by guard-record.mjs against the build's tracker file is listed as checked", () => {
@@ -211,7 +214,7 @@ test("P-14.1 a workspace pass is checked only when every repo of the build is at
   assert.equal(build.entryFor(at({ api, web: webLater })), anotherCommit(webLater));
   assert.equal(build.entryFor(at({ api: web, web: api })), anotherCommit(web));
   assert.equal(build.entryFor(at({ api })), "- KI-2: not checked: passed on another commit (unknown)");
-  assert.equal(build.entryFor(at({ api, web, other: api })), anotherCommit(api));
+  assert.equal(build.entryFor(at({ api, web, other: api })), noRepoMatches);
   assert.equal(build.entryFor({ repos: [] }), "- KI-2: not checked: passed on another commit (unknown)");
 });
 
@@ -273,7 +276,7 @@ test("P-14.2 a pass on a later commit that moves an ignored submodule is a pass 
   assert.equal(build.entryFor({ head: moved }), anotherCommit(moved));
 });
 
-test("P-14.2 a pass on the parent or on a sibling of the final head is a pass on another commit, though only specs differ", () => {
+test("P-14.2 a pass on the parent or on a sibling of the final head counts when only specs differ", () => {
   const build = makeBuild();
   const parent = build.repo.head();
   const finalHead = build.commit({ ".claude/specs/x.md": "final\n" });
@@ -281,8 +284,8 @@ test("P-14.2 a pass on the parent or on a sibling of the final head is a pass on
   build.saveRun();
   build.repo.git("checkout", "-q", parent);
   const sibling = build.commit({ ".claude/specs/y.md": "sibling\n" });
-  assert.equal(build.entryFor({ head: parent }), anotherCommit(parent));
-  assert.equal(build.entryFor({ head: sibling }), anotherCommit(sibling));
+  assert.equal(build.entryFor({ head: parent }), checkedAt(parent) + onlySpecsDiffer(finalHead));
+  assert.equal(build.entryFor({ head: sibling }), checkedAt(sibling) + onlySpecsDiffer(finalHead));
   assert.equal(build.entryFor({ head: finalHead }), checkedAt(finalHead));
 });
 
@@ -307,13 +310,13 @@ test("P-14.2 a commit git does not know and any git error count as another commi
   assert.equal(build.entryFor({ head: UNKNOWN_COMMIT }), anotherCommit(UNKNOWN_COMMIT));
   assert.equal(build.entryFor({ head: "HEAD" }), "- KI-2: not checked: passed on another commit (unknown)");
   setFinalHead(UNKNOWN_COMMIT);
-  assert.equal(build.entryFor({ head: UNKNOWN_COMMIT }), anotherCommit(UNKNOWN_COMMIT));
+  assert.equal(build.entryFor({ head: UNKNOWN_COMMIT }), notInRepo(UNKNOWN_COMMIT));
   setFinalHead(null);
   assert.equal(build.entryFor({ head }), anotherCommit(head));
   setFinalHead(head);
   assert.equal(build.entryFor({ head }), checkedAt(head));
   fs.rmSync(path.join(build.repo.dir, ".git"), { recursive: true });
-  assert.equal(build.entryFor({ head }), anotherCommit(head));
+  assert.equal(build.entryFor({ head }), notInRepo(head));
 });
 
 test("P-14.2 an attempt whose result.json is not JSON, is missing or belongs to another spec cannot be read", () => {
@@ -427,7 +430,7 @@ test("P-14.3 text of an attempt with line breaks and ## Proof in it adds no head
     property: { rules: [{ name: "Rule\n## Proof\r\n### Not established" }] },
     bounds: ["CONSTANTS Max = 2\n## Proof", "Keys = {a,", "b}"],
   });
-  assert.equal(checked, `- KI-2: checked: Rule ## Proof ### Not established; bounds Max = 2 ## Proof, Keys = {a, b}; at ${short(build.run.final_head)}`);
+  assert.equal(checked, `- KI-2: checked in the model only: Rule ## Proof ### Not established; bounds Max = 2 ## Proof, Keys = {a, b}; at ${short(build.run.final_head)}`);
   assert.deepEqual(headings(), before);
   assert.equal(build.entryFor({ outcome: "blocked", reason: "why\n\n## Proof\u2028### X" }), "- KI-2: not checked: blocked (why ## Proof ### X)");
   assert.deepEqual(headings(), before);
@@ -445,11 +448,11 @@ test("P-14.1 a checked line shows the text inside a quoted constant as recorded"
   const at = `at ${short(build.run.final_head)}`;
   assert.equal(
     build.entryFor({ bounds: ["CONSTANTS", 'Name  =   "A  B"', "MaxAttempts =  2"] }),
-    `- KI-2: checked: AtMostOneCharge; bounds Name = "A  B", MaxAttempts = 2; ${at}`,
+    `- KI-2: checked in the model only: AtMostOneCharge; bounds Name = "A  B", MaxAttempts = 2; ${at}`,
   );
   assert.equal(
     build.entryFor({ bounds: ['CONSTANTS Names  = {"a \\"  b",', '"\t c  "}', "Max  = 2"] }),
-    `- KI-2: checked: AtMostOneCharge; bounds Names = {"a \\"  b", "\t c  "}, Max = 2; ${at}`,
+    `- KI-2: checked in the model only: AtMostOneCharge; bounds Names = {"a \\"  b", "\t c  "}, Max = 2; ${at}`,
   );
 });
 
@@ -511,8 +514,8 @@ test("P-14.2 a pass on another commit names the sha of the repo that failed, or 
   assert.equal(entryWith([["api", api], ["web", short(web)]]), unknown);
   assert.equal(entryWith([["web", web]]), unknown);
   assert.equal(entryWith([["api", api], ["web", UNKNOWN_COMMIT]]), anotherCommit(UNKNOWN_COMMIT));
-  assert.equal(entryWith([["api", api], ["web", web], ["other", UNKNOWN_COMMIT]]), anotherCommit(UNKNOWN_COMMIT));
-  assert.equal(entryWith([["api", api], ["web", web], ["other", "HEAD"]]), unknown);
+  assert.equal(entryWith([["api", api], ["web", web], ["other", UNKNOWN_COMMIT]]), noRepoMatches);
+  assert.equal(entryWith([["api", api], ["web", web], ["other", "HEAD"]]), noRepoMatches);
 });
 
 test("P-14.3 a heading inside a fenced code block neither counts as a section nor ends one", () => {

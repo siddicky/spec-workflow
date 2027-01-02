@@ -23,7 +23,7 @@ const STRUCTURE = new RegExp(`^LOCAL\\s+(?:${STATEMENT})|${STATEMENT}|\\bLET\\b|
 const VARIABLE_LIST = /\bVARIABLES?\s+(\w+(?:\s*,\s*\w+)*)/g;
 const CONSTANT_LIST = /\bCONSTANTS?\s+(\w+(?:\([\s_,]*\))?(?:\s*,\s*\w+(?:\([\s_,]*\))?)*)/g;
 
-const TOKEN = /"[^"\n]*"|\\\\|<=>|-\+->|::=|<<|>>|=>|~>|::|:=|:>|<:|\/\\|\\\/|\\[A-Za-z]+|\w+|\S/g;
+export const TOKEN = /"[^"\n]*"|\\\\|<=>|-\+->|::=|<<|>>|=>|~>|::|:=|:>|<:|\/\\|\\\/|\\[A-Za-z]+|\w+|\S/g;
 const CLOSED_BY = new Map([["(", ")"], ["[", "]"], ["{", "}"], ["<<", ">>"]]);
 const CLOSERS = new Set(CLOSED_BY.values());
 const JUNCTIONS = new Map([["\\/", "or"], ["\\lor", "or"], ["/\\", "and"], ["\\land", "and"]]);
@@ -191,7 +191,8 @@ function readModule(file, source) {
   });
   const parts = partStarts.map(({ name, from }, n) => {
     const at = startsAt + from;
-    return { name, file, line: lineOf(input, at), column: at - input.lastIndexOf("\n", at - 1), code: code.slice(from, partStarts[n + 1]?.from) };
+    const end = partStarts[n + 1]?.from;
+    return { name, file, line: lineOf(input, at), column: at - input.lastIndexOf("\n", at - 1), code: code.slice(from, end), text: text.slice(from, end) };
   });
   return {
     problems,
@@ -208,7 +209,7 @@ function readModule(file, source) {
  * Reads the `.tla` files of a model folder. `defs` holds the definitions that start a line, `inner` those inside or indented
  * under another one (a list per name), and `problems` what this reader cannot follow. `parts` is every module cut at each
  * definition and statement that is not inside a LET, wherever on its line it starts: the `name` it defines, null for a
- * statement, its `code`, and the `file`, `line` and `column` where it starts, both counted from 1.
+ * statement, its `code`, its `text` (the same stretch with strings kept), and the `file`, `line` and `column` where it starts, both counted from 1.
  */
 export function readModel(dir) {
   const model = { defs: new Map(), inner: new Map(), parts: [], constants: [], variables: [], words: new Set(), problems: [] };

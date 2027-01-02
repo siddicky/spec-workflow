@@ -142,7 +142,7 @@ function makeGuard({ covered }) {
       delete childEnv.TLC_CMD;
       delete childEnv.TLC_FORCE_CONTAINER;
       const args = [GUARD_RECORD, specsDir, "demo", "KI-1", modelDir, "--commit", repo.head()];
-      if (token) args.push("--approve-property", token);
+      if (token) args.push("--approve-property", token, "--go", "Approved");
       const { exit, output } = await run(args, childEnv);
       const added = attempts().filter((a) => !before.includes(a));
       assert.ok(added.length <= 1);
@@ -183,7 +183,7 @@ function assertRefused(recorded, token) {
   assert.ok(recorded.output.includes(token), recorded.output);
 }
 
-const propertyChanged = (what, token) => `property changed; not approved: ${what} (approve with --approve-property ${token})`;
+const propertyChanged = (what, token) => `property changed; not approved: ${what} (approve with --approve-property ${token} --go "<the operator's words>")`;
 const assertRuleBlocked = (recorded, guard) => assertBlocked(recorded, propertyChanged("AtMostOneCharge", guard.token()));
 const assertTextBlocked = (recorded, guard) => assertBlocked(recorded, propertyChanged(RULES_TEXT, guard.token()));
 

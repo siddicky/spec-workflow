@@ -41,6 +41,12 @@ test("P-12.1 the committed report is bound to the recorder that ships", () => {
   }
 });
 
+test("P-10.4 the committed report on KI-69 names the recorder in the tree, with every transition replayed", () => {
+  assert.equal(report.recorder.sha256, recorderSha);
+  assert.equal(report.verdict, `conformance tested: 322 traces, 1332/1332 transitions, 0 discrepancies at ${recorderSha.slice(0, 12)}`);
+  assert.equal(markdown.split("\n")[0], report.verdict);
+});
+
 test("P-12.1 run.mjs --part base --verify accepts the committed report", () => {
   const childEnv = cleanChildEnv();
   delete childEnv.NODE_OPTIONS;
@@ -67,6 +73,7 @@ const REPOINTED = [
   ["review-tracker", "server", "workspace.mjs"],
   ["skills", "spec-guard", "scripts", "guard-maintain.mjs"],
   ["skills", "spec-guard", "scripts", "replay-results.mjs"],
+  ["skills", "spec-guard", "scripts", "rule-reads.mjs"],
 ].map((parts) => pathToFileURL(path.join(PLUGIN_ROOT, ...parts)).href);
 
 test("P-12.2 no mutant that buildMutant writes has a relative import left", () => {
