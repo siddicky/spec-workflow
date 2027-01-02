@@ -1,5 +1,16 @@
 # Known issues
 
+## A new worktree for a new try (tracker 1.53.1)
+
+An interrupted try and a second launch now get a new worktree. These four items are still open.
+
+1. **Late files after a normal end.** Still open: a try that ends normally can leave a hidden process. Its late file can be in the next iteration's commit without any sign. Check the commit, remove the file and end the process by hand.
+2. **Builders that stay alive.** Still open: a builder whose runner was killed goes on running and costs money. It can hold the lane's port or write into its QA folder, or into the logs and test reports of a try that is launched again. End the process by hand.
+3. **Companions and inherited tags.** The agy, grok and muse companions can end an unrelated process that has the same inherited tag. Start the ended process again.
+4. **Rex cleanup and process ids.** The Rex cleanup at a close can end an unrelated process that got a recorded process id. Start the ended process again.
+
+Items 1, 3 and 4 must never happen. They stay open until a later release because the earlier versions have them too and this one does not make them worse.
+
 ## FIXED attestations (tracker 1.23.0)
 
 1. **Pins stay disabled on gate runs.** `planObligation` still returns false on a spec-ralph gate run: the pin route skips receipt validation entirely, so it was not opened there. A gate finding is shown fixed by a replay or by the merge's finding-check receipt.

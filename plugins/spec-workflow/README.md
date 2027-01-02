@@ -17,6 +17,27 @@ A spec-first pipeline for Claude Code, Codex, and Antigravity CLI. In Codex, rep
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.54.1 - an interrupted try gets a new worktree (review-tracker 1.53.1)
+
+- **When a lane gets a new worktree.** There are three cases: the last try was interrupted, a command is launched a second time, or the lane's branch is not at the head that the last recorded try reported. Other tries use the same folder as before.
+- **What happens then.** The lane's branch goes back to that recorded head. The new folder is `worktrees/L-<n>-<run8>-t<m>`, with `-again` at the end for a second launch. Setup runs again there, and a merge-conflict lane starts its merge again.
+- **A new lane for the same task** also starts at the last head that a recorded try of the earlier lane reported.
+- **Dropped commits are kept.** They are under `refs/spec-ralph/dropped/<run8>/<lane>/<attempt>`, with `-again` for a second launch. `git for-each-ref refs/spec-ralph/dropped/` lists them and `git log -p <ref> --not --branches` shows what no branch holds any more. The lane's history names them too.
+- **Old worktrees stay on disk** until you remove them. When the build closes, the close result (`worktrees_to_remove`) and the report (`## Worktrees to remove`) list every lane worktree that is still on disk, old ones included. Look inside one before you remove it with `git worktree remove --force <path>`.
+- **A second launch can be refused.** This happens when the command offers no new worktree, also for a command of an older version that was launched before the update. A third launch and a command of an earlier assignment are refused too. The answer is `reset_lane`, then assign the lane again. For an earlier assignment you can also launch the latest command.
+- **A launch after a finished try is refused.** Record the result with `record_lane_iteration`. `reset_lane` is refused while that result can be recorded.
+- **Your own checkout on a lane's branch stops a move.** When a lane needs a new worktree and your checkout, or another folder outside the build, holds its branch, the try ends with an error that names the folder. Check out something else there, then `reset_lane` and assign the lane again.
+- **Start a new session after the update.** An older session can go on with the older runner, which does not refuse.
+
+Four items are still open:
+
+1. A file can still get into a commit: a try that ends normally can leave a hidden process. Its late file can be in the next iteration's commit without any sign. Check commits for files that the builder did not write.
+2. A killed runner does not stop its builder: a builder whose runner was killed goes on running and costs money. It can hold the lane's port or write into its QA folder, or into the logs and test reports of a try that is launched again. End the process by hand.
+3. The agy, grok and muse companions can end an unrelated process that has the same inherited tag. Start the ended process again.
+4. The Rex cleanup at a close can end an unrelated process that got a recorded process id. Start the ended process again.
+
+Items 1, 3 and 4 must never happen. They stay open until a later release because the earlier versions have them too and this one does not make them worse.
+
 ## 0.54.0 - a build measures what its code reaches (review-tracker 1.53.0)
 
 - **Effect surface.** After every try, the build scans the changed production lines for file, network, clock, environment, process and database operations, and lists which dependencies changed. It knows modules and calls by name, so it misses an effect behind a helper that the change only calls. The reviewers and the wave gate see the list, and the report has it under `## Effect surface`. It reads JavaScript, TypeScript, Python, Go, PHP and Rust, and names the changed files it cannot read.
