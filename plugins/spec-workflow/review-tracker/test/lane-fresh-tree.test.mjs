@@ -187,10 +187,12 @@ describe("a new worktree after an interrupted try or a second launch", () => {
     foreign = tipOf(first.branch);
     sh("git bisect start >/dev/null; git bisect bad HEAD >/dev/null; git bisect good HEAD~2 >/dev/null");
     const next = await assign("T-4");
-    moved = await killedTry(next, "p15", commit("src/second.txt", "second"));
+    const ran = await killedTry(next, "p15", commit("src/second.txt", "second")).catch((error) => error);
+    assert.equal(branchHas(first.branch, "src/foreign.txt"), false, "src/foreign.txt is in a commit of the lane's branch");
+    assert.equal(ran.message, undefined);
+    moved = ran;
     secondTry = next;
     assert.notEqual(moved, old);
-    assert.equal(branchHas(first.branch, "src/foreign.txt"), false);
     const tip = tipOf(first.branch);
     git(old, "bisect", "reset");
     assert.equal(tipOf(first.branch), tip);
